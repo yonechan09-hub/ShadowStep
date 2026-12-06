@@ -49,6 +49,8 @@ Flickr, DeviantArt, Pixiv, ArtStation, Imgur albums and Wikimedia Commons catego
 ### Browser extension
 Chrome, Brave, Edge and Firefox. Browser downloads go to ShadowStep instead of the browser's own download bar; magnet links are caught on the page; there is a drop zone for dragging links. Hold **Shift** while clicking a download and the browser keeps that one, so you never have to quit ShadowStep to download something in the browser.
 
+On Firefox the extension stops the request before Firefox starts a download of its own, so nothing appears in Firefox's download panel: the file goes straight to ShadowStep. If ShadowStep isn't running, nothing is stopped and Firefox downloads the file as usual.
+
 <img src="docs/screenshots/extension-overlay.png" width="820" alt="The ShadowStep button over a video, with the quality picker open">
 
 ### Look and feel

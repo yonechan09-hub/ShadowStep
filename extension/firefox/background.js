@@ -3,6 +3,151 @@ const api = globalThis.browser ?? globalThis.chrome;
 const DEFAULTS = { port: 6819, token: "", enabled: true, shiftBypass: true };
 const handled = new Set();
 
+// --- Firefox: stop the request at the network layer, so Firefox never starts its own download ---
+// (Firefox MV2 allows blocking webRequest. Chrome MV3 does not, so everything below stays inactive there
+//  and Chrome keeps using downloads.onCreated / onDeterminingFilename exactly as before.)
+const IS_MV2 = (() => { try { return api.runtime.getManifest().manifest_version === 2; } catch (e) { return false; } })();
+// settings the blocking listener needs synchronously (it may not await anything)
+const cache = { ...DEFAULTS };
+async function refreshCache() {
+  try { Object.assign(cache, await cfg()); } catch (e) {}
+}
+refreshCache();
+try { api.storage.onChanged.addListener(() => refreshCache()); } catch (e) {}
+
+// Is ShadowStep answering right now? Only then is it safe to cancel a request: if the app is not
+// running the browser must keep the download, so the user never loses a file.
+const alive = { until: 0 };
+async function pingApp() {
+  const c = await cfg();
+  if (!c.enabled || !c.token) { alive.until = 0; return; }
+  const r = await call(c, "/ping");
+  alive.until = r && r.ok !== false ? Date.now() + 15000 : 0;
+}
+if (IS_MV2) { // Chrome MV3 must not keep a service worker awake just for this
+  pingApp();
+  setInterval(pingApp, 10000);
+}
+
+// URLs we cancelled at the network layer: a download entry for one of them is a leftover to erase
+const taken = new Map();
+function markTaken(url) {
+  if (!url) return;
+  taken.set(url, Date.now());
+  if (taken.size > 100) taken.delete(taken.keys().next().value);
+}
+function wasTaken(url) {
+  const t = taken.get(url);
+  if (!t) return false;
+  if (Date.now() - t > 20000) { taken.delete(url); return false; }
+  return true;
+}
+// URLs handed back to the browser because ShadowStep refused them: the browser keeps those
+const handedBack = new Map();
+function isHandedBack(url) {
+  const t = handedBack.get(url);
+  if (!t) return false;
+  if (Date.now() - t > 20000) { handedBack.delete(url); return false; }
+  return true;
+}
+
+// request types that can turn into a download; everything else (media, xhr, images, scripts) is a page load
+const DL_TYPES = new Set(["main_frame", "sub_frame", "object", "object_subrequest", "other"]);
+const BINARY_TYPE = /^(application\/(octet-stream|force-download|x-download|download|x-bittorrent|x-msdownload|x-msi|x-apple-diskimage|vnd\.android\.package-archive|zip|x-7z-compressed|x-rar-compressed|x-tar|gzip|x-gzip|x-zip-compressed)|binary\/octet-stream)/i;
+
+function headerVal(headers, name) {
+  const h = (headers || []).find((x) => (x.name || "").toLowerCase() === name);
+  return h ? h.value || "" : "";
+}
+function filenameFromDisposition(cd) {
+  if (!cd) return "";
+  const star = /filename\*\s*=\s*([^;]+)/i.exec(cd);
+  if (star) {
+    let v = star[1].trim().replace(/^"|"$/g, "");
+    const m = /^[^']*'[^']*'(.*)$/.exec(v);
+    if (m) v = m[1];
+    try { return decodeURIComponent(v); } catch (e) { return v; }
+  }
+  const plain = /filename\s*=\s*("([^"]*)"|[^;]+)/i.exec(cd);
+  if (plain) return (plain[2] != null ? plain[2] : plain[1]).trim();
+  return "";
+}
+function isOwnUrl(u) {
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(u || "");
+}
+
+// Shift state, read synchronously: the content script has already told us before the request goes out
+function shiftHeldNow(url, tabId, referrer) {
+  if (!cache.shiftBypass) return false;
+  const now = Date.now();
+  if ((bypassed.get(url) || 0) > now - 15000) return true;
+  if (now < shiftGlobalUntil) return true;
+  const d = regDomain(hostOf(url)) || regDomain(hostOf(referrer));
+  if (d && (domainShiftUntil.get(d) || 0) > now) return true;
+  if (tabId != null && tabId >= 0) {
+    const st = shiftTabs.get(tabId) || shiftTabs.get(openerOf.get(tabId));
+    if (st && now - st < 3000) return true;
+  }
+  return false;
+}
+
+// the request is stopped here; the file is handed to ShadowStep in the background
+async function sendTaken(info) {
+  const c = await cfg();
+  markTaken(info.url);
+  const res = await call(c, "/add", {
+    url: info.url,
+    referer: info.referer || "",
+    cookie: await cookieHeader(info.url),
+    filename: info.filename || "",
+  });
+  if (res && res.ok) {
+    dbg("ShadowStep took (before Firefox): " + (info.filename || info.url).slice(0, 60));
+    return;
+  }
+  // ShadowStep did not take it: give the download back to the browser instead of losing it
+  handedBack.set(info.url, Date.now());
+  if (handedBack.size > 50) handedBack.delete(handedBack.keys().next().value);
+  try { api.downloads.download({ url: info.url, saveAs: false }); } catch (e) {}
+  dbg("ShadowStep refused, browser took it: " + (info.filename || info.url).slice(0, 60));
+}
+
+function onHeadersReceived(details) {
+  try {
+    if (!cache.enabled || !cache.token) return {};
+    if (!DL_TYPES.has(details.type)) return {};
+    if (isOwnUrl(details.url) || isHandedBack(details.url)) return {};
+    if (wasTaken(details.url)) return { cancel: true }; // the download event already handed this one over
+    const cd = headerVal(details.responseHeaders, "content-disposition");
+    const ct = headerVal(details.responseHeaders, "content-type");
+    const byDisposition = /^\s*attachment/i.test(cd);
+    if (!byDisposition && !BINARY_TYPE.test(ct)) return {}; // a normal page, a video stream, a script
+    const referer = details.originUrl || details.documentUrl || "";
+    if (shiftHeldNow(details.url, details.tabId, referer)) {
+      dbg("browser kept (Shift): " + (filenameFromDisposition(cd) || details.url).slice(0, 60));
+      return {};
+    }
+    if (Date.now() > alive.until) return {}; // ShadowStep is not answering: Firefox downloads it normally
+    const filename = filenameFromDisposition(cd);
+    markTaken(details.url);
+    sendTaken({ url: details.url, referer, filename });
+    return { cancel: true };
+  } catch (e) {
+    return {};
+  }
+}
+if (IS_MV2) {
+  try {
+    if (api.webRequest && api.webRequest.onHeadersReceived) {
+      api.webRequest.onHeadersReceived.addListener(
+        onHeadersReceived,
+        { urls: ["http://*/*", "https://*/*"] },
+        ["blocking", "responseHeaders"]
+      );
+    }
+  } catch (e) {}
+}
+
 async function cfg() {
   const s = await api.storage.local.get(DEFAULTS);
   return { ...DEFAULTS, ...s };
@@ -102,6 +247,8 @@ async function doIntercept(item) {
   const c = await cfg();
   if (!c.enabled || !c.token) return false;
   const url = item.finalUrl || item.url;
+  if (isHandedBack(url) || isHandedBack(item.url)) return false; // we already gave this one back to the browser
+  if (wasTaken(url) || wasTaken(item.url)) return false; // the request was already handed to ShadowStep
   if (c.shiftBypass) {
     const hit = () => {
       const now = Date.now();
@@ -119,9 +266,14 @@ async function doIntercept(item) {
     // the download event and the page's "Shift is held" message race each other
     // (the service worker may be asleep): give the message a moment to arrive
     let bypass = hit();
-    for (let i = 0; i < 10 && !bypass; i++) {
-      await new Promise((r) => setTimeout(r, 100));
-      bypass = hit();
+    // Chrome's service worker can be asleep when the download event fires, so the page's "Shift is held"
+    // message may still be on its way and gets a moment. Firefox's background page is always awake and the
+    // message has already arrived, so waiting there would only let Firefox show its own download.
+    if (!IS_MV2) {
+      for (let i = 0; i < 10 && !bypass; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        bypass = hit();
+      }
     }
     if (bypass) {
       bypassed.delete(item.url);
@@ -134,6 +286,8 @@ async function doIntercept(item) {
   if (item.state && item.state !== "in_progress") return false;
   const age = Date.now() - new Date(item.startTime).getTime();
   if (!(age >= 0 && age < 8000)) return false;
+  markTaken(url);
+  markTaken(item.url);
   const res = await call(c, "/add", {
     url,
     referer: item.referrer || "",
@@ -141,10 +295,10 @@ async function doIntercept(item) {
     filename: baseName(item.filename),
   });
   if (res && res.ok) {
-    try {
-      await api.downloads.cancel(item.id);
-      await api.downloads.erase({ id: item.id });
-    } catch (e) {}
+    // cancel, delete the file Firefox may already have written, then drop the entry from its list
+    try { await api.downloads.cancel(item.id); } catch (e) {}
+    try { await api.downloads.removeFile(item.id); } catch (e) {}
+    try { await api.downloads.erase({ id: item.id }); } catch (e) {}
     dbg("ShadowStep took: " + (baseName(item.filename) || url).slice(0, 40) + " [" + (regDomain(hostOf(url)) || "?") + ", tab " + item.tabId + "]");
     return true;
   }
@@ -157,6 +311,17 @@ function intercept(item) {
 }
 
 api.downloads.onCreated.addListener((item) => {
+  // Firefox still listed a download whose request we already cancelled: erase it, it is not ours
+  if (wasTaken(item.url) || wasTaken(item.finalUrl)) {
+    taken.delete(item.url);
+    taken.delete(item.finalUrl);
+    (async () => {
+      try { await api.downloads.cancel(item.id); } catch (e) {}
+      try { await api.downloads.removeFile(item.id); } catch (e) {}
+      try { await api.downloads.erase({ id: item.id }); } catch (e) {}
+    })();
+    return;
+  }
   intercept(item);
 });
 
