@@ -5,7 +5,7 @@
 
 #define AppName "ShadowStep"
 #define AppExe "shadowstep.exe"
-#define AppPublisher "Mohamed Maher"
+#define AppPublisher "yonechan09-hub"
 
 [Setup]
 AppId={{7F3C2A61-9D14-4B7E-9A2C-5E8B41D0C6A3}

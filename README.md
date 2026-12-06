@@ -49,6 +49,8 @@ Flickr, DeviantArt, Pixiv, ArtStation, Imgur albums and Wikimedia Commons catego
 ### Browser extension
 Chrome, Brave, Edge and Firefox. Browser downloads go to ShadowStep instead of the browser's own download bar; magnet links are caught on the page; there is a drop zone for dragging links. Hold **Shift** while clicking a download and the browser keeps that one, so you never have to quit ShadowStep to download something in the browser.
 
+<img src="docs/screenshots/extension-overlay.png" width="820" alt="The ShadowStep button over a video, with the quality picker open">
+
 ### Look and feel
 Material You styling, six accent presets including a monochrome Onyx, and a full Arabic interface with right-to-left layout. Everything follows the accent colour you pick.
 
@@ -76,6 +78,10 @@ Material You styling, six accent presets including a monochrome Onyx, and a full
 2. "Load Temporary Add-on" and choose `extension/firefox/manifest.json`.
 3. Paste the token the same way.
 
+<img src="docs/screenshots/extension-popup.png" width="300" alt="The extension popup">
+
+Over a video the extension puts a small **↓ ShadowStep** button on the player. Click the label to send the video with the quality saved in Settings, or click the arrow to pick a quality for that one download (Best, 1080p, 720p, 480p, audio only); the label turns into **Sent ✓** when ShadowStep has taken it. Drag the button anywhere on the video and it stays there on every video and every visit; "Reset the button position" in the popup puts it back. The button only appears on YouTube, and the "Show the ↓ ShadowStep button over videos" switch turns it off.
+
 ## Build it yourself
 
 Windows with the Visual Studio Build Tools ("Desktop development with C++") and Rust from [rustup](https://rustup.rs):
@@ -98,11 +104,11 @@ An installed copy never writes into its own program folder.
 
 ## About the screenshots
 
-The images in `docs/screenshots` are rendered from the app's own Slint interface by a headless render harness, so they show the real layout, fonts and colours, but they are not screenshots of a Windows desktop.
+The images in `docs/screenshots` are rendered from the app's own Slint interface by a headless render harness, so they show the real layout, fonts and colours, but they are not screenshots of a Windows desktop. The two `extension-*.png` images are renders as well: the extension's own overlay script and popup running in a headless Chrome against a demo page, not captures from an installed Chrome with a real video site open.
 
 ## Licence
 
-ShadowStep is proprietary software: © 2026 Mohamed Maher, all rights reserved. See [LICENSE](LICENSE).
+ShadowStep is proprietary software: © 2026 yonechan09-hub, all rights reserved. See [LICENSE](LICENSE).
 
 Third-party components and their licences (Slint, the Manrope font, aria2, yt-dlp, ffmpeg, gallery-dl
 and the Rust crates) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The interface is
