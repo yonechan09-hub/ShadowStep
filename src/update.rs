@@ -24,6 +24,7 @@ pub struct Info {
     pub zip_url: String,
     pub zip_digest: String,
     pub page: String,
+    pub notes: String, // the release body, as plain lines for the update bar
 }
 
 pub struct State {
@@ -87,6 +88,44 @@ fn ver(s: &str) -> (u64, u64, u64) {
     (a, b, c)
 }
 
+/// The release body is markdown: turn it into short plain lines the bar can show.
+fn strip_md(s: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for raw in s.lines() {
+        let t = raw.trim();
+        if t.is_empty() || t.starts_with("```") || t.starts_with("<!--") || t.starts_with("Full Changelog") {
+            continue;
+        }
+        let heading = t.starts_with('#');
+        let mut l = t.trim_start_matches('#').trim().to_string();
+        let bullet = l.starts_with("- ") || l.starts_with("* ");
+        if bullet {
+            l = l[2..].trim().to_string();
+        }
+        let l = l.replace("**", "").replace("__", "");
+        let l = l.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if heading {
+            out.push(format!("{}:", l.trim_end_matches(':')));
+        } else if bullet {
+            out.push(format!("• {}", l));
+        } else {
+            out.push(l.to_string());
+        }
+    }
+    let mut s = out.join("\n");
+    if s.chars().count() > 620 {
+        s = s.chars().take(620).collect::<String>();
+        if let Some(p) = s.rfind('\n') {
+            s.truncate(p);
+        }
+        s.push('…');
+    }
+    s
+}
+
 fn parse(body: &str) -> Option<Info> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     let tag = v.get("tag_name")?.as_str()?.to_string();
@@ -94,6 +133,7 @@ fn parse(body: &str) -> Option<Info> {
         version: tag.trim_start_matches('v').to_string(),
         tag,
         page: v.get("html_url").and_then(|x| x.as_str()).unwrap_or(PAGE).to_string(),
+        notes: strip_md(v.get("body").and_then(|x| x.as_str()).unwrap_or("")),
         ..Default::default()
     };
     for a in v.get("assets")?.as_array()? {

@@ -2113,6 +2113,7 @@ fn main() -> anyhow::Result<()> {
                                 format!("Version {} is available — you have {}", i.version, env!("CARGO_PKG_VERSION"))
                             };
                             w.set_upd_text(txt.into());
+                            w.set_upd_notes(i.notes.clone().into());
                             w.set_upd_show(true);
                         }
                     }

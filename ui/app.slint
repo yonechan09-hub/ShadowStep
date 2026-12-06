@@ -1170,6 +1170,7 @@ export component MainWindow inherits Window {
     // in-app update: a newer release was found on GitHub
     in-out property <bool> upd-show: false;
     in-out property <string> upd-text;
+    in-out property <string> upd-notes;
     in-out property <bool> upd-busy: false;
     callback upd-install();
     callback upd-later();
@@ -1356,7 +1357,7 @@ export component MainWindow inherits Window {
 
         // in-app update bar: shown only when GitHub has a newer release
         if root.upd-show : Rectangle {
-            height: 52px;
+            height: root.upd-notes == "" ? 52px : 104px;
             border-radius: 12px;
             background: Tokens.field;
             border-width: 1px;
@@ -1367,7 +1368,10 @@ export component MainWindow inherits Window {
                 spacing: 10px;
                 VerticalLayout {
                     alignment: center;
+                    spacing: 3px;
+                    vertical-stretch: 1;
                     Text { text: root.upd-text; color: Tokens.txt; font-size: 13px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                    if root.upd-notes != "" : Text { text: root.upd-notes; color: Tokens.txt2; font-size: 11px; wrap: word-wrap; overflow: elide; vertical-stretch: 1; }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 VerticalLayout { alignment: center; Pill { label: root.upd-busy ? (root.ar ? "بيتحمّل…" : "Downloading…") : (root.ar ? "حمّل وثبّت" : "Download & install"); width: root.ar ? 128px : 152px; hot: true; clicked => { root.upd-install(); } } }
