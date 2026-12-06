@@ -32,8 +32,7 @@ jobs:
         run: |
           $v = $env:SS_VERSION
           (Get-Content Cargo.toml -Raw) -replace '(?m)^version = "[^"]*"', "version = `"$v`"" | Set-Content Cargo.toml -NoNewline
-          (Get-Content Cargo.lock -Raw) -replace '(?s)(name = "shadowstep"?
-version = )"[^"]*"', "`${1}`"$v`"" | Set-Content Cargo.lock -NoNewline
+          (Get-Content Cargo.lock -Raw) -replace '(?s)(name = "shadowstep"\s+version = )"[^"]*"', "`${1}`"$v`"" | Set-Content Cargo.lock -NoNewline
           Select-String -Path Cargo.toml -Pattern '^version' | Select-Object -First 1
 
       - name: Build (release)
