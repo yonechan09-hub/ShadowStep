@@ -84,6 +84,8 @@ global Tokens {
     // accent (indigo by default)
     out property <color> ind: Tokens.accent == 0 ? (Tokens.dark ? #34D399 : #059669) : (Tokens.accent == 2 ? (Tokens.dark ? #FBBF24 : #D97706) : (Tokens.accent == 3 ? (Tokens.dark ? #FB7185 : #E11D48) : (Tokens.accent == 4 ? (Tokens.dark ? #38BDF8 : #0284C7) : (Tokens.accent == 5 ? (Tokens.dark ? #F4F4F5 : #18181B) : (Tokens.dark ? #6366F1 : #4F46E5)))));
     out property <color> ind-soft: Tokens.ind.transparentize(Tokens.dark ? 0.84 : 0.9);
+    // text on top of the accent: dark when the accent is light (slate in dark mode), white otherwise
+    out property <color> on-ind: (Tokens.accent == 5 && Tokens.dark) ? #121214 : #FFFFFF;
     // emerald (done, live numbers), amber (paused, archives), rose (failed, media)
     out property <color> em: Tokens.dark ? #22C55E : #16A34A;
     out property <color> em-text: Tokens.dark ? #22C55E : #15803D;
@@ -121,52 +123,52 @@ global Tokens {
 }
 
 global Icons {
-    out property <image> download: @image-url("../assets/icons/arrow-down.png");
-    out property <image> check: @image-url("../assets/icons/check2.png");
-    out property <image> pause: @image-url("../assets/icons/pause.png");
-    out property <image> play: @image-url("../assets/icons/play.png");
-    out property <image> trash: @image-url("../assets/icons/trash.png");
-    out property <image> link: @image-url("../assets/icons/link.png");
-    out property <image> sliders: @image-url("../assets/icons/sliders.png");
-    out property <image> folder: @image-url("../assets/icons/folder2.png");
-    out property <image> close: @image-url("../assets/icons/x.png");
-    out property <image> list: @image-url("../assets/icons/list.png");
-    out property <image> clock: @image-url("../assets/icons/clock.png");
-    out property <image> bolt: @image-url("../assets/icons/bolt.png");
-    out property <image> open: @image-url("../assets/icons/open.png");
-    out property <image> plus: @image-url("../assets/icons/plus.png");
-    out property <image> grid: @image-url("../assets/icons/grid.png");
-    out property <image> sun: @image-url("../assets/icons/sun.png");
-    out property <image> moon: @image-url("../assets/icons/moon.png");
-    out property <image> gauge: @image-url("../assets/icons/gauge.png");
-    out property <image> search: @image-url("../assets/icons/search.png");
-    out property <image> gear: @image-url("../assets/icons/gear.png");
-    out property <image> down: @image-url("../assets/icons/chevron-down.png");
-    out property <image> right: @image-url("../assets/icons/chevron-right.png");
-    out property <image> menu: @image-url("../assets/icons/menu.png");
-    out property <image> limit: @image-url("../assets/icons/limit.png");
-    out property <image> tune: @image-url("../assets/icons/tune.png");
+    out property <image> download: @image-url("../assets/icons/arrow-down.svg");
+    out property <image> check: @image-url("../assets/icons/check2.svg");
+    out property <image> pause: @image-url("../assets/icons/pause.svg");
+    out property <image> play: @image-url("../assets/icons/play.svg");
+    out property <image> trash: @image-url("../assets/icons/trash.svg");
+    out property <image> link: @image-url("../assets/icons/link.svg");
+    out property <image> sliders: @image-url("../assets/icons/sliders.svg");
+    out property <image> folder: @image-url("../assets/icons/folder2.svg");
+    out property <image> close: @image-url("../assets/icons/x.svg");
+    out property <image> list: @image-url("../assets/icons/list.svg");
+    out property <image> clock: @image-url("../assets/icons/clock.svg");
+    out property <image> bolt: @image-url("../assets/icons/bolt.svg");
+    out property <image> open: @image-url("../assets/icons/open.svg");
+    out property <image> plus: @image-url("../assets/icons/plus.svg");
+    out property <image> grid: @image-url("../assets/icons/grid.svg");
+    out property <image> sun: @image-url("../assets/icons/sun.svg");
+    out property <image> moon: @image-url("../assets/icons/moon.svg");
+    out property <image> gauge: @image-url("../assets/icons/gauge.svg");
+    out property <image> search: @image-url("../assets/icons/search.svg");
+    out property <image> gear: @image-url("../assets/icons/gear.svg");
+    out property <image> down: @image-url("../assets/icons/chevron-down.svg");
+    out property <image> right: @image-url("../assets/icons/chevron-right.svg");
+    out property <image> menu: @image-url("../assets/icons/menu.svg");
+    out property <image> limit: @image-url("../assets/icons/limit.svg");
+    out property <image> tune: @image-url("../assets/icons/tune.svg");
     out property <image> chev-left: @image-url("../assets/icons/chev-left.png");
-    out property <image> new: @image-url("../assets/icons/new.png");
-    out property <image> batch: @image-url("../assets/icons/batch.png");
-    out property <image> crawler: @image-url("../assets/icons/crawler.png");
-    out property <image> timer: @image-url("../assets/icons/timer.png");
-    out property <image> all: @image-url("../assets/icons/all.png");
-    out property <image> archive: @image-url("../assets/icons/archive.png");
-    out property <image> doc: @image-url("../assets/icons/doc.png");
-    out property <image> media: @image-url("../assets/icons/media.png");
-    out property <image> bin: @image-url("../assets/icons/bin.png");
-    out property <image> p2p: @image-url("../assets/icons/p2p.png");
-    out property <image> settings2: @image-url("../assets/icons/settings2.png");
-    out property <image> search2: @image-url("../assets/icons/search2.png");
-    out property <image> play2: @image-url("../assets/icons/play2.png");
-    out property <image> stop: @image-url("../assets/icons/stop.png");
-    out property <image> x2: @image-url("../assets/icons/x2.png");
-    out property <image> stopall: @image-url("../assets/icons/stopall.png");
-    out property <image> checkx: @image-url("../assets/icons/checkx.png");
-    out property <image> threads: @image-url("../assets/icons/threads.png");
-    out property <image> dots: @image-url("../assets/icons/dots.png");
-    out property <image> add: @image-url("../assets/icons/add.png");
+    out property <image> new: @image-url("../assets/icons/new.svg");
+    out property <image> batch: @image-url("../assets/icons/batch.svg");
+    out property <image> crawler: @image-url("../assets/icons/crawler.svg");
+    out property <image> timer: @image-url("../assets/icons/timer.svg");
+    out property <image> all: @image-url("../assets/icons/all.svg");
+    out property <image> archive: @image-url("../assets/icons/archive.svg");
+    out property <image> doc: @image-url("../assets/icons/doc.svg");
+    out property <image> media: @image-url("../assets/icons/media.svg");
+    out property <image> bin: @image-url("../assets/icons/bin.svg");
+    out property <image> p2p: @image-url("../assets/icons/p2p.svg");
+    out property <image> settings2: @image-url("../assets/icons/settings2.svg");
+    out property <image> search2: @image-url("../assets/icons/search2.svg");
+    out property <image> play2: @image-url("../assets/icons/play2.svg");
+    out property <image> stop: @image-url("../assets/icons/stop.svg");
+    out property <image> x2: @image-url("../assets/icons/x2.svg");
+    out property <image> stopall: @image-url("../assets/icons/stopall.svg");
+    out property <image> checkx: @image-url("../assets/icons/checkx.svg");
+    out property <image> threads: @image-url("../assets/icons/threads.svg");
+    out property <image> dots: @image-url("../assets/icons/dots.svg");
+    out property <image> add: @image-url("../assets/icons/add.svg");
 }
 
 component Ico inherits Rectangle {
@@ -199,9 +201,8 @@ component GhostBtn inherits Rectangle {
     border-width: 1px;
     border-color: ta.has-hover ? Tokens.brd2 : Tokens.brd;
     HorizontalLayout {
-        alignment: center;
         spacing: 6px;
-        if root.has-icon : Ico { d: root.icon; sz: 12px; tint: root.danger ? Tokens.rs : Tokens.txt2; }
+        if root.has-icon : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: root.danger ? Tokens.rs : Tokens.txt2; } }
         tx := Text {
             text: root.label;
             color: root.danger ? Tokens.rs : Tokens.txt;
@@ -228,9 +229,8 @@ component SolidBtn inherits Rectangle {
     border-radius: Tokens.r-pill;
     background: ta.has-hover ? Tokens.pri-hi : Tokens.pri;
     HorizontalLayout {
-        alignment: center;
         spacing: 6px;
-        if root.has-icon : Ico { d: root.icon; sz: 12px; tint: Tokens.on-pri; }
+        if root.has-icon : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: Tokens.on-pri; } }
         tx := Text { text: root.label; color: Tokens.on-pri; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
     }
     ta := TouchArea {
@@ -272,7 +272,7 @@ component Pill inherits Rectangle {
     callback clicked();
     height: 30px;
     width: tx.preferred-width + 22px;
-    border-radius: Tokens.r-pill;
+    border-radius: 10px;
     border-width: 1px;
     border-color: root.hot ? Tokens.ind : Tokens.brd;
     background: root.solid ? (ta.has-hover ? Tokens.pri-hi : Tokens.pri) : (root.hot ? Tokens.ind-soft : (ta.has-hover ? Tokens.hover : Tokens.surf));
@@ -280,7 +280,7 @@ component Pill inherits Rectangle {
         text: root.label;
         color: root.solid ? Tokens.on-pri : (root.hot ? Tokens.ind : Tokens.txt2);
         font-size: 12.5px;
-        font-weight: 500;
+        font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
@@ -295,8 +295,8 @@ component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder;
     in property <bool> enabled: true;
-    height: 36px;
-    border-radius: Tokens.r-field;
+    height: 34px;
+    border-radius: 10px;
     background: Tokens.field;
     border-width: 1px;
     border-color: input.has-focus ? Tokens.ind : Tokens.brd;
@@ -334,17 +334,17 @@ component Toggle inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 42px;
-                height: 24px;
-                border-radius: 12px;
-                background: root.checked ? Tokens.ind : Tokens.pill;
+                width: 28px;
+                height: 16px;
+                border-radius: 8px;
+                background: root.checked ? Tokens.ind : Tokens.brd2;
                 Rectangle {
-                    x: root.checked ? 21px : 3px;
-                    y: 3px;
-                    width: 18px;
-                    height: 18px;
-                    border-radius: 9px;
-                    background: root.checked ? #FFFFFF : Tokens.muted;
+                    x: root.checked ? 14px : 2px;
+                    y: 2px;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    background: #FFFFFF;
                     animate x { duration: 120ms; }
                 }
             }
@@ -466,12 +466,9 @@ component NavItem inherits Rectangle {
     HorizontalLayout {
         padding-left: 9px;
         padding-right: 8px;
-        spacing: 9px;
-        VerticalLayout {
-            alignment: center;
-            if root.dot : Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.dot-color; }
-            if !root.dot : Ico { d: root.icon; sz: 15px; tint: root.icon-tint; }
-        }
+        spacing: 10px;
+        if root.dot : Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.dot-color; }
+        if !root.dot : Ico { d: root.icon; sz: 16px; tint: root.active ? Tokens.txt : root.icon-tint; }
         Text {
             text: root.label;
             color: root.active ? Tokens.txt : Tokens.txt2;
@@ -879,6 +876,7 @@ component TopPill inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> has-icon: false;
+    in property <bool> icon-after: false;
     in property <bool> on: false;
     in property <bool> solid: false;
     in property <bool> solid-soft: false;
@@ -896,8 +894,7 @@ component TopPill inherits Rectangle {
         padding-left: root.has-icon ? 9px : 11px;
         padding-right: root.has-icon ? 11px : 11px;
         spacing: 6px;
-        alignment: center;
-        if root.has-icon : Ico { d: root.icon; sz: 12px; tint: root.icon-tint == transparent ? (root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt2)) : root.icon-tint; }
+        if root.has-icon && !root.icon-after : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: root.icon-tint == transparent ? (root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt2)) : root.icon-tint; } }
         Text {
             text: root.label;
             color: root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt);
@@ -905,6 +902,7 @@ component TopPill inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
         }
+        if root.has-icon && root.icon-after : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: root.icon-tint == transparent ? (root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt2)) : root.icon-tint; } }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { if (root.enabled) { root.clicked(); } } }
 }
@@ -947,17 +945,18 @@ component SegShell inherits Rectangle {
 component Switch inherits Rectangle {
     in-out property <bool> on: false;
     callback toggled();
-    height: 18px;
-    width: 32px;
-    border-radius: 9px;
+    height: 16px;
+    width: 28px;
+    border-radius: 8px;
     background: root.on ? Tokens.ind : Tokens.brd2;
     Rectangle {
-        width: 14px;
-        height: 14px;
+        width: 12px;
+        height: 12px;
         y: 2px;
-        x: root.on ? parent.width - 16px : 2px;
-        border-radius: 7px;
+        x: root.on ? parent.width - 14px : 2px;
+        border-radius: 6px;
         background: white;
+        animate x { duration: 120ms; }
     }
     TouchArea { mouse-cursor: pointer; clicked => { root.on = !root.on; root.toggled(); } }
 }
@@ -1714,7 +1713,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                TopPill { label: root.ar ? "الأدوات" : "Tools"; h: 30px; has-icon: true; icon: Icons.down; clicked => { root.tools-open = true; } }
+                TopPill { label: root.ar ? "الأدوات" : "Tools"; h: 30px; has-icon: true; icon-after: true; icon: Icons.down; clicked => { root.tools-open = true; } }
                 TopPill { label: root.ar ? "تحميل جديد" : "New download"; h: 30px; has-icon: true; icon: Icons.plus; icon-tint: Tokens.ind; clicked => { root.dlg-open = true; } }
 
                 Rectangle { horizontal-stretch: 1; min-width: 0px; }
@@ -1742,18 +1741,17 @@ export component MainWindow inherits Window {
                 // speed limit: switch + inline number
                 Rectangle {
                     width: root.limit-on ? 214px : 132px;
-                    height: 30px;
-                    border-radius: 8px;
+                    height: 32px;
+                    border-radius: 11px;
                     background: Tokens.surf;
                     border-width: 1px;
-                    border-color: Tokens.brd;
+                    border-color: root.limit-on ? Tokens.ind : Tokens.brd;
                     HorizontalLayout {
-                        padding-left: 9px;
-                        padding-right: 9px;
-                        spacing: 7px;
-                        alignment: center;
-                        Ico { d: Icons.limit; sz: 14px; tint: Tokens.txt2; }
-                        Text { text: root.ar ? "الحد" : "Limit"; color: Tokens.txt; font-size: 13px; vertical-alignment: center; }
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Ico { d: Icons.limit; sz: 14px; tint: root.limit-on ? Tokens.ind : Tokens.txt2; } }
+                        Text { text: root.ar ? "الحد" : "Limit"; color: Tokens.txt; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
                         Switch {
                             on <=> root.limit-on;
                             toggled => {
@@ -1784,7 +1782,15 @@ export component MainWindow inherits Window {
                                 edited => { root.limit-kb = Math.round(self.text.to-float() * 1024.0); root.save-settings(); }
                             }
                         }
-                        if root.limit-on : Text { text: "MB/s"; color: Tokens.muted; font-size: 11px; font-weight: 500; vertical-alignment: center; }
+                        if root.limit-on : Text { text: "MB/s"; color: Tokens.muted; font-size: 10.5px; vertical-alignment: center; }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.limit-on = !root.limit-on;
+                            if (!root.limit-on) { root.limit-kb = 0; }
+                            root.save-settings();
+                        }
                     }
                 }
 
@@ -1850,10 +1856,9 @@ export component MainWindow inherits Window {
                         border-radius: 10px;
                         background: at.has-hover ? Tokens.ind.transparentize(0.12) : Tokens.ind;
                         HorizontalLayout {
-                            alignment: center;
-                            spacing: 6px;
-                            Text { text: "+"; color: white; font-size: 15px; font-weight: 700; vertical-alignment: center; }
-                            Text { text: root.ar ? "أضف رابط / تورنت" : "Add URL / Torrent"; color: white; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                            spacing: 7px;
+                            VerticalLayout { alignment: center; Ico { d: Icons.plus; sz: 15px; tint: Tokens.on-ind; } }
+                            Text { text: root.ar ? "أضف رابط / تورنت" : "Add URL / Torrent"; color: Tokens.on-ind; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                         }
                         at := TouchArea { mouse-cursor: pointer; clicked => { root.dlg-open = true; } }
                     }
@@ -2242,13 +2247,14 @@ export component MainWindow inherits Window {
                 // the "More" menu (the concept's small drop-down)
                 if root.more-open : Rectangle {
                     x: parent.width - 260px;
-                    y: 118px;
+                    y: Math.min(118px, parent.height - 190px);
                     width: 190px;
+                    height: mcol.preferred-height;
                     border-radius: 12px;
                     background: Tokens.surf;
                     border-width: 1px;
                     border-color: Tokens.brd;
-                    VerticalLayout {
+                    mcol := VerticalLayout {
                         padding: 6px;
                         spacing: 1px;
                         MenuRow { label: root.ar ? "استئناف الكل" : "Resume all paused"; clicked => { root.resume-all(); root.more-open = false; } }
@@ -2646,6 +2652,34 @@ export component MainWindow inherits Window {
         }
     }
 
+    // ---------- Tools menu ----------
+    if root.tools-open : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        TouchArea { clicked => { root.tools-open = false; } }
+        Rectangle {
+            width: 236px;
+            x: Math.min(178px, root.width - 244px);
+            y: 56px;
+            height: tcol.preferred-height;
+            border-radius: 12px;
+            background: Tokens.surf;
+            border-width: 1px;
+            border-color: Tokens.brd;
+            TouchArea { }
+            tcol := VerticalLayout {
+                padding: 6px;
+                spacing: 1px;
+                MenuRow { label: root.ar ? "عن ShadowStep" : "About ShadowStep (Slint)"; clicked => { root.tools-open = false; root.about-open = true; } }
+                MenuRow { label: root.ar ? "الإعدادات" : "Settings"; clicked => { root.tools-open = false; root.settings-open = true; } }
+                MenuSep { }
+                MenuRow { label: root.ar ? "مسح المكتملة" : "Clear completed"; clicked => { root.tools-open = false; root.clear-completed(); } }
+            }
+        }
+    }
+
     // ---------- right-click menu ----------
     Rectangle {
         x: 0px;
@@ -2663,7 +2697,7 @@ export component MainWindow inherits Window {
         }
         Rectangle {
             width: 260px;
-            height: root.cm-trashed ? 104px : (482px + (root.cm-torrent ? 30px : 0px) + (root.cm-sub-open ? root.queues.length * 30px : 0px));
+            height: Math.min(root.cm-trashed ? 104px : (482px + (root.cm-torrent ? 30px : 0px) + (root.cm-sub-open ? root.queues.length * 30px : 0px)), root.height - 16px);
             x: root.cm-x + self.width > root.width - 8px ? root.width - self.width - 8px : root.cm-x;
             y: root.cm-y + self.height > root.height - 8px ? root.height - self.height - 8px : root.cm-y;
             border-radius: 12px;

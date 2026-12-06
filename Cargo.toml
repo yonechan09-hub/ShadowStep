@@ -19,7 +19,7 @@ getrandom = "0.2"
 sha2 = "0.10"
 arboard = { version = "3", default-features = false }
 # SVG decoding only: Slint's own "Made with Slint" mark in the About dialog is an SVG
-i-slint-core = { version = "1.19", default-features = false, features = ["svg"] }
+i-slint-core = { version = "1.8", default-features = false, features = ["svg"] }
 rfd = { version = "0.15", default-features = false }
 
 [build-dependencies]
