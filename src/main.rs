@@ -30,6 +30,23 @@ fn speed_parts(n: f64) -> (String, String) {
     }
 }
 
+/// The server a transfer comes from, shown under its name: "releases.ubuntu.com".
+/// Magnet links and local files have no server, so they show nothing.
+fn host_of(url: &str) -> String {
+    let rest = match url.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => rest,
+        _ => return String::new(),
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = match host.rsplit_once('@') {
+        Some((_, h)) => h,
+        None => host,
+    };
+    let host = host.split(':').next().unwrap_or("");
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    host.to_string()
+}
+
 fn fmt_size(n: f64) -> String {
     let units = ["B", "KB", "MB", "GB", "TB"];
     let mut v = n;
@@ -2484,6 +2501,7 @@ fn main() -> anyhow::Result<()> {
                     limit_kb: it.limit_kb.load(Relaxed) as i32,
                     limit_text: limit_label(it.limit_kb.load(Relaxed), ar).into(),
                     sched: sched_text(&it, ar).into(),
+                    host: host_of(&it.url).into(),
                 });
             }
             // separate progress windows

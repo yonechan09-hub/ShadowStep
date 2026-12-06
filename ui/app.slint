@@ -610,6 +610,7 @@ component CardRow inherits Rectangle {
                     width: dom.preferred-width + 10px;
                     border-radius: 4px;
                     background: Tokens.pill;
+                    visible: root.r.host != "";
                     dom := Text {
                         text: root.r.host;
                         color: Tokens.txt2;
@@ -619,7 +620,7 @@ component CardRow inherits Rectangle {
                         overflow: elide;
                     }
                 }
-                Text { text: "•"; color: Tokens.muted; font-size: 10px; vertical-alignment: center; }
+                Text { text: "•"; color: Tokens.muted; font-size: 10px; vertical-alignment: center; visible: root.r.host != ""; }
                 Text { text: root.r.sizes; color: Tokens.txt2; font-size: 11.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             }
         }
