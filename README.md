@@ -21,8 +21,8 @@ Open [Releases](../../releases) and take the newest one:
 | `ShadowStep-setup-win64.exe` | A normal Windows installer: Start menu entry, optional desktop shortcut, uninstaller. Installs per user by default (no admin prompt) and keeps its data in `%APPDATA%\ShadowStep`. |
 
 Both include the browser extension in an `extension` folder. The same files are also attached to every
-Actions run as artifacts. This repository is private, so its Releases and artifacts are visible only to
-people who have access to it.
+Actions run as artifacts. The repository is public: the Releases, the artifacts and the source are there
+for anyone to read or download.
 
 ## Features
 

@@ -76,19 +76,39 @@ function isOwnUrl(u) {
   return /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(u || "");
 }
 
-// Shift state, read synchronously: the content script has already told us before the request goes out
-function shiftHeldNow(url, tabId, referrer) {
+// Shift state, read synchronously (the content script has already told us before the request goes out).
+// This only PEEKS: the pending bypass is used up in doIntercept, so a request stopped here cannot eat the
+// bypass that belongs to the download which follows it.
+function peekBypass(url, tabId, referrer) {
   if (!cache.shiftBypass) return false;
   const now = Date.now();
-  if ((bypassed.get(url) || 0) > now - 15000) return true;
-  if (now < shiftGlobalUntil) return true;
-  const d = regDomain(hostOf(url)) || regDomain(hostOf(referrer));
-  if (d && (domainShiftUntil.get(d) || 0) > now) return true;
   if (tabId != null && tabId >= 0) {
     const st = shiftTabs.get(tabId) || shiftTabs.get(openerOf.get(tabId));
-    if (st && now - st < 3000) return true;
+    if (st && now - st < 60000) return true; // Shift is held in this tab right now
   }
+  if (!pending) return false;
+  if (now > pending.until) { pending = null; dbg("bypass expired"); return false; }
+  if (pending.url && pending.url === url) return true;
+  if (pending.tab != null && tabId != null && tabId >= 0 && (pending.tab === tabId || pending.tab === openerOf.get(tabId))) return true;
+  const hd = regDomain(hostOf(url)) || regDomain(hostOf(referrer));
+  if (pending.domain && hd && (hd === pending.domain || hd.endsWith("." + pending.domain))) return true;
   return false;
+}
+function setPending(url, tabId, domain) {
+  pending = {
+    url: url || "",
+    tab: tabId != null && tabId >= 0 ? tabId : null,
+    domain: domain || "",
+    until: Date.now() + 5000, // a safety net only: a Shift+click whose download never comes
+  };
+}
+function consumeBypass(url, tabId, referrer) {
+  if (!peekBypass(url, tabId, referrer)) return false;
+  if (pending) {
+    dbg("bypass consumed: " + (pending.url || pending.domain || ("tab " + pending.tab)).slice(0, 60));
+    pending = null;
+  }
+  return true;
 }
 
 // the request is stopped here; the file is handed to ShadowStep in the background
@@ -123,7 +143,7 @@ function onHeadersReceived(details) {
     const byDisposition = /^\s*attachment/i.test(cd);
     if (!byDisposition && !BINARY_TYPE.test(ct)) return {}; // a normal page, a video stream, a script
     const referer = details.originUrl || details.documentUrl || "";
-    if (shiftHeldNow(details.url, details.tabId, referer)) {
+    if (peekBypass(details.url, details.tabId, referer)) {
       dbg("browser kept (Shift): " + (filenameFromDisposition(cd) || details.url).slice(0, 60));
       return {};
     }
@@ -202,16 +222,11 @@ function badge(text) {
 // Browser download -> ShadowStep. Only downloads that started in the last few seconds are taken,
 // so old / resumed downloads in the browser's history never pop up when the browser opens.
 const inflight = new Map();
-// links the user Shift+clicked: the browser downloads them, ShadowStep stays out (a bypass lasts 15 s)
-const bypassed = new Map();
-// tabs where Shift was pressed in the last few seconds (covers redirect URLs we never saw)
+// tabs where Shift is held right now (cleared on key up and on window blur)
 const shiftTabs = new Map();
-// Shift pressed anywhere: a download that starts in a NEW tab doesn't carry the tab Shift was
-// held in, so a short global window is the fallback (10 s after a Shift+click, 3 s after a key press)
-let shiftGlobalUntil = 0;
-// Shift+click on a site: that site (and its subdomains, e.g. dl.fuckingfast.co) stays bypassed
-// for 30 s, covering countdown pages that start the download long after the click
-const domainShiftUntil = new Map();
+// ONE pending bypass, set by a Shift+click and used up by the first download that matches it.
+// No time windows: after that single download everything goes to ShadowStep again.
+let pending = null; // { url, tab, domain, until }
 function regDomain(h) {
   const p = (h || "").split(".").filter(Boolean);
   if (p.length <= 2) return p.join(".");
@@ -250,34 +265,18 @@ async function doIntercept(item) {
   if (isHandedBack(url) || isHandedBack(item.url)) return false; // we already gave this one back to the browser
   if (wasTaken(url) || wasTaken(item.url)) return false; // the request was already handed to ShadowStep
   if (c.shiftBypass) {
-    const hit = () => {
-      const now = Date.now();
-      const t = bypassed.get(item.url) || bypassed.get(url);
-      if (t && now - t < 15000) return true;
-      if (now < shiftGlobalUntil) return true;
-      const d = regDomain(hostOf(url)) || regDomain(hostOf(item.referrer));
-      if (d && (domainShiftUntil.get(d) || 0) > now) return true;
-      if (item.tabId >= 0) {
-        const st = shiftTabs.get(item.tabId) || shiftTabs.get(openerOf.get(item.tabId));
-        if (st && now - st < 3000) return true;
-      }
-      return false;
-    };
-    // the download event and the page's "Shift is held" message race each other
-    // (the service worker may be asleep): give the message a moment to arrive
-    let bypass = hit();
+    let bypass = peekBypass(url, item.tabId, item.referrer || "");
     // Chrome's service worker can be asleep when the download event fires, so the page's "Shift is held"
     // message may still be on its way and gets a moment. Firefox's background page is always awake and the
     // message has already arrived, so waiting there would only let Firefox show its own download.
-    if (!IS_MV2) {
-      for (let i = 0; i < 10 && !bypass; i++) {
+    if (!bypass && !IS_MV2) {
+      for (let i = 0; i < 5 && !bypass; i++) {
         await new Promise((r) => setTimeout(r, 100));
-        bypass = hit();
+        bypass = peekBypass(url, item.tabId, item.referrer || "");
       }
     }
     if (bypass) {
-      bypassed.delete(item.url);
-      bypassed.delete(url);
+      consumeBypass(url, item.tabId, item.referrer || ""); // one download only
       dbg("browser kept (Shift): " + (baseName(item.filename) || url).slice(0, 60));
       return false;
     }
@@ -396,8 +395,8 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
 // popup asks us to send one of the caught files to ShadowStep
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === "bypass" && /^https?:/i.test(msg.url || "")) {
-    bypassed.set(msg.url, Date.now());
-    if (bypassed.size > 50) bypassed.delete(bypassed.keys().next().value);
+    const tid = sender.tab && sender.tab.id;
+    setPending(msg.url, tid, regDomain(hostOf((sender.tab && sender.tab.url) || msg.url)));
     dbg("Shift+click: " + msg.url.slice(0, 60));
     sendResponse({ ok: true });
     return;
@@ -405,11 +404,10 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === "shiftstate") {
     const id = sender.tab && sender.tab.id;
     if (id != null && id >= 0) {
+      // a held key is a live state, never a window: it ends the moment the key goes up
       if (msg.down) {
         shiftTabs.set(id, Date.now());
         if (shiftTabs.size > 100) shiftTabs.delete(shiftTabs.keys().next().value);
-        shiftGlobalUntil = Math.max(shiftGlobalUntil, Date.now() + 3000);
-        dbg("Shift down (tab " + id + ")");
       } else {
         shiftTabs.delete(id);
       }
@@ -420,14 +418,23 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // any Shift+click on the page, link or not: buttons that start a download via JS have no URL to match
   if (msg && msg.type === "shiftclick") {
     const id = sender.tab && sender.tab.id;
-    shiftGlobalUntil = Math.max(shiftGlobalUntil, Date.now() + 10000);
-    if (id != null && id >= 0) shiftTabs.set(id, Date.now());
     const dm = regDomain(hostOf((sender.tab && sender.tab.url) || msg.host || ""));
-    if (dm) {
-      domainShiftUntil.set(dm, Date.now() + 30000);
-      if (domainShiftUntil.size > 50) domainShiftUntil.delete(domainShiftUntil.keys().next().value);
-    }
+    setPending("", id, dm);
     dbg("Shift+click (tab " + (id != null ? id : "?") + ", " + (dm || "?") + ")");
+    sendResponse({ ok: true });
+    return;
+  }
+  // a normal click (no Shift) cancels a bypass left over from an earlier Shift+click in this tab or site
+  if (msg && msg.type === "plainclick") {
+    const id = sender.tab && sender.tab.id;
+    if (id != null && id >= 0) shiftTabs.delete(id);
+    const dm = regDomain(hostOf((sender.tab && sender.tab.url) || msg.host || ""));
+    const sameTab = pending && pending.tab != null && id != null && id >= 0 && pending.tab === id;
+    const sameSite = pending && pending.domain && dm && (dm === pending.domain || dm.endsWith("." + pending.domain));
+    if (sameTab || sameSite) {
+      dbg("bypass cleared by a normal click");
+      pending = null;
+    }
     sendResponse({ ok: true });
     return;
   }

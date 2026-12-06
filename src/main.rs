@@ -2192,7 +2192,11 @@ fn main() -> anyhow::Result<()> {
                 let dt = now.duration_since(e.1).as_secs_f64();
                 if dt >= 0.4 {
                     let inst = (done - e.0 as f64).max(0.0) / dt;
-                    e.2 = if e.2 == 0.0 { inst } else { e.2 * 0.6 + inst * 0.4 };
+                    // Time-based smoothing with about a 2 s memory. The raw number jumps around (a chunk
+                    // lands, a connection stalls), and a fast filter just copies that noise; this shows the
+                    // rate the download is really holding. A stopped download still drops to 0 at once below.
+                    let alpha = (1.0 - (-dt / 2.0).exp()).clamp(0.05, 0.5);
+                    e.2 = if e.2 == 0.0 { inst } else { e.2 + alpha * (inst - e.2) };
                     e.0 = done as u64;
                     e.1 = now;
                 }

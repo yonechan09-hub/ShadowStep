@@ -38,10 +38,14 @@
   window.addEventListener("keyup", (e) => { if (e.key === "Shift") sendShift(false); }, true);
   window.addEventListener("blur", () => sendShift(false), true);
 
-  // ANY Shift+click on the page (buttons that start downloads via JS have no link): tell the background
+  // ANY Shift+click on the page (buttons that start downloads via JS have no link): tell the background.
+  // A click WITHOUT Shift is reported too, so a bypass left over from an earlier Shift+click is cleared
+  // instead of quietly sending the next download to the browser.
   const reportShift = (e) => {
-    if (!e.shiftKey) return;
-    try { api.runtime.sendMessage({ type: "shiftclick", host: location.hostname }); } catch (err) {}
+    try {
+      if (e.shiftKey) api.runtime.sendMessage({ type: "shiftclick", host: location.hostname });
+      else api.runtime.sendMessage({ type: "plainclick", host: location.hostname });
+    } catch (err) {}
   };
   document.addEventListener("mousedown", reportShift, true);
   document.addEventListener("click", reportShift, true);

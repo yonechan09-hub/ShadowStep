@@ -29,7 +29,7 @@ const CANCEL: u8 = 2;
 
 const CONNECTIONS: usize = 16;
 const MAX_PARALLEL_DOWNLOADS: usize = 6; // hard cap over all queues together
-const MIN_BLOCK: u64 = 4 << 20;
+const MIN_BLOCK: u64 = 1 << 20; // 1 MiB: a 20 MB file splits into all 16 parts instead of 5, so the connections are actually used
 const MAX_BLOCK: u64 = 64 << 20;
 
 /// Extra info the browser extension sends along with a link.
