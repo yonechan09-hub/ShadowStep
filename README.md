@@ -12,15 +12,17 @@
 
 ## Downloads
 
-Every push to `main` is built on a Windows runner by GitHub Actions. Open the newest run in
-[Actions](../../actions), scroll to **Artifacts** and pick one:
+Every push to `main` is built on a Windows runner by GitHub Actions and published as a **Release**.
+Open [Releases](../../releases) and take the newest one:
 
 | Build | What you get |
 | --- | --- |
 | `ShadowStep-portable-win64.zip` | Unzip anywhere and run `shadowstep.exe`. Nothing is installed. Add an empty file named `portable.txt` next to the exe to keep the database, settings and helper tools in a `data` folder beside it. |
 | `ShadowStep-setup-win64.exe` | A normal Windows installer: Start menu entry, optional desktop shortcut, uninstaller. Installs per user by default (no admin prompt) and keeps its data in `%APPDATA%\ShadowStep`. |
 
-Both builds include the browser extension in an `extension` folder. There are no published Releases yet, so the Actions artifacts are the download.
+Both include the browser extension in an `extension` folder. The same files are also attached to every
+Actions run as artifacts. This repository is private, so its Releases and artifacts are visible only to
+people who have access to it.
 
 ## Features
 
@@ -100,4 +102,11 @@ The images in `docs/screenshots` are rendered from the app's own Slint interface
 
 ## Licence
 
-Not chosen yet by the author. The third-party components and their licences (Slint, the Manrope font, aria2, yt-dlp, ffmpeg, gallery-dl and the Rust crates) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+ShadowStep is proprietary software: © 2026 Mohamed Maher, all rights reserved. See [LICENSE](LICENSE).
+
+Third-party components and their licences (Slint, the Manrope font, aria2, yt-dlp, ffmpeg, gallery-dl
+and the Rust crates) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The interface is
+built with Slint under its Royalty-free Desktop, Mobile and Web Applications License 2.0; the
+attribution that licence asks for is the About dialog in the app (**Tools -> About ShadowStep**).
+
+<img src="docs/screenshots/about.png" width="460" alt="About ShadowStep, with the Slint attribution">

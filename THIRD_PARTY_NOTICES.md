@@ -7,7 +7,7 @@ what that means for a copy of ShadowStep you download or redistribute.
 
 | Component | Licence | Notes |
 | --- | --- | --- |
-| [Slint](https://slint.dev) 1.19 (UI toolkit) | GPL-3.0-only, **or** Slint Royalty-free Desktop, Mobile and Web Applications License 2.0, **or** the paid Slint Software License | The app is built against the royalty-free option: closed source is allowed, but the licence asks for attribution, either the `AboutSlint` widget in an About screen or the "Made with Slint" badge on a public download page. |
+| [Slint](https://slint.dev) 1.19 (UI toolkit) | GPL-3.0-only, **or** Slint Royalty-free Desktop, Mobile and Web Applications License 2.0, **or** the paid Slint Software License | This app uses the royalty-free option: closed source is allowed, and the attribution it asks for is shown by the `AboutSlint` widget in **Tools -> About ShadowStep** inside the application. |
 | [Manrope](https://github.com/sharanda/manrope) (font) | SIL Open Font License 1.1 | The full licence text ships in `licenses/OFL-Manrope.txt` and next to the app. |
 | Rust crates listed in `Cargo.lock` | MIT and/or Apache-2.0 (a few BSD, ISC, Zlib, MPL-2.0, Unicode-3.0) | None of them is copyleft beyond file level. |
 | SQLite (through `rusqlite`, `bundled` feature) | Public domain | |

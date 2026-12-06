@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows:
@@ -71,3 +71,20 @@ jobs:
           path: installer/Output/ShadowStep-setup-win64.exe
           if-no-files-found: error
           retention-days: 90
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.SS_VERSION }}
+          name: ShadowStep ${{ env.SS_VERSION }}
+          body: |
+            Automatic Windows build of commit ${{ github.sha }}.
+
+            - `ShadowStep-portable-win64.zip` - unzip anywhere and run `shadowstep.exe` (add an empty `portable.txt` next to it to keep everything in that folder).
+            - `ShadowStep-setup-win64.exe` - installer: Start menu entry, optional desktop shortcut, uninstaller, per user by default.
+
+            Both include the browser extension in the `extension` folder.
+          files: |
+            ShadowStep-portable-win64.zip
+            installer/Output/ShadowStep-setup-win64.exe
+          fail_on_unmatched_files: true

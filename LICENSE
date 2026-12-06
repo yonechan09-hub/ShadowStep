@@ -1,0 +1,17 @@
+Copyright (c) 2026 Mohamed Maher. All rights reserved.
+
+ShadowStep is proprietary software.
+
+No permission is granted to copy, modify, merge, publish, distribute, sublicense or sell copies
+of this software or of its source code, in whole or in part, without the prior written permission
+of the copyright holder.
+
+The software is provided "as is", without warranty of any kind, express or implied, including but
+not limited to the warranties of merchantability, fitness for a particular purpose and
+non-infringement. In no event shall the author be liable for any claim, damages or other liability
+arising from, out of or in connection with the software or the use of the software.
+
+Third-party components used by ShadowStep are covered by their own licences, listed in
+THIRD_PARTY_NOTICES.md. In particular the user interface is built with Slint and is distributed
+under the Slint Royalty-free Desktop, Mobile and Web Applications License 2.0; the attribution
+that licence asks for is met by the "About ShadowStep" dialog inside the application.

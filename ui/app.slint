@@ -3,6 +3,8 @@ import "../assets/fonts/Manrope-Regular.ttf";
 import "../assets/fonts/Manrope-SemiBold.ttf";
 import "../assets/fonts/Manrope-Bold.ttf";
 import "../assets/fonts/Manrope-ExtraBold.ttf";
+// Slint's own attribution widget: the Royalty-free 2.0 licence asks for it in an About screen.
+import { AboutSlint } from "std-widgets.slint";
 
 // ShadowStep UI: black main, red secondary.
 // Rectangles only (works with the software renderer).
@@ -1164,6 +1166,8 @@ export component MainWindow inherits Window {
     in property <int> count-paused;
     in-out property <int> filter: 0;
     in-out property <bool> settings-open: false;
+    in-out property <bool> about-open: false;
+    in property <string> app-version: "1.0.0";
     in-out property <bool> grab-open: false;
     in-out property <string> grab-text;
     in-out property <string> grab-status;
@@ -1561,7 +1565,7 @@ export component MainWindow inherits Window {
         TouchArea { clicked => { root.tools-open = false; } }
         Rectangle {
             width: 220px;
-            height: 88px;
+            height: 132px;
             x: root.width - self.width - 20px;
             y: 62px;
             border-radius: 14px;
@@ -1574,6 +1578,7 @@ export component MainWindow inherits Window {
                 alignment: start;
                 ToolItem { label: root.ar ? "مسح المكتملة" : "Clear completed"; icon: Icons.close; clicked => { root.tools-open = false; root.ask-confirm(root.ar ? "مسح المكتملة" : "CLEAR COMPLETED", root.ar ? "تشيل كل التحميلات المكتملة من القائمة؟ الملفات هتفضل على جهازك." : "Remove every completed download from the list? The files stay on your disk.", root.ar ? "مسح" : "Clear", "clear-completed", 0); } }
                 ToolItem { label: root.ar ? "الإعدادات" : "Settings"; icon: Icons.sliders; clicked => { root.tools-open = false; root.settings-open = true; } }
+                ToolItem { label: root.ar ? "عن ShadowStep" : "About ShadowStep"; icon: Icons.check; clicked => { root.tools-open = false; root.about-open = true; } }
             }
         }
     }
@@ -1631,6 +1636,55 @@ export component MainWindow inherits Window {
                     Pill { label: root.ar ? "مسح" : "Clear"; clicked => { root.grab-text = ""; root.grab-status = ""; } }
                     Pill { label: root.ar ? "إغلاق" : "Close"; clicked => { root.grab-open = false; } }
                     Pill { label: root.ar ? "تحميل الكل" : "Download all"; width: 112px; hot: true; clicked => { root.grab-download(root.grab-text); } }
+                }
+            }
+        }
+    }
+
+    // ---------------- About: name, version, copyright and the Slint attribution ----------------
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        visible: root.about-open;
+        background: Tokens.scrim;
+        TouchArea { clicked => { root.about-open = false; } }
+        Rectangle {
+            width: Math.min(460px, parent.width - 40px);
+            height: aboutcol.preferred-height + 48px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.r-dialog;
+            background: Tokens.surf;
+            border-width: 1px;
+            border-color: Tokens.brd2;
+            aboutcol := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+                    Image { source: @image-url("../assets/logo.png"); width: 46px; height: 46px; }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: "ShadowStep"; color: Tokens.txt; font-size: 20px; font-weight: 800; }
+                        Text { text: "v" + root.app-version; color: Tokens.muted; font-size: 12px; }
+                    }
+                }
+                Text { text: root.ar ? "مدير تحميل خفيف لويندوز: روابط مباشرة، تورنت، فيديو، ومعارض صور." : "A light download manager for Windows: direct links, torrents, video and image galleries."; color: Tokens.dim; font-size: 12px; wrap: word-wrap; }
+                Text { text: root.ar ? "© 2026 Mohamed Maher. كل الحقوق محفوظة." : "© 2026 Mohamed Maher. All rights reserved."; color: Tokens.muted; font-size: 12px; }
+                Rectangle { height: 1px; background: Tokens.brd2; }
+                // the widget draws its own logo and text, so it sits on a light card to stay readable
+                Rectangle {
+                    border-radius: 12px;
+                    background: #f4f4f5;
+                    VerticalLayout { padding: 8px; AboutSlint { } }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Pill { label: root.ar ? "إغلاق" : "Close"; hot: true; clicked => { root.about-open = false; } }
                 }
             }
         }

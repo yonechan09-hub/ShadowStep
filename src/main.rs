@@ -1043,6 +1043,7 @@ struct MenuIds {
     pause: MenuId,
     resume: MenuId,
     copy: MenuId,
+    about: MenuId,
     quit: MenuId,
     items: HashMap<MenuId, i64>,
 }
@@ -1063,14 +1064,16 @@ fn rebuild_menu(tray: &TrayIcon, entries: &[(i64, String)], ar: bool) -> anyhow:
     let pause = MenuItem::new(tr(ar, "Pause all", "إيقاف الكل مؤقتاً"), true, None);
     let resume = MenuItem::new(tr(ar, "Resume all", "استئناف الكل"), true, None);
     let copy = MenuItem::new(tr(ar, "Copy browser-extension token", "نسخ توكن إضافة المتصفح"), true, None);
+    let about = MenuItem::new(tr(ar, "About ShadowStep", "عن ShadowStep"), true, None);
     let quit = MenuItem::new(tr(ar, "Exit", "خروج"), true, None);
     menu.append(&show)?;
     menu.append(&pause)?;
     menu.append(&resume)?;
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&copy)?;
+    menu.append(&about)?;
     menu.append(&quit)?;
-    let ids = MenuIds { show: show.id().clone(), pause: pause.id().clone(), resume: resume.id().clone(), copy: copy.id().clone(), quit: quit.id().clone(), items };
+    let ids = MenuIds { show: show.id().clone(), pause: pause.id().clone(), resume: resume.id().clone(), copy: copy.id().clone(), about: about.id().clone(), quit: quit.id().clone(), items };
     tray.set_menu(Some(Box::new(menu)));
     Ok(ids)
 }
@@ -1129,6 +1132,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     let ui = MainWindow::new()?;
     let model: Rc<VecModel<Row>> = Rc::new(VecModel::default());
     ui.set_rows(ModelRc::from(model.clone()));
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     push_settings(&ui, &settings, &default_dir, &appdata.join("tmp"));
     ui.set_filter(filter.get());
     ui.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow); // X: the timer frees the window
@@ -2065,6 +2069,12 @@ fn main() -> anyhow::Result<()> {
                     m.resume_all();
                 } else if ev.id == ids.copy {
                     copy_to_clipboard(&token_c);
+                } else if ev.id == ids.about {
+                    open_window(&ctx, &slot);
+                    if let Some((u, _)) = slot.borrow().as_ref() {
+                        u.set_about_open(true);
+                        bring_front(u);
+                    }
                 } else if ev.id == ids.quit {
                     let _ = slint::quit_event_loop();
                 }
