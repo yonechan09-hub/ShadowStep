@@ -528,6 +528,49 @@ fn sha256_file(p: &Path) -> std::io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{:02x}", b)).collect())
 }
 
+/// Every magnet / http(s) link in a piece of text. Scans for the scheme anywhere in the text, so a Windows
+/// shortcut ("URL=magnet:?xt=..."), an HTML shortcut (href="magnet:...") and a plain list of links all work.
+fn links_in(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < text.len() {
+        let rest = &text[i..];
+        let next = ["magnet:", "http://", "https://"].iter().filter_map(|p| rest.find(p)).min();
+        let Some(off) = next else { break };
+        let at = i + off;
+        let tail = &text[at..];
+        let end = tail
+            .char_indices()
+            .find(|(_, c)| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | '\\'))
+            .map(|(k, _)| k)
+            .unwrap_or(tail.len());
+        let link = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']).to_string();
+        if link.len() > 8 && !out.iter().any(|x| x == &link) {
+            out.push(link);
+        }
+        i = at + end.max(1);
+    }
+    out
+}
+
+/// The text of a dropped file. A browser shortcut can be UTF-16, a text file can be UTF-8, and an old file can
+/// be Latin-1: all three are read instead of failing and silently adding nothing.
+fn dropped_text(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.trim_start_matches('\u{feff}').to_string();
+    }
+    let nul = bytes.iter().filter(|b| **b == 0).count();
+    if nul * 3 > bytes.len() {
+        let mut s = String::new();
+        for c in bytes.chunks_exact(2) {
+            let u = u16::from_le_bytes([c[0], c[1]]);
+            s.push(char::from_u32(u as u32).unwrap_or('\u{fffd}'));
+        }
+        return s;
+    }
+    bytes.iter().map(|b| *b as char).collect()
+}
+
 /// A file dropped on the window: a .torrent, a link file (.url), or a text file with links.
 fn handle_dropped(
     u: &MainWindow,
@@ -537,39 +580,50 @@ fn handle_dropped(
     ar: bool,
 ) {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    if ext == "torrent" {
+    let shown = path.to_string_lossy().to_string();
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            dbg_log(&format!("drop: cannot read {}: {}", shown, e));
+            u.set_toast(format!("{}: {}", tr(ar, "Could not read the file", "تعذرت قراءة الملف"), e).into());
+            return;
+        }
+    };
+    dbg_log(&format!("drop: {} ({} bytes, ext '{}')", shown, bytes.len(), ext));
+    // a .torrent file, by its extension or by its own first bytes (a browser temp file may have no extension)
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(400)]).to_string();
+    if ext == "torrent" || (bytes.first() == Some(&b'd') && (head.contains(":info") || head.contains("announce"))) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file.torrent".to_string());
-        let msg = match std::fs::read(path) {
-            Ok(bytes) => match m.add_torrent_file(bytes, &name, Some(path)) {
-                Ok(Some(_)) => tr(ar, "Torrent added", "تمت إضافة التورنت"),
-                Ok(None) => tr(ar, "Reading the torrent files...", "بقرا ملفات التورنت..."),
-                Err(e) => format!("{}: {}", tr(ar, "Could not add the torrent", "تعذرت إضافة التورنت"), e),
-            },
-            Err(e) => format!("{}: {}", tr(ar, "Could not read the file", "تعذرت قراءة الملف"), e),
+        let msg = match m.add_torrent_file(bytes, &name, Some(path)) {
+            Ok(Some(_)) => tr(ar, "Torrent added", "تمت إضافة التورنت"),
+            Ok(None) => tr(ar, "Reading the torrent files...", "بقرا ملفات التورنت..."),
+            Err(e) => format!("{}: {}", tr(ar, "Could not add the torrent", "تعذرت إضافة التورنت"), e),
         };
+        dbg_log(&format!("drop: torrent path taken ({})", msg));
         u.set_toast(msg.into());
         return;
     }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        u.set_toast(tr(ar, "That file doesn't contain links", "الملف ده مفيهوش روابط").into());
-        return;
-    };
-    let links: Vec<String> = if ext == "url" {
-        text.lines().find_map(|l| l.trim().strip_prefix("URL=").map(|x| x.trim().to_string())).into_iter().collect()
-    } else {
-        extract_urls(&text)
-    };
+    let text = dropped_text(&bytes);
+    let links = links_in(&text);
+    dbg_log(&format!("drop: {} link(s) in the file", links.len()));
     if links.is_empty() {
         u.set_toast(tr(ar, "No links found in that file", "مفيش روابط في الملف ده").into());
     } else if links.len() == 1 {
         let link = links[0].clone();
+        dbg_log(&format!("drop: adding {}", &link[..link.len().min(80)]));
         if u.get_opt_ask() {
             q.borrow_mut().push_back((link, AddOpts::default()));
         } else {
-            m.add_checked(link, None, true, AddOpts::default());
+            let created = m.add_checked(link.clone(), None, true, AddOpts::default());
+            // a torrent asks for its files first; if no chooser came up, add it directly so a drop never vanishes
+            if created.is_none() && !m.bt_previews().iter().any(|p| p.url == link) {
+                dbg_log("drop: no torrent preview was created, adding directly");
+                m.add(link.clone(), None, true, AddOpts::default());
+            }
             u.set_toast(tr(ar, "Link added", "تمت إضافة الرابط").into());
         }
     } else {
+        dbg_log(&format!("drop: {} links, opening the list", links.len()));
         u.set_grab_status(format!("{} {}", links.len(), tr(ar, "links found in the file. Press Download all to start them", "رابط في الملف. اضغط تحميل الكل للبدء")).into());
         u.set_grab_text(links.join("\n").into());
         u.set_grab_open(true);

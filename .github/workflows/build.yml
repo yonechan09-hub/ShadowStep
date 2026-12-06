@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: windows-release
+
+      - name: Build (release)
+        run: cargo build --release --locked
+
+      - name: Package exe + extension
+        shell: pwsh
+        run: |
+          $out = "ShadowStep-windows-x64"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item "target/release/shadowstep.exe" "$out/shadowstep.exe"
+          Copy-Item "README.md" "$out/README.md"
+          Copy-Item -Recurse "extension" "$out/extension"
+          Compress-Archive -Path "$out/*" -DestinationPath "ShadowStep-windows-x64.zip" -Force
+          Get-Item "ShadowStep-windows-x64.zip" | Select-Object Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShadowStep-windows-x64
+          path: ShadowStep-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 90

@@ -173,3 +173,13 @@ Not included yet: torrents.
   Flickr / DeviantArt / Pixiv / ArtStation / Imgur album / Wikimedia Commons category link. gallery-dl is downloaded once
   into the tools folder (like yt-dlp); all pictures go into one folder under Galleries (a folder named from the link).
   Pause / Resume skips pictures that are already there. "Delete with files" removes the gallery folder.
+
+## Stage 16
+- Dragging a magnet link (or a .torrent, a .url shortcut, or a text file with links) onto the window works again:
+  the dropped file is read as UTF-8, UTF-16 or Latin-1, and magnet:/http(s) links are found anywhere in it
+  (URL= lines, href="magnet:...", quoted or bracketed links), not only as whole whitespace-separated words.
+  A .torrent is recognised by its own first bytes as well as by the extension, a dropped torrent falls back to a
+  plain add if its file chooser cannot open, and every drop now writes what arrived to shadowstep-debug.log when
+  debug.txt sits next to shadowstep.exe.
+- GitHub Actions: .github/workflows/build.yml builds on windows-latest on every push to main (and on demand),
+  caches cargo, and uploads one artifact with shadowstep.exe plus the extension folders.
