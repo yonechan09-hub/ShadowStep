@@ -998,6 +998,8 @@ component TRow inherits Rectangle {
     property <color> bfg: root.cat == 1 ? Tokens.am-text : (root.cat == 2 ? Tokens.rs : (root.cat == 3 ? Tokens.em-text : Tokens.ind));
     property <bool> live: root.r.kind == 0;
     property <bool> done: root.r.kind == 2;
+    // a live transfer that reports no speed and no time left is stalled: the reference shows that state
+    property <bool> stalled: root.live && root.r.eta == "-" && (root.r.speed == "0" || root.r.speed == "" || root.r.speed == "0.0");
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -1039,7 +1041,7 @@ component TRow inherits Rectangle {
             padding-left: 12px;
             spacing: 8px;
             if root.done : Text { text: root.ar ? "مكتمل" : "Completed"; color: Tokens.em-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
-            if root.live : Rectangle {
+            if root.live && !root.stalled : Rectangle {
                 width: 66px;
                 height: parent.height;
                 background: transparent;
@@ -1060,7 +1062,8 @@ component TRow inherits Rectangle {
                     }
                 }
             }
-            if root.live : Text { text: root.r.pct-text; color: Tokens.ind; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+            if root.stalled : Text { text: (root.ar ? "واقف (" : "Stalled (") + root.r.pct-text + ")"; color: Tokens.am-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.live && !root.stalled : Text { text: root.r.pct-text; color: Tokens.ind; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 600; vertical-alignment: center; }
             if root.r.kind == 1 : Text { text: (root.ar ? "متوقف (" : "Paused (") + root.r.pct-text + ")"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             if root.r.kind == 3 : Text { text: root.ar ? "فشل" : "Failed"; color: Tokens.rs; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
@@ -1071,7 +1074,7 @@ component TRow inherits Rectangle {
             width: 150px;
             padding-left: 12px;
             Text {
-                text: root.live ? root.r.speed + " " + root.r.unit : "—";
+                text: root.live && !root.stalled ? root.r.speed + " " + root.r.unit : "—";
                 color: root.live ? Tokens.ind : Tokens.muted;
                 font-family: "JetBrains Mono";
                 font-size: 12.5px;
