@@ -55,33 +55,33 @@ global Tokens {
     in-out property <int> accent: 1;
 
     // surfaces: app canvas, sidebar, cards and popovers, inputs, pills
-    out property <color> bg: Tokens.dark ? #111113 : #F5F5F3;
-    out property <color> side: Tokens.dark ? #161619 : #EEEDE9;
-    out property <color> surf: Tokens.dark ? #1C1C20 : #FFFFFF;
-    out property <color> subtle: Tokens.dark ? #18181B : #FAF9F7;
-    out property <color> field: Tokens.dark ? #17171A : #FAF9F7;
-    out property <color> pill: Tokens.dark ? #26262B : #E6E4DF;
-    out property <color> hover: Tokens.dark ? #232328 : #F2F1EE;
-    out property <color> sel: Tokens.dark ? #201F33 : #F3F2FF;
-    out property <color> brd: Tokens.dark ? #2A2A30 : #E3E1DC;
-    out property <color> brd2: Tokens.dark ? #3E3E46 : #C9C6BE;
-    out property <color> txt: Tokens.dark ? #F4F4F6 : #18181B;
-    out property <color> txt2: Tokens.dark ? #A1A1AA : #636369;
-    out property <color> muted: Tokens.dark ? #6E6E77 : #9898A0;
-    out property <color> dim: Tokens.dark ? #56565E : #ABABB1;
+    out property <color> bg: Tokens.dark ? #111113 : #E8E6E3;
+    out property <color> side: Tokens.dark ? #161619 : #F1EFEA;
+    out property <color> surf: Tokens.dark ? #222227 : #FFFFFF;
+    out property <color> subtle: Tokens.dark ? #1B1B1F : #FAF9F6;
+    out property <color> field: Tokens.dark ? #1B1B1F : #FAF9F6;
+    out property <color> pill: Tokens.dark ? #303038 : #E2E0DA;
+    out property <color> hover: Tokens.dark ? #2A2A31 : #ECEAE5;
+    out property <color> sel: Tokens.dark ? #2A2740 : #ECE9FE;
+    out property <color> brd: Tokens.dark ? #2E2E35 : #DCD9D2;
+    out property <color> brd2: Tokens.dark ? #3E3E47 : #C8C4BB;
+    out property <color> txt: Tokens.dark ? #F3F3F5 : #141416;
+    out property <color> txt2: Tokens.dark ? #A1A1AA : #5C5B57;
+    out property <color> muted: Tokens.dark ? #71717A : #8C8A84;
+    out property <color> dim: Tokens.dark ? #52525B : #A8A5A0;
     // the primary action: obsidian in light, alabaster in dark
-    out property <color> pri: Tokens.dark ? #F4F4F6 : #18181B;
+    out property <color> pri: Tokens.dark ? #F3F3F5 : #141416;
     out property <color> pri-hi: Tokens.dark ? #FFFFFF : #2E2E34;
-    out property <color> on-pri: Tokens.dark ? #17171A : #FFFFFF;
+    out property <color> on-pri: Tokens.dark ? #121214 : #FFFFFF;
     // accent (indigo by default)
-    out property <color> ind: Tokens.accent == 0 ? (Tokens.dark ? #F87171 : #E5484D) : (Tokens.accent == 2 ? (Tokens.dark ? #A78BFA : #7C3AED) : (Tokens.accent == 3 ? (Tokens.dark ? #FBBF24 : #D97706) : (Tokens.accent == 4 ? (Tokens.dark ? #F472B6 : #DB2777) : (Tokens.accent == 5 ? (Tokens.dark ? #A1A1AA : #52525B) : (Tokens.dark ? #6366F1 : #4F46E5)))));
+    out property <color> ind: Tokens.accent == 0 ? (Tokens.dark ? #34D399 : #059669) : (Tokens.accent == 2 ? (Tokens.dark ? #FBBF24 : #D97706) : (Tokens.accent == 3 ? (Tokens.dark ? #FB7185 : #E11D48) : (Tokens.accent == 4 ? (Tokens.dark ? #38BDF8 : #0284C7) : (Tokens.accent == 5 ? (Tokens.dark ? #F4F4F5 : #18181B) : (Tokens.dark ? #6366F1 : #4F46E5)))));
     out property <color> ind-soft: Tokens.ind.transparentize(Tokens.dark ? 0.84 : 0.9);
     // emerald (done, live numbers), amber (paused, archives), rose (failed, media)
-    out property <color> em: Tokens.dark ? #34D399 : #10B981;
-    out property <color> em-text: Tokens.dark ? #34D399 : #059669;
+    out property <color> em: Tokens.dark ? #22C55E : #16A34A;
+    out property <color> em-text: Tokens.dark ? #22C55E : #15803D;
     out property <color> em-soft: Tokens.em.transparentize(Tokens.dark ? 0.84 : 0.9);
-    out property <color> am: Tokens.dark ? #FBBF24 : #D97706;
-    out property <color> am-text: Tokens.dark ? #FBBF24 : #B45309;
+    out property <color> am: Tokens.dark ? #F59E0B : #D97706;
+    out property <color> am-text: Tokens.dark ? #F59E0B : #B45309;
     out property <color> am-soft: Tokens.am.transparentize(Tokens.dark ? 0.84 : 0.9);
     out property <color> rs: Tokens.dark ? #FB7185 : #F43F5E;
     out property <color> rs-soft: Tokens.rs.transparentize(Tokens.dark ? 0.84 : 0.9);
@@ -135,6 +135,30 @@ global Icons {
     out property <image> gear: @image-url("../assets/icons/gear.png");
     out property <image> down: @image-url("../assets/icons/chevron-down.png");
     out property <image> right: @image-url("../assets/icons/chevron-right.png");
+    out property <image> menu: @image-url("../assets/icons/menu.png");
+    out property <image> limit: @image-url("../assets/icons/limit.png");
+    out property <image> tune: @image-url("../assets/icons/tune.png");
+    out property <image> chev-left: @image-url("../assets/icons/chev-left.png");
+    out property <image> new: @image-url("../assets/icons/new.png");
+    out property <image> batch: @image-url("../assets/icons/batch.png");
+    out property <image> crawler: @image-url("../assets/icons/crawler.png");
+    out property <image> timer: @image-url("../assets/icons/timer.png");
+    out property <image> all: @image-url("../assets/icons/all.png");
+    out property <image> archive: @image-url("../assets/icons/archive.png");
+    out property <image> doc: @image-url("../assets/icons/doc.png");
+    out property <image> media: @image-url("../assets/icons/media.png");
+    out property <image> bin: @image-url("../assets/icons/bin.png");
+    out property <image> p2p: @image-url("../assets/icons/p2p.png");
+    out property <image> settings2: @image-url("../assets/icons/settings2.png");
+    out property <image> search2: @image-url("../assets/icons/search2.png");
+    out property <image> play2: @image-url("../assets/icons/play2.png");
+    out property <image> stop: @image-url("../assets/icons/stop.png");
+    out property <image> x2: @image-url("../assets/icons/x2.png");
+    out property <image> stopall: @image-url("../assets/icons/stopall.png");
+    out property <image> checkx: @image-url("../assets/icons/checkx.png");
+    out property <image> threads: @image-url("../assets/icons/threads.png");
+    out property <image> dots: @image-url("../assets/icons/dots.png");
+    out property <image> add: @image-url("../assets/icons/add.png");
 }
 
 component Ico inherits Rectangle {
@@ -838,6 +862,214 @@ component ScheduleDlg inherits Rectangle {
     }
 }
 
+// ======================= v2 components (concept rev 2) =======================
+
+// a flat pill button used in the top bar and the action toolbar
+component TopPill inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> on: false;
+    in property <bool> solid: false;
+    in property <bool> enabled: true;
+    in property <length> h: 30px;
+    callback clicked();
+    height: root.h;
+    border-radius: 8px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: root.solid ? Tokens.ind : (root.on && root.enabled ? Tokens.pill : (ta.has-hover && root.enabled ? Tokens.hover : transparent));
+    border-width: 1px;
+    border-color: root.solid ? Tokens.ind : (ta.has-hover && root.enabled ? Tokens.brd2 : Tokens.brd);
+    HorizontalLayout {
+        padding-left: root.has-icon ? 9px : 11px;
+        padding-right: root.has-icon ? 11px : 11px;
+        spacing: 6px;
+        alignment: center;
+        if root.has-icon : Ico { d: root.icon; sz: 14px; tint: root.solid ? white : Tokens.txt2; }
+        Text {
+            text: root.label;
+            color: root.solid ? white : Tokens.txt;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { if (root.enabled) { root.clicked(); } } }
+}
+
+// one cell of the segmented control (Auto / Light / Dark, All / Not done / Done)
+component SegBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+    height: 26px;
+    width: 54px;
+    border-radius: 6px;
+    background: root.active ? Tokens.surf : transparent;
+    border-width: 1px;
+    border-color: root.active ? Tokens.brd : transparent;
+    txt := Text {
+        text: root.label;
+        color: root.active ? Tokens.txt : Tokens.txt2;
+        font-size: 12.5px;
+        font-weight: root.active ? 600 : 500;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// the shell the segmented buttons sit in
+component SegShell inherits Rectangle {
+    in property <length> w: 168px;
+    width: root.w;
+    height: 30px;
+    border-radius: 8px;
+    background: Tokens.pill;
+    border-width: 1px;
+    border-color: Tokens.brd;
+    HorizontalLayout { padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px; }
+}
+
+// the small on/off switch of the speed-limit control
+component Switch inherits Rectangle {
+    in-out property <bool> on: false;
+    callback toggled();
+    height: 18px;
+    width: 32px;
+    border-radius: 9px;
+    background: root.on ? Tokens.ind : Tokens.brd2;
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        y: 2px;
+        x: root.on ? parent.width - 16px : 2px;
+        border-radius: 7px;
+        background: white;
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.on = !root.on; root.toggled(); } }
+}
+
+// a table row: name, speed, size, status, time left, last try
+component TRow inherits Rectangle {
+    in property <Row> r;
+    in property <bool> selected: false;
+    in property <bool> ar: false;
+    callback pick();
+    callback toggle();
+    callback menu(length, length);
+    height: 41px;
+    background: root.selected ? Tokens.sel : (ta.has-hover ? Tokens.hover : transparent);
+
+    function cat-of(e: string) -> int {
+        if (e == "ZIP" || e == "RAR" || e == "7Z" || e == "TAR" || e == "ZST" || e == "GZ" || e == "XZ" || e == "TGZ" || e == "BZ2") { return 1; }
+        if (e == "MP4" || e == "MKV" || e == "AVI" || e == "MOV" || e == "WEBM" || e == "MP3" || e == "FLAC" || e == "WAV" || e == "M4A" || e == "VID" || e == "IMG") { return 2; }
+        if (e == "PDF" || e == "DOCX" || e == "DOC" || e == "XLSX" || e == "PPTX" || e == "TXT" || e == "EPUB" || e == "CSV" || e == "MD") { return 3; }
+        return 0;
+    }
+    property <int> cat: root.cat-of(root.r.ext);
+    property <color> bfg: root.cat == 1 ? Tokens.am-text : (root.cat == 2 ? Tokens.rs : (root.cat == 3 ? Tokens.em-text : Tokens.ind));
+    property <color> bbg: root.cat == 1 ? Tokens.am-soft : (root.cat == 2 ? Tokens.rs-soft : (root.cat == 3 ? Tokens.em-soft : Tokens.ind-soft));
+    property <bool> live: root.r.kind == 0;
+    property <bool> done: root.r.kind == 2;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pick(); }
+        double-clicked => { root.toggle(); }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) {
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 0px;
+
+        // Name
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 170px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                ExtBadge { ext: root.r.torrent ? "P2P" : root.r.ext; fg: root.bfg; bg: root.bbg; bd: root.bfg; }
+            }
+            Text {
+                text: root.r.name;
+                color: Tokens.txt;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
+        }
+
+        // Status / Progress
+        HorizontalLayout {
+            width: 155px;
+            padding-left: 10px;
+            spacing: 7px;
+            if root.done : Text { text: root.ar ? "تم" : "Done"; color: Tokens.em-text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+            if root.live : Rectangle {
+                width: 58px;
+                height: 6px;
+                border-radius: 3px;
+                background: Tokens.pill;
+                Rectangle { width: parent.width * Math.max(0.0, Math.min(1.0, root.r.pct / 100.0)); height: parent.height; border-radius: 3px; background: Tokens.ind; }
+            }
+            if root.live : Text { text: root.r.pct-text; color: Tokens.ind; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+            if root.r.kind == 1 : Text { text: (root.ar ? "متوقف (" : "Paused (") + root.r.pct-text + ")"; color: Tokens.am-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.r.kind == 3 : Text { text: root.ar ? "فشل" : "Failed"; color: Tokens.rs; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+            Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
+        }
+
+        // Speed
+        HorizontalLayout {
+            width: 115px;
+            padding-left: 10px;
+            Text {
+                text: root.live ? root.r.speed + " " + root.r.unit : "—";
+                color: root.live ? Tokens.ind : Tokens.muted;
+                font-size: 12px;
+                font-weight: root.live ? 600 : 400;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
+        }
+
+        // Size
+        HorizontalLayout {
+            width: 110px;
+            padding-left: 10px;
+            Text { text: root.r.sizes; color: Tokens.txt2; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
+        }
+
+        // Peers / Quality
+        HorizontalLayout {
+            width: 110px;
+            padding-left: 10px;
+            Text { text: root.r.info; color: Tokens.txt2; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
+        }
+
+        // ETA
+        HorizontalLayout {
+            width: 115px;
+            padding-left: 10px;
+            Text { text: root.live && root.r.eta != "-" ? root.r.eta : ""; color: Tokens.txt2; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        }
+    }
+}
+
 export component ProgressWindow inherits Window {
     default-font-family: "Manrope";
     in-out property <int> accent-kind <=> Tokens.accent;
@@ -1164,6 +1396,25 @@ export component MainWindow inherits Window {
     out property <int> theme-mode: root.dark-mode ? 1 : 0;
     callback theme-changed(int);
 
+    // v2: the three-way theme switch (Auto follows the OS), the collapsible sidebar,
+    // the status half of the filter, the inline speed cap and the "More" menu.
+    in-out property <int> theme-pref: 1;
+    in-out property <bool> system-dark: false;
+    in-out property <bool> side-open: true;
+    in-out property <bool> more-open: false;
+    in-out property <bool> limit-on: false;
+    in-out property <int> status-filter: 0;
+    in property <int> count-torrents: 0;
+    callback status-changed(int);
+    function apply-theme() {
+        root.dark-mode = root.theme-pref == 0 ? root.system-dark : root.theme-pref == 2;
+        root.theme-changed(root.dark-mode ? 1 : 0);
+    }
+    function set-status(i: int) {
+        root.status-filter = i;
+        root.status-changed(i);
+    }
+
     in property <[Row]> rows;
     in property <[float]> graph;
     in property <string> footer;
@@ -1359,429 +1610,419 @@ export component MainWindow inherits Window {
         root.sel-index = -1;
     }
 
-    HorizontalLayout {
-        x: 0px;
-        y: 0px;
-        width: root.width;
-        height: root.height;
-
-        // ======================= SIDEBAR (232px) =======================
+    VerticalLayout {
+        // ======================= v2 TOP BAR =======================
         Rectangle {
-            width: 232px;
+            height: 54px;
             background: Tokens.side;
-            Rectangle { x: parent.width - 1px; y: 0px; width: 1px; height: parent.height; background: Tokens.brd; }
-            VerticalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
-                padding-top: 14px;
-                padding-bottom: 12px;
-                spacing: 12px;
+            Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Tokens.brd; }
 
-                // brand + theme switch
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 8px;
+
+                // hamburger: brings the sidebar back when it is collapsed
+                if !root.side-open : Rectangle {
+                    width: 30px;
+                    height: 30px;
+                    border-radius: 8px;
+                    background: hb.has-hover ? Tokens.hover : transparent;
+                    Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.menu; sz: 16px; tint: Tokens.txt2; }
+                    hb := TouchArea { mouse-cursor: pointer; clicked => { root.side-open = true; } }
+                }
+
+                // brand
                 HorizontalLayout {
-                    spacing: 10px;
-                    VerticalLayout {
-                        alignment: center;
-                        Image { source: @image-url("../assets/logo.png"); width: 30px; height: 30px; image-fit: contain; }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 1px;
-                        horizontal-stretch: 1;
-                        Text { text: "Shadowstep"; color: Tokens.txt; font-size: 15px; font-weight: 700; letter-spacing: -0.3px; vertical-alignment: center; }
-                        Text {
-                            text: (root.ar ? "المحرك v" : "Engine v") + root.app-version + " • " + root.conns + (root.ar ? " مسار" : "-Thread");
-                            color: Tokens.muted;
-                            font-size: 11px;
-                            font-weight: 500;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
+                    width: 158px;
+                    spacing: 9px;
+                    padding-left: 2px;
+                    padding-right: 4px;
                     VerticalLayout {
                         alignment: center;
                         Rectangle {
                             width: 28px;
                             height: 28px;
-                            border-radius: 7px;
-                            background: tta.has-hover ? Tokens.hover : Tokens.surf;
-                            border-width: 1px;
-                            border-color: Tokens.brd;
-                            Ico {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                d: Tokens.dark ? Icons.sun : Icons.moon;
-                                sz: 14px;
-                                tint: Tokens.txt2;
-                            }
-                            tta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.dark-mode = !root.dark-mode;
-                                    root.theme-changed(root.dark-mode ? 1 : 0);
-                                }
-                            }
+                            border-radius: 8px;
+                            background: #141416;
+                            Image { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/mark.png"); width: 22px; height: 22px; image-fit: contain; }
                         }
+                    }
+                    Text {
+                        text: "Shadowstep";
+                        color: Tokens.txt;
+                        font-size: 15.5px;
+                        font-weight: 700;
+                        letter-spacing: -0.4px;
+                        vertical-alignment: center;
                     }
                 }
 
-                // the lists and queues scroll together
-                Flickable {
-                    vertical-stretch: 1;
-                    viewport-width: self.width - 2px;
-                    viewport-height: navcol.preferred-height;
-                    navcol := VerticalLayout {
-                        spacing: 4px;
-                        alignment: start;
-                        Text { text: root.ar ? "النقل" : "TRANSFERS"; color: Tokens.muted; font-size: 11px; font-weight: 700; letter-spacing: root.ar ? 0px : 1.2px; padding-left: 4px; padding-top: 4px; padding-bottom: 3px; }
-                        NavItem {
-                            label: root.ar ? "كل التحميلات" : "All downloads";
-                            icon: Icons.grid;
-                            icon-tint: Tokens.txt2;
-                            count: "\{root.count-all}";
-                            active: root.filter == 0;
-                            clicked => { root.set-filter(0); }
-                        }
-                        NavItem {
-                            label: root.ar ? "النشطة" : "Active";
-                            icon: Icons.download;
-                            icon-tint: Tokens.ind;
-                            count: "\{root.count-active}";
-                            count-fg: Tokens.ind;
-                            count-bg: Tokens.ind-soft;
-                            active: root.filter == 1;
-                            clicked => { root.set-filter(1); }
-                        }
-                        NavItem {
-                            label: root.ar ? "المكتملة" : "Completed";
-                            icon: Icons.check;
-                            icon-tint: Tokens.em;
-                            count: "\{root.count-done}";
-                            active: root.filter == 2;
-                            clicked => { root.set-filter(2); }
-                        }
-                        NavItem {
-                            label: root.ar ? "المتوقفة" : "Paused";
-                            icon: Icons.pause;
-                            icon-tint: Tokens.am;
-                            count: "\{root.count-paused}";
-                            active: root.filter == 3;
-                            clicked => { root.set-filter(3); }
-                        }
-                        NavItem {
-                            label: root.ar ? "المحذوفات" : "Trash";
-                            icon: Icons.trash;
-                            icon-tint: Tokens.txt2;
-                            count: "\{root.count-trash}";
-                            active: root.filter == 4;
-                            clicked => { root.set-filter(4); }
-                        }
+                TopPill { label: root.ar ? "الأدوات" : "Tools"; h: 30px; has-icon: true; icon: Icons.menu; clicked => { root.tools-open = true; } }
 
-                        Text { text: root.ar ? "الأنواع" : "CATEGORIES"; color: Tokens.muted; font-size: 11px; font-weight: 700; letter-spacing: root.ar ? 0px : 1.2px; padding-left: 4px; padding-top: 8px; padding-bottom: 3px; }
-                        NavItem {
-                            label: root.ar ? "البرامج و ISO" : "Programs & ISO";
-                            dot: true;
-                            dot-color: Tokens.ind;
-                            count: "\{root.count-programs}";
-                            active: root.filter == 5;
-                            clicked => { root.set-filter(5); }
-                        }
-                        NavItem {
-                            label: root.ar ? "المضغوطة" : "Compressed";
-                            dot: true;
-                            dot-color: Tokens.am;
-                            count: "\{root.count-compressed}";
-                            active: root.filter == 6;
-                            clicked => { root.set-filter(6); }
-                        }
-                        NavItem {
-                            label: root.ar ? "فيديو وصوت" : "Video & Audio";
-                            dot: true;
-                            dot-color: Tokens.rs;
-                            count: "\{root.count-media}";
-                            active: root.filter == 7;
-                            clicked => { root.set-filter(7); }
-                        }
-                        NavItem {
-                            label: root.ar ? "مستندات" : "Documents";
-                            dot: true;
-                            dot-color: Tokens.em;
-                            count: "\{root.count-documents}";
-                            active: root.filter == 8;
-                            clicked => { root.set-filter(8); }
-                        }
+                Rectangle { horizontal-stretch: 1; min-width: 0px; }
 
-                        Text { text: root.ar ? "الطوابير" : "QUEUES"; color: Tokens.muted; font-size: 11px; font-weight: 700; letter-spacing: root.ar ? 0px : 1.2px; padding-left: 4px; padding-top: 8px; padding-bottom: 3px; }
-                        Rectangle {
-                            height: 32px;
-                            border-radius: 9px;
-                            background: qta.has-hover ? Tokens.hover : Tokens.surf;
-                            border-width: 1px;
-                            border-color: Tokens.brd;
-                            HorizontalLayout {
-                                padding-left: 9px;
-                                padding-right: 6px;
-                                spacing: 6px;
-                                Text { text: root.queue-name; color: Tokens.txt; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                                Ico { d: Icons.down; sz: 12px; tint: Tokens.muted; }
-                            }
-                            qta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.queue-next(); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 4px;
-                            GhostBtn { label: root.ar ? "ابدأ" : "Start"; h: 26px; clicked => { root.queue-start(); } }
-                            GhostBtn { label: root.ar ? "إيقاف" : "Stop"; h: 26px; clicked => { root.queue-stop(); } }
-                            GhostBtn { label: root.ar ? "تعديل" : "Edit"; h: 26px; clicked => { root.queue-edit(); } }
-                            GhostBtn { label: "+"; h: 26px; clicked => { root.queue-new(); } }
-                        }
-                    }
+                // where we are, like the concept's breadcrumb
+                if !root.narrow : Text {
+                    text: root.heading;
+                    color: Tokens.txt2;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    max-width: 180px;
                 }
 
-                // speed cap + the disk the folder lives on
-                Rectangle { height: 1px; background: Tokens.brd; }
+                // language: EN / عربي
                 Rectangle {
-                    height: capcol.preferred-height + 20px;
-                    border-radius: 10px;
+                    width: 84px;
+                    height: 30px;
+                    border-radius: 8px;
+                    background: Tokens.pill;
+                    border-width: 1px;
+                    border-color: Tokens.brd;
+                    HorizontalLayout {
+                        padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px;
+                        SegBtn { label: "EN"; active: !root.ar; clicked => { if (root.ar) { root.lang-changed(false); } } }
+                        SegBtn { label: "عربي"; active: root.ar; clicked => { if (!root.ar) { root.lang-changed(true); } } }
+                    }
+                }
+
+                // speed limit: switch + inline number
+                Rectangle {
+                    width: root.limit-on ? 214px : 132px;
+                    height: 30px;
+                    border-radius: 8px;
                     background: Tokens.surf;
                     border-width: 1px;
                     border-color: Tokens.brd;
-                    capcol := VerticalLayout {
-                        padding: 10px;
-                        spacing: 9px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Ico { d: Icons.gauge; sz: 14px; tint: Tokens.txt2; }
-                            VerticalLayout {
-                                spacing: 1px;
-                                horizontal-stretch: 1;
-                                Text { text: root.ar ? "حد السرعة" : "Speed Cap"; color: Tokens.txt; font-size: 12px; font-weight: 600; }
-                                Text {
-                                    text: root.limit-kb == 0 ? (root.ar ? "بدون حد" : "Unlimited") : (root.ar ? "محدود" : "Throttled");
-                                    color: Tokens.muted;
-                                    font-size: 11px;
-                                }
-                            }
-                            Rectangle {
-                                width: sct.preferred-width + 14px;
-                                height: 22px;
-                                border-radius: 6px;
-                                background: root.limit-kb == 0 ? Tokens.pill : Tokens.ind;
-                                sct := Text {
-                                    text: root.limit-kb == 0 ? (root.ar ? "مقفول" : "Off") : "10 MB/s";
-                                    color: root.limit-kb == 0 ? Tokens.txt2 : #ffffff;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                                scta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.limit-kb = root.limit-kb == 0 ? 10000 : 0;
-                                        root.save-settings();
-                                    }
-                                }
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        spacing: 7px;
+                        alignment: center;
+                        Ico { d: Icons.limit; sz: 15px; tint: Tokens.txt2; }
+                        Text { text: root.ar ? "الحد" : "Limit"; color: Tokens.txt; font-size: 13px; vertical-alignment: center; }
+                        Switch {
+                            on <=> root.limit-on;
+                            toggled => {
+                                root.limit-on = !root.limit-on;
+                                if (!root.limit-on) { root.limit-kb = 0; }
+                                root.save-settings();
                             }
                         }
-                        if root.disk-free != "" : VerticalLayout {
-                            spacing: 5px;
-                            HorizontalLayout {
-                                Text { text: root.ar ? "مكان الحفظ" : "Save path"; color: Tokens.txt2; font-size: 11px; horizontal-stretch: 1; }
-                                Text { text: root.disk-free + (root.ar ? " متاح" : " free"); color: Tokens.txt2; font-size: 11px; }
-                            }
-                            Rectangle {
-                                height: 6px;
-                                border-radius: 3px;
-                                background: Tokens.pill;
-                                Rectangle {
-                                    x: 0px;
-                                    y: 0px;
-                                    height: parent.height;
-                                    width: parent.width * Math.max(0.02, Math.min(1.0, root.disk-used));
-                                    border-radius: 3px;
-                                    background: Tokens.pri;
-                                }
+                        if root.limit-on : Rectangle { width: 1px; height: 16px; background: Tokens.brd; }
+                        if root.limit-on : Rectangle {
+                            width: 52px;
+                            height: 20px;
+                            border-radius: 6px;
+                            background: Tokens.subtle;
+                            border-width: 1px;
+                            border-color: ln.has-focus ? Tokens.ind : Tokens.brd;
+                            ln := TextInput {
+                                x: 4px;
+                                y: 0px;
+                                width: parent.width - 8px;
+                                height: parent.height;
+                                text <=> root.limit-num;
+                                color: Tokens.txt;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                single-line: true;
+                                edited => { root.limit-kb = Math.round(self.text.to-float() * 1024.0); root.save-settings(); }
                             }
                         }
+                        if root.limit-on : Text { text: "MB/s"; color: Tokens.muted; font-size: 11px; font-weight: 500; vertical-alignment: center; }
                     }
+                }
+
+                // theme: Auto / Light / Dark
+                Rectangle {
+                    width: 168px;
+                    height: 30px;
+                    border-radius: 8px;
+                    background: Tokens.pill;
+                    border-width: 1px;
+                    border-color: Tokens.brd;
+                    HorizontalLayout {
+                        padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px;
+                        SegBtn { label: root.ar ? "تلقائي" : "Auto"; active: root.theme-pref == 0; clicked => { root.theme-pref = 0; root.apply-theme(); } }
+                        SegBtn { label: root.ar ? "فاتح" : "Light"; active: root.theme-pref == 1; clicked => { root.theme-pref = 1; root.apply-theme(); } }
+                        SegBtn { label: root.ar ? "غامق" : "Dark"; active: root.theme-pref == 2; clicked => { root.theme-pref = 2; root.apply-theme(); } }
+                    }
+                }
+
+                // preferences
+                Rectangle {
+                    width: 30px;
+                    height: 30px;
+                    border-radius: 8px;
+                    background: pb.has-hover ? Tokens.hover : Tokens.surf;
+                    border-width: 1px;
+                    border-color: Tokens.brd;
+                    Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.tune; sz: 16px; tint: Tokens.txt; }
+                    pb := TouchArea { mouse-cursor: pointer; clicked => { root.settings-open = true; } }
                 }
             }
         }
 
-        // ======================= MAIN COLUMN =======================
-        VerticalLayout {
-            horizontal-stretch: 1;
-
-            // in-app update bar
-            HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
-                padding-top: root.upd-show ? 14px : 0px;
-                if root.upd-show : Rectangle {
-                height: root.upd-notes == "" ? 52px : 78px;
-                clip: true;
-                border-radius: 12px;
-                background: Tokens.surf;
-                border-width: 1px;
-                border-color: Tokens.brd;
-                HorizontalLayout {
-                    padding-left: 14px;
+        HorizontalLayout {
+            // ======================= SIDEBAR (225px) =======================
+            if root.side-open : Rectangle {
+                width: 225px;
+                background: Tokens.side;
+                Rectangle { x: parent.width - 1px; y: 0px; width: 1px; height: parent.height; background: Tokens.brd; }
+                VerticalLayout {
+                    padding-left: 10px;
                     padding-right: 10px;
+                    padding-top: 8px;
+                    padding-bottom: 10px;
                     spacing: 10px;
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 3px;
-                        vertical-stretch: 1;
-                        Text { text: root.upd-text; color: Tokens.txt; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; }
-                        if root.upd-notes != "" : Text { text: root.upd-notes; color: Tokens.txt2; font-size: 11px; wrap: word-wrap; overflow: elide; max-height: 50px; vertical-stretch: 1; }
-                        ta-open := TouchArea { mouse-cursor: pointer; clicked => { root.upd-open(); } }
+
+                    // collapse
+                    HorizontalLayout {
+                        height: 30px;
+                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 8px;
+                            background: cb.has-hover ? Tokens.hover : transparent;
+                            Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.chev-left; sz: 15px; tint: Tokens.txt2; }
+                            cb := TouchArea { mouse-cursor: pointer; clicked => { root.side-open = false; } }
+                        }
                     }
-                    Rectangle { horizontal-stretch: 1; }
-                    VerticalLayout { alignment: center; SolidBtn { label: root.upd-busy ? (root.ar ? "بيتحمّل…" : "Downloading…") : (root.ar ? "حمّل وثبّت" : "Download & install"); clicked => { root.upd-install(); } } }
-                    VerticalLayout { alignment: center; GhostBtn { label: root.ar ? "بعدين" : "Later"; clicked => { root.upd-later(); } } }
-                    VerticalLayout { alignment: center; GhostBtn { label: root.ar ? "مش عايز" : "Never"; clicked => { root.upd-never(); } } }
-                }
+
+                    // quick creation
+                    Rectangle {
+                        height: 34px;
+                        border-radius: 10px;
+                        background: at.has-hover ? Tokens.ind.transparentize(0.12) : Tokens.ind;
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            Text { text: "+"; color: white; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                            Text { text: root.ar ? "أضف رابط / تورنت" : "Add URL / Torrent"; color: white; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                        }
+                        at := TouchArea { mouse-cursor: pointer; clicked => { root.dlg-open = true; } }
+                    }
+                    NavItem { label: root.ar ? "افتح ملف .torrent" : "Open .torrent file"; icon: Icons.doc; clicked => { root.grab-torrent-file(); } }
+
+                    // engines
+                    VerticalLayout {
+                        spacing: 1px;
+                        Text { text: root.ar ? "المحرّكات" : "ENGINES"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: root.ar ? 0px : 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
+                        NavItem { label: root.ar ? "كل التحميلات" : "All downloads"; icon: Icons.all; count: "\{root.count-all}"; active: root.filter == 0; clicked => { root.set-filter(0); } }
+                        NavItem { label: root.ar ? "HTTP / ملفات" : "HTTP / Files"; icon: Icons.download; count: "\{root.count-programs}"; active: root.filter == 5; clicked => { root.set-filter(5); } }
+                        NavItem { label: root.ar ? "تورنت" : "Torrents"; icon: Icons.p2p; count: "aria2"; active: root.filter == 9; clicked => { root.set-filter(9); } }
+                        NavItem { label: root.ar ? "مواقع فيديو" : "Video sites"; icon: Icons.media; count: "yt-dlp"; active: root.filter == 7; clicked => { root.set-filter(7); } }
+                        NavItem { label: root.ar ? "معارض صور" : "Image galleries"; icon: Icons.archive; count: "gallery-dl"; active: root.filter == 8; clicked => { root.set-filter(8); } }
+                    }
+
+                    // state
+                    VerticalLayout {
+                        spacing: 1px;
+                        Text { text: root.ar ? "الحالة" : "STATE"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: root.ar ? 0px : 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
+                        NavItem { label: root.ar ? "نشط وفي الانتظار" : "Active & Queued"; count: "\{root.count-active}"; active: root.filter == 1; clicked => { root.set-filter(1); } }
+                        NavItem { label: root.ar ? "مكتمل" : "Completed"; count: "\{root.count-done}"; active: root.filter == 2; clicked => { root.set-filter(2); } }
+                        NavItem { label: root.ar ? "متوقف" : "Paused"; count: "\{root.count-paused}"; active: root.filter == 3; clicked => { root.set-filter(3); } }
+                    }
+
+                    Rectangle { vertical-stretch: 1; min-height: 0px; }
+
+                    // settings
+                    Rectangle { height: 1px; background: Tokens.brd; }
+                    Rectangle {
+                        height: 28px;
+                        border-radius: 8px;
+                        background: Tokens.subtle;
+                        border-width: 1px;
+                        border-color: Tokens.brd;
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            Text { text: root.ar ? "جسر الإضافة" : "Extension Bridge"; color: Tokens.txt2; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: "●"; color: Tokens.em; font-size: 10px; vertical-alignment: center; }
+                            Text { text: root.ar ? " جاهز" : " Ready"; color: Tokens.em-text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                        }
+                    }
+                    NavItem { label: root.ar ? "الإعدادات" : "Settings"; icon: Icons.settings2; clicked => { root.settings-open = true; } }
                 }
             }
 
-            // ---------- header: omnibox + live speed, then view title + tools ----------
+            // ======================= MAIN CANVAS =======================
             Rectangle {
-                height: 116px;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                background: Tokens.subtle;
                 VerticalLayout {
-                    padding-left: 20px;
-                    padding-right: 20px;
-                    padding-top: 16px;
-                    padding-bottom: 12px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 14px;
+                    padding-bottom: 14px;
                     spacing: 12px;
 
-                    HorizontalLayout {
-                        spacing: 12px;
-                        // omnibox
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            height: 44px;
-                            border-radius: 12px;
-                            background: Tokens.surf;
-                            border-width: 1px;
-                            border-color: omni.has-focus ? Tokens.ind : Tokens.brd2;
-                            HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 5px;
-                                spacing: 8px;
-                                Ico { d: Icons.link; sz: 16px; tint: Tokens.ind; }
-                                omni := TextInput {
-                                    horizontal-stretch: 1;
-                                    color: Tokens.txt;
-                                    font-size: 13.5px;
-                                    vertical-alignment: center;
-                                    single-line: true;
-                                    accepted => {
-                                        root.add(self.text);
-                                        self.text = "";
-                                    }
-                                }
-                                GhostBtn { label: root.ar ? "دفعة" : "Batch"; clicked => { root.grab-open = true; } }
-                                SolidBtn {
-                                    label: root.ar ? "تحميل" : "Download";
-                                    has-icon: true;
-                                    icon: Icons.plus;
-                                    clicked => {
-                                        root.add(omni.text);
-                                        omni.text = "";
-                                    }
-                                }
-                            }
-                            Text {
-                                x: 44px;
-                                y: 0px;
-                                height: parent.height;
-                                width: parent.width - 200px;
-                                text: root.ar ? "الصق رابط ملف مباشر، أو magnet، أو رابط صفحة..." : "Paste direct file URL, magnet link, or a page to open in the browser...";
-                                color: Tokens.muted;
-                                font-size: 13.5px;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                visible: omni.text == "";
-                            }
-                        }
-                        // live global speed + engine settings
-                        Rectangle {
-                            width: root.narrow ? 190px : 214px;
-                            height: 44px;
-                            border-radius: 12px;
-                            background: Tokens.surf;
-                            border-width: 1px;
-                            border-color: Tokens.brd;
-                            HorizontalLayout {
-                                padding-left: 13px;
-                                padding-right: 7px;
-                                spacing: 8px;
-                                Rectangle { width: 7px; height: 7px; border-radius: 4px; background: Tokens.em; }
-                                Text { text: root.ar ? "نازل" : "Down"; color: Tokens.txt2; font-size: 12px; vertical-alignment: center; }
-                                Text {
-                                    text: root.speed-text + " " + root.speed-unit;
-                                    color: Tokens.txt;
-                                    font-size: 13.5px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                    width: 76px;
-                                    overflow: elide;
-                                }
-                                Rectangle { width: 1px; height: 16px; background: Tokens.brd; }
-                                IconBtn { d: Icons.gear; clicked => { root.settings-open = true; } }
-                            }
+                    // in-app update bar
+                    if root.upd-show : Rectangle {
+                        height: 44px;
+                        border-radius: 10px;
+                        background: Tokens.surf;
+                        border-width: 1px;
+                        border-color: Tokens.brd;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 8px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+                            spacing: 10px;
+                            Ico { d: Icons.bolt; sz: 15px; tint: Tokens.ind; }
+                            Text { text: root.upd-text; color: Tokens.txt; font-size: 12.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            if root.upd-notes != "" : Text { text: root.upd-notes; color: Tokens.txt2; font-size: 11px; vertical-alignment: center; overflow: elide; max-width: 240px; }
+                            if !root.upd-busy : TopPill { label: root.ar ? "تثبيت" : "Install"; h: 26px; solid: true; clicked => { root.upd-install(); } }
+                            if root.upd-busy : Text { text: root.ar ? "بيحمّل..." : "Downloading..."; color: Tokens.txt2; font-size: 12px; vertical-alignment: center; }
+                            TopPill { label: root.ar ? "بعدين" : "Later"; h: 26px; clicked => { root.upd-later(); } }
                         }
                     }
 
+                    // view header: title, count, search, status
                     HorizontalLayout {
                         spacing: 10px;
                         Text {
                             text: root.heading;
                             color: Tokens.txt;
-                            font-size: 17px;
-                            font-weight: 700;
-                            letter-spacing: -0.2px;
+                            font-size: 20px;
+                            font-weight: 600;
+                            letter-spacing: -0.4px;
                             vertical-alignment: center;
                         }
+                        Text {
+                            text: "\{root.rows.length}";
+                            color: Tokens.txt2;
+                            font-size: 13.5px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
+
+                        // search
                         Rectangle {
-                            height: 20px;
-                            width: vb.preferred-width + 16px;
-                            border-radius: 10px;
-                            background: Tokens.pill;
-                            vb := Text {
-                                text: "\{root.rows.length} " + (root.ar ? "عنصر" : (root.rows.length == 1 ? "item" : "items"));
-                                color: Tokens.txt2;
-                                font-size: 12px;
-                                horizontal-alignment: center;
+                            width: root.narrow ? 150px : 210px;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: Tokens.surf;
+                            border-width: 1px;
+                            border-color: sbx.has-focus ? Tokens.ind : Tokens.brd;
+                            HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 9px;
+                                spacing: 6px;
+                                alignment: center;
+                                Ico { d: Icons.search2; sz: 14px; tint: Tokens.txt2; }
+                                sbx := TextInput {
+                                    horizontal-stretch: 1;
+                                    color: Tokens.txt;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                    single-line: true;
+                                    changed text => { root.search(self.text); }
+                                }
+                            }
+                            Text {
+                                x: 30px;
+                                y: 0px;
+                                height: parent.height;
+                                width: parent.width - 38px;
+                                text: root.ar ? "بحث" : "Search";
+                                color: Tokens.muted;
+                                font-size: 13px;
                                 vertical-alignment: center;
+                                overflow: elide;
+                                visible: sbx.text == "";
                             }
                         }
-                        if root.rows.length > 0 : GhostBtn { label: root.ar ? "تحديد الكل" : "Select all"; h: 26px; clicked => { root.select-all(); } }
-                        if root.sel-count > 0 : GhostBtn { label: root.ar ? "إلغاء" : "None"; h: 26px; clicked => { root.select-none(); } }
-                        Rectangle { horizontal-stretch: 1; }
-                        if root.sel-count == 0 : GhostBtn {
-                            label: root.ar ? "استئناف الكل" : "Resume all";
-                            has-icon: true;
-                            icon: Icons.play;
-                            clicked => { root.resume-all(); }
+
+                        // status
+                        Rectangle {
+                            width: 196px;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: Tokens.pill;
+                            border-width: 1px;
+                            border-color: Tokens.brd;
+                            HorizontalLayout {
+                                padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px;
+                                SegBtn { label: root.ar ? "الكل" : "All"; active: root.status-filter == 0; clicked => { root.set-status(0); } }
+                                SegBtn { label: root.ar ? "غير مكتمل" : "Not done"; active: root.status-filter == 1; clicked => { root.set-status(1); } }
+                                SegBtn { label: root.ar ? "مكتمل" : "Done"; active: root.status-filter == 2; clicked => { root.set-status(2); } }
+                            }
                         }
-                        if root.sel-count == 0 : GhostBtn {
+                    }
+
+                    // action toolbar
+                    HorizontalLayout {
+                        spacing: 7px;
+                        height: 32px;
+
+                        TopPill {
+                            label: root.ar ? "استئناف" : "Resume";
+                            has-icon: true;
+                            icon: Icons.play2;
+                            enabled: root.sel-count > 0;
+                            clicked => { root.sel-resume(); }
+                        }
+                        TopPill {
+                            label: root.ar ? "إيقاف مؤقت" : "Pause";
+                            has-icon: true;
+                            icon: Icons.stop;
+                            enabled: root.sel-count > 0;
+                            clicked => { root.sel-pause(); }
+                        }
+                        TopPill {
+                            label: root.ar ? "تقدم" : "Progress";
+                            has-icon: true;
+                            icon: Icons.limit;
+                            enabled: root.sel-count > 0;
+                            clicked => { root.menu-action(root.sel-id, "progress"); }
+                        }
+                        TopPill {
+                            label: root.ar ? "إزالة" : "Remove";
+                            has-icon: true;
+                            icon: Icons.x2;
+                            enabled: root.sel-count > 0;
+                            clicked => {
+                                if (root.sel-count > 0) {
+                                    root.ask-confirm(root.ar ? "حذف المحدد" : "DELETE SELECTED", root.ar ? "عايز تعمل إيه في \{root.sel-count} عنصر؟ \"إزالة من القائمة بس\" بتسيب الملفات على جهازك. \"حذف مع الملفات\" بتمسحها من جهازك كمان ومفيش رجوع." : "What to do with \{root.sel-count} items? \"Remove from list only\" keeps the files on your disk. \"Delete with files\" also deletes them from your disk (no undo).", root.ar ? "حذف مع الملفات" : "Delete with files", "sel-delete-files", 0);
+                                    root.cf-label2 = root.ar ? "إزالة من القائمة بس" : "Remove from list only";
+                                    root.cf-action2 = "sel-remove";
+                                }
+                            }
+                        }
+                        TopPill {
                             label: root.ar ? "إيقاف الكل" : "Pause all";
                             has-icon: true;
-                            icon: Icons.pause;
+                            icon: Icons.stopall;
                             clicked => { root.pause-all(); }
                         }
-                        if root.sel-count == 0 : GhostBtn {
-                            label: root.ar ? "مسح المكتملة" : "Clear done";
+                        TopPill {
+                            label: (root.ar ? "الطوابير (" : "Queues (") + "\{root.conns}T)";
                             has-icon: true;
-                            icon: Icons.trash;
+                            icon: Icons.threads;
                             clicked => {
-                                root.ask-confirm(root.ar ? "مسح المكتملة" : "CLEAR COMPLETED", root.ar ? "تشيل كل التحميلات المكتملة من القائمة؟ الملفات هتفضل على جهازك." : "Remove every completed download from the list? The files stay on your disk.", root.ar ? "مسح" : "Clear", "clear-completed", 0);
+                                root.conns = root.conns == 8 ? 16 : (root.conns == 16 ? 32 : 8);
+                                root.save-settings();
                             }
                         }
+                        TopPill {
+                            label: root.ar ? "المزيد" : "More";
+                            has-icon: true;
+                            icon: Icons.dots;
+                            on: root.more-open;
+                            clicked => { root.more-open = !root.more-open; }
+                        }
+
+                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
+
                         if root.sel-count > 0 : Text {
                             text: root.ar ? "\{root.sel-count} محدد" : "\{root.sel-count} selected";
                             color: Tokens.ind;
@@ -1789,178 +2030,182 @@ export component MainWindow inherits Window {
                             font-weight: 600;
                             vertical-alignment: center;
                         }
-                        if root.sel-count > 0 : GhostBtn { label: root.ar ? "إيقاف" : "Pause"; clicked => { root.sel-pause(); } }
-                        if root.sel-count > 0 : GhostBtn { label: root.ar ? "استئناف" : "Resume"; clicked => { root.sel-resume(); } }
-                        if root.sel-count > 0 : GhostBtn {
-                            label: root.ar ? "حذف" : "Delete";
-                            danger: true;
-                            clicked => {
-                                root.ask-confirm(root.ar ? "حذف المحدد" : "DELETE SELECTED", root.ar ? "عايز تعمل إيه في \{root.sel-count} عنصر؟ \"إزالة من القائمة بس\" بتسيب الملفات على جهازك. \"حذف مع الملفات\" بتمسحها من جهازك كمان ومفيش رجوع." : "What to do with \{root.sel-count} items? \"Remove from list only\" keeps the files on your disk. \"Delete with files\" also deletes them from your disk (no undo).", root.ar ? "حذف مع الملفات" : "Delete with files", "sel-delete-files", 0);
-                                root.cf-label2 = root.ar ? "إزالة من القائمة بس" : "Remove from list only";
-                                root.cf-action2 = "sel-remove";
-                            }
-                        }
-                        // filter box
-                        Rectangle {
-                            width: root.narrow ? 160px : 190px;
-                            height: 32px;
-                            border-radius: 8px;
-                            background: Tokens.surf;
-                            border-width: 1px;
-                            border-color: sbx.has-focus ? Tokens.ind : Tokens.brd;
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 6px;
-                                Ico { d: Icons.search; sz: 13px; tint: Tokens.muted; }
-                                sbx := TextInput {
-                                    horizontal-stretch: 1;
-                                    color: Tokens.txt;
-                                    font-size: 12.5px;
-                                    vertical-alignment: center;
-                                    single-line: true;
-                                    changed text => { root.search(self.text); }
+                        if root.rows.length > 0 : TopPill { label: root.ar ? "تحديد الكل" : "Select all"; h: 28px; clicked => { root.select-all(); } }
+                        if root.sel-count > 0 : TopPill { label: root.ar ? "إلغاء التحديد" : "Clear"; h: 28px; clicked => { root.select-none(); } }
+                    }
+
+                    // the table
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 0px;
+                        border-radius: 12px;
+                        background: Tokens.surf;
+                        border-width: 1px;
+                        border-color: Tokens.brd;
+                        clip: true;
+
+                        VerticalLayout {
+                            // header
+                            Rectangle {
+                                height: 36px;
+                                background: Tokens.surf;
+                                Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Tokens.brd; }
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 0px;
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 170px;
+                                        Text { text: root.ar ? "الاسم" : "Name"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
+                                    }
+                                    HorizontalLayout {
+                                        width: 155px;
+                                        padding-left: 10px;
+                                        Text { text: root.ar ? "الحالة / التقدم" : "Status / Progress"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
+                                    }
+                                    HorizontalLayout {
+                                        width: 115px;
+                                        padding-left: 10px;
+                                        Text { text: root.ar ? "السرعة" : "Speed"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
+                                    }
+                                    HorizontalLayout {
+                                        width: 110px;
+                                        padding-left: 10px;
+                                        Text { text: root.ar ? "الحجم" : "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
+                                    }
+                                    HorizontalLayout {
+                                        width: 110px;
+                                        padding-left: 10px;
+                                        Text { text: root.ar ? "الأقران / الجودة" : "Peers / Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
+                                    }
+                                    HorizontalLayout {
+                                        width: 115px;
+                                        padding-left: 10px;
+                                        Text { text: root.ar ? "الوقت" : "ETA"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                    }
                                 }
                             }
-                            Text {
-                                x: 27px;
-                                y: 0px;
-                                height: parent.height;
-                                width: parent.width - 34px;
-                                text: root.ar ? "فلترة الملفات..." : "Filter files...";
-                                color: Tokens.muted;
-                                font-size: 12.5px;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                visible: sbx.text == "";
-                            }
-                        }
-                    }
-                }
-            }
 
-            // ---------- the list ----------
-            Rectangle {
-                vertical-stretch: 1;
-                clip: true;
-                lf := Flickable {
-                    x: 20px;
-                    y: 0px;
-                    width: parent.width - 40px;
-                    height: parent.height;
-                    viewport-width: self.width;
-                    viewport-height: 6px + root.rows.length * 72px;
-                    for k in 40 : rwp := Rectangle {
-                        property <int> first: Math.max(0, Math.floor((-lf.viewport-y - 6px) / 72px) - 2);
-                        property <int> i: self.first + k;
-                        property <Row> rw: root.rows[self.i];
-                        visible: self.i < root.rows.length;
-                        x: 0px;
-                        y: 6px + self.i * 72px;
-                        width: parent.width;
-                        height: 64px;
-                        if rwp.i < root.rows.length : CardRow {
-                            width: rwp.width;
-                            height: rwp.height;
-                            r: rwp.rw;
-                            ar: root.ar;
-                            show-progress: !root.narrow;
-                            selected: root.sel-id == rwp.rw.id && root.cur-ok;
-                            pick => {
-                                root.sel-id = rwp.rw.id;
-                                root.sel-index = rwp.i;
+                            // rows
+                            if root.rows.length == 0 : Rectangle {
+                                vertical-stretch: 1;
+                                Text {
+                                    text: root.ar ? "مفيش حاجة مطابقة للفلتر الحالي." : "No transfers match the current filter.";
+                                    color: Tokens.muted;
+                                    font-size: 13px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
-                            tick => { root.toggle-select(rwp.rw.id); }
-                            toggle => { root.toggle(rwp.rw.id); }
-                            folder => { root.folder(rwp.rw.id); }
-                            remove => { root.rm-id = rwp.rw.id; root.rm-name = rwp.rw.name; root.rm-open = true; }
-                            menu(x, y) => {
-                                root.cm-x = x;
-                                root.cm-y = y;
-                                root.cm-id = rwp.rw.id;
-                                root.cm-name = rwp.rw.name;
-                                root.cm-trashed = rwp.rw.trashed;
-                                root.cm-can-pause = rwp.rw.can-pause;
-                                root.cm-can-resume = rwp.rw.can-resume;
-                                root.cm-done = rwp.rw.done;
-                                root.cm-limit = rwp.rw.limit-text;
-                                root.cm-limit-kb = rwp.rw.limit-kb;
-                                root.cm-sched = rwp.rw.sched;
-                                root.cm-torrent = rwp.rw.torrent;
-                                root.cm-sub-open = false;
-                                root.cm-open = true;
+                            if root.rows.length > 0 : Flickable {
+                                vertical-stretch: 1;
+                                min-height: 0px;
+                                viewport-width: self.width - 2px;
+                                viewport-height: rowcol.preferred-height;
+                                rowcol := VerticalLayout {
+                                    alignment: start;
+                                    spacing: 0px;
+                                    for r[i] in root.rows : Rectangle {
+                                        height: 41px;
+                                        Rectangle {
+                                            x: 0px;
+                                            y: parent.height - 1px;
+                                            width: parent.width;
+                                            height: 1px;
+                                            background: Tokens.brd;
+                                        }
+                                        TRow {
+                                            r: r;
+                                            ar: root.ar;
+                                            selected: root.sel-id == r.id;
+                                            pick => { root.sel-id = r.id; root.sel-index = i; }
+                                            toggle => { root.toggle(r.id); }
+                                            menu(x, y) => { root.cm-id = r.id; root.cm-name = r.name; root.cm-x = x; root.cm-y = y; root.cm-trashed = r.trashed; root.cm-can-pause = r.can-pause; root.cm-can-resume = r.can-resume; root.cm-done = r.done; root.cm-limit = r.limit-text; root.cm-sched = r.sched; root.cm-torrent = r.torrent; root.cm-open = true; }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
+
+                    // paste dock
+                    Rectangle {
+                        height: 52px;
+                        border-radius: 14px;
+                        background: Tokens.surf;
+                        border-width: 1px;
+                        border-color: omni.has-focus ? Tokens.ind : Tokens.txt;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 7px;
+                            padding-top: 11px;
+                            padding-bottom: 11px;
+                            spacing: 8px;
+                            omni := TextInput {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                color: Tokens.txt;
+                                font-size: 13.5px;
+                                vertical-alignment: center;
+                                single-line: true;
+                                accepted => {
+                                    root.add(self.text);
+                                    self.text = "";
+                                }
+                            }
+                            TopPill { label: root.ar ? "خيارات..." : "Options..."; h: 30px; clicked => { root.dlg-open = true; } }
+                            Rectangle {
+                                width: 34px;
+                                height: 34px;
+                                border-radius: 9px;
+                                background: Tokens.txt;
+                                Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.add; sz: 16px; tint: Tokens.subtle; }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.add(omni.text);
+                                        omni.text = "";
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            x: 14px;
+                            y: 0px;
+                            height: parent.height;
+                            width: parent.width - 200px;
+                            text: root.ar ? "الصق رابط أو magnet، و Enter عشان تضيفه." : "Paste an address or magnet link. Press Enter to add it.";
+                            color: Tokens.muted;
+                            font-size: 13.5px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            visible: omni.text == "";
+                        }
+                    }
                 }
-                // empty state
-                Rectangle {
-                    visible: root.rows.length == 0;
-                    x: 20px;
-                    y: 0px;
-                    width: parent.width - 40px;
-                    height: parent.height;
+
+                // the "More" menu (the concept's small drop-down)
+                if root.more-open : Rectangle {
+                    x: parent.width - 260px;
+                    y: 118px;
+                    width: 190px;
                     border-radius: 12px;
                     background: Tokens.surf;
                     border-width: 1px;
                     border-color: Tokens.brd;
                     VerticalLayout {
-                        alignment: center;
-                        spacing: 6px;
-                        Image { source: @image-url("../assets/logo.png"); width: 56px; height: 56px; image-fit: contain; }
-                        Text { text: root.ar ? "مفيش حاجة هنا" : "No transfers in this view"; color: Tokens.txt; font-size: 14px; font-weight: 600; horizontal-alignment: center; }
-                        Text { text: root.ar ? "الصق رابط فوق، أو استخدم جمع الروابط لأكتر من رابط، أو ابعت التحميلات من المتصفح" : "Paste a URL in the command bar above to begin downloading."; color: Tokens.muted; font-size: 12.5px; horizontal-alignment: center; }
-                    }
-                }
-            }
-
-            // ---------- picked download: segment inspector ----------
-            HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
-                padding-bottom: root.cur-ok ? 10px : 0px;
-                if root.cur-ok : Inspector {
-                r: root.cur;
-                host: root.cur.host;
-                name: root.cur.name;
-                segs: root.conns;
-                ar: root.ar;
-                copy-url => { root.menu-action(root.cur.id, "copy"); }
-                close => { root.sel-id = 0; root.sel-index = -1; }
-                }
-            }
-
-            // ---------- slim telemetry strip ----------
-            Rectangle {
-                height: 30px;
-                VerticalLayout {
-                    padding-left: 20px;
-                    padding-right: 20px;
-                    HorizontalLayout {
-                        spacing: 10px;
-                        Text { text: root.ar ? "السرعة" : "SPEED"; color: Tokens.muted; font-size: 10px; font-weight: 700; letter-spacing: root.ar ? 0px : 1.2px; vertical-alignment: center; }
-                        Text { text: root.speed-text + " " + root.speed-unit; color: Tokens.em-text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
-                        Rectangle { width: 1px; height: 13px; background: Tokens.brd; }
-                        Text { text: root.ar ? "تم تحميله" : "DOWNLOADED"; color: Tokens.muted; font-size: 10px; font-weight: 700; letter-spacing: root.ar ? 0px : 1.2px; vertical-alignment: center; }
-                        Text { text: root.total-text; color: Tokens.txt; font-size: 13px; font-weight: 700; vertical-alignment: center; }
-                        Rectangle { width: 1px; height: 13px; background: Tokens.brd; }
-                        Text { text: root.ar ? "الوقت المتبقي" : "TIME LEFT"; color: Tokens.muted; font-size: 10px; font-weight: 700; letter-spacing: root.ar ? 0px : 1.2px; vertical-alignment: center; }
-                        Text { text: root.eta-text; color: Tokens.txt; font-size: 13px; font-weight: 700; vertical-alignment: center; }
-                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
-                        Rectangle {
-                            width: 160px;
-                            height: 16px;
-                            clip: true;
-                            for v[i] in root.graph: Rectangle {
-                                x: parent.width - (30 - i) * 5.4px;
-                                width: 3px;
-                                height: v < 0.04 ? 2px : parent.height * v;
-                                y: parent.height - self.height;
-                                border-radius: 1px;
-                                background: v < 0.04 ? Tokens.pill : Tokens.ind;
-                            }
-                        }
-                        Text { text: root.footer; color: Tokens.muted; font-size: 11px; vertical-alignment: center; overflow: elide; max-width: 380px; }
+                        padding: 6px;
+                        spacing: 1px;
+                        MenuRow { label: root.ar ? "استئناف الكل" : "Resume all paused"; clicked => { root.resume-all(); root.more-open = false; } }
+                        MenuRow { label: root.ar ? "إيقاف الكل" : "Pause all"; clicked => { root.pause-all(); root.more-open = false; } }
+                        MenuSep { }
+                        MenuRow { label: root.ar ? "مسح المكتملة" : "Clear completed"; clicked => { root.more-open = false; root.ask-confirm(root.ar ? "مسح المكتملة" : "CLEAR COMPLETED", root.ar ? "تشيل كل التحميلات المكتملة من القائمة؟ الملفات هتفضل على جهازك." : "Remove every completed download from the list? The files stay on your disk.", root.ar ? "مسح" : "Clear", "clear-completed", 0); } }
                     }
                 }
             }
