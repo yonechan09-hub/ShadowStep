@@ -1041,6 +1041,55 @@ export component DoneWindow inherits Window {
 }
 
 // Torrent: choose which files to download (opens when the torrent info is known)
+// The What's new window: the whole release body, shown when the update check finds a newer version.
+export component WhatsNewWindow inherits Window {
+    default-font-family: "Manrope";
+    in-out property <int> accent-kind: 0;
+    changed accent-kind => { Tokens.accent = root.accent-kind; }
+    init => { Tokens.accent = root.accent-kind; }
+    in property <string> win-title;
+    in property <string> heading;
+    in property <string> notes;
+    in property <bool> ar: false;
+    callback install();
+    callback later();
+    callback never();
+    title: root.win-title;
+    icon: @image-url("../assets/logo.png");
+    background: Tokens.bg;
+    min-width: 560px;
+    min-height: 400px;
+    preferred-width: 660px;
+    preferred-height: 580px;
+    VerticalLayout {
+        padding: 22px;
+        spacing: 12px;
+        Text { text: root.heading; color: Tokens.txt; font-size: 19px; font-weight: 800; overflow: elide; }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 14px;
+            background: Tokens.field;
+            border-width: 1px;
+            border-color: Tokens.brd2;
+            Flickable {
+                viewport-width: self.width - 2px;
+                viewport-height: nl.preferred-height + 32px;
+                nl := VerticalLayout {
+                    padding: 16px;
+                    Text { text: root.notes; color: Tokens.txt2; font-size: 13px; wrap: word-wrap; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout { alignment: center; Pill { label: root.ar ? "مش عايز أشوفها تاني" : "Don't show this again"; width: 200px; clicked => { root.never(); } } }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; Pill { label: root.ar ? "بعدين" : "Later"; width: 84px; clicked => { root.later(); } } }
+            VerticalLayout { alignment: center; Pill { label: root.ar ? "حمّل وثبّت" : "Download & install"; width: root.ar ? 132px : 168px; hot: true; clicked => { root.install(); } } }
+        }
+    }
+}
+
 export component TorrentFilesWindow inherits Window {
     default-font-family: "Manrope";
     in-out property <int> accent-kind: 0;
@@ -1172,6 +1221,7 @@ export component MainWindow inherits Window {
     in-out property <string> upd-text;
     in-out property <string> upd-notes;
     in-out property <bool> upd-busy: false;
+    callback upd-open();
     callback upd-install();
     callback upd-later();
     callback upd-never();
@@ -1373,6 +1423,7 @@ export component MainWindow inherits Window {
                     vertical-stretch: 1;
                     Text { text: root.upd-text; color: Tokens.txt; font-size: 13px; font-weight: 700; vertical-alignment: center; overflow: elide; }
                     if root.upd-notes != "" : Text { text: root.upd-notes; color: Tokens.txt2; font-size: 11px; wrap: word-wrap; overflow: elide; max-height: 62px; vertical-stretch: 1; }
+                    ta-open := TouchArea { mouse-cursor: pointer; clicked => { root.upd-open(); } }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 VerticalLayout { alignment: center; Pill { label: root.upd-busy ? (root.ar ? "بيتحمّل…" : "Downloading…") : (root.ar ? "حمّل وثبّت" : "Download & install"); width: root.ar ? 128px : 152px; hot: true; clicked => { root.upd-install(); } } }

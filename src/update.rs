@@ -24,7 +24,8 @@ pub struct Info {
     pub zip_url: String,
     pub zip_digest: String,
     pub page: String,
-    pub notes: String, // the release body, as plain lines for the update bar
+    pub notes: String,      // the release body, a few plain lines for the bar
+    pub notes_full: String, // the whole body, plain lines, for the What's new window
 }
 
 pub struct State {
@@ -33,6 +34,7 @@ pub struct State {
     pub dismissed: AtomicBool, // "Later": hidden until the next start
     pub etag: Mutex<String>,
     pub note: Mutex<String>, // last message, for the log and the popup
+    pub win_shown: AtomicBool, // the What's new window has been opened this run
 }
 
 impl Default for State {
@@ -43,6 +45,7 @@ impl Default for State {
             dismissed: AtomicBool::new(false),
             etag: Mutex::new(String::new()),
             note: Mutex::new(String::new()),
+            win_shown: AtomicBool::new(false),
         }
     }
 }
@@ -66,14 +69,30 @@ pub fn enabled(dir: &Path) -> bool {
     v.get("upd").and_then(|x| x.as_bool()).unwrap_or(true)
 }
 
+/// "Don't show this again" on the What's new window.
+pub fn show_window(dir: &Path) -> bool {
+    let t = std::fs::read_to_string(settings_file(dir)).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(&t).unwrap_or(serde_json::Value::Null);
+    v.get("updwin").and_then(|x| x.as_bool()).unwrap_or(true)
+}
+
+pub fn set_show_window(dir: &Path, on: bool) {
+    set_bool(dir, "updwin", on);
+}
+
 pub fn set_enabled(dir: &Path, on: bool) {
+    set_bool(dir, "upd", on);
+}
+
+/// Write one switch into settings.json without touching anything else in the file.
+fn set_bool(dir: &Path, key: &str, on: bool) {
     let p = settings_file(dir);
     let t = std::fs::read_to_string(&p).unwrap_or_default();
     let mut v: serde_json::Value = serde_json::from_str(&t).unwrap_or_else(|_| serde_json::json!({}));
     if !v.is_object() {
         v = serde_json::json!({});
     }
-    v["upd"] = serde_json::json!(on);
+    v[key] = serde_json::json!(on);
     if let Ok(s) = serde_json::to_string_pretty(&v) {
         let _ = std::fs::write(&p, s);
     }
@@ -89,7 +108,7 @@ fn ver(s: &str) -> (u64, u64, u64) {
 }
 
 /// The release body is markdown: turn it into short plain lines the bar can show.
-fn strip_md(s: &str) -> String {
+fn strip_md(s: &str, max_lines: usize, max_chars: usize) -> String {
     let mut out: Vec<String> = Vec::new();
     for raw in s.lines() {
         let t = raw.trim();
@@ -115,11 +134,17 @@ fn strip_md(s: &str) -> String {
             out.push(l.to_string());
         }
     }
-    // the bar is small: a handful of lines, the rest stays on the Releases page
-    out.truncate(6);
+    // the window already says "What's new in vX": drop the body's own duplicate heading
+    if out.first().map(|l| {
+        let t = l.trim_end_matches(':').to_ascii_lowercase();
+        t == "what's new" || t == "whats new" || t == "what’s new"
+    }) == Some(true) {
+        out.remove(0);
+    }
+    out.truncate(max_lines);
     let mut s = out.join("\n");
-    if s.chars().count() > 400 {
-        s = s.chars().take(400).collect::<String>();
+    if max_chars > 0 && s.chars().count() > max_chars {
+        s = s.chars().take(max_chars).collect::<String>();
         if let Some(p) = s.rfind('\n') {
             s.truncate(p);
         }
@@ -131,11 +156,13 @@ fn strip_md(s: &str) -> String {
 fn parse(body: &str) -> Option<Info> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     let tag = v.get("tag_name")?.as_str()?.to_string();
+    let raw = v.get("body").and_then(|x| x.as_str()).unwrap_or("");
     let mut i = Info {
         version: tag.trim_start_matches('v').to_string(),
         tag,
         page: v.get("html_url").and_then(|x| x.as_str()).unwrap_or(PAGE).to_string(),
-        notes: strip_md(v.get("body").and_then(|x| x.as_str()).unwrap_or("")),
+        notes: strip_md(raw, 6, 400),
+        notes_full: strip_md(raw, usize::MAX, 0),
         ..Default::default()
     };
     for a in v.get("assets")?.as_array()? {
