@@ -1,0 +1,2767 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod api;
+mod engine;
+
+use engine::*;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{atomic::Ordering::Relaxed, Arc},
+    time::{Duration, Instant},
+};
+use tray_icon::{
+    menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+};
+
+slint::include_modules!();
+
+/// "128.1 MB/s" split into the number and the unit, so the unit can be drawn smaller next to it.
+fn speed_parts(n: f64) -> (String, String) {
+    let s = fmt_size(n);
+    match s.rsplit_once(' ') {
+        Some((a, b)) => (a.to_string(), format!("{}/s", b)),
+        None => (s, "/s".to_string()),
+    }
+}
+
+fn fmt_size(n: f64) -> String {
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n;
+    let mut i = 0;
+    while v >= 1024.0 && i < 4 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{:.0} B", v)
+    } else {
+        format!("{:.1} {}", v, units[i])
+    }
+}
+
+/// Text in the language chosen in Settings (English or Arabic).
+fn tr(ar: bool, en: &str, a: &str) -> String {
+    if ar {
+        a.to_string()
+    } else {
+        en.to_string()
+    }
+}
+
+/// The name shown for a queue (the built-in one is translated).
+fn qname(id: i64, name: &str, ar: bool) -> String {
+    if ar && id == 1 && name == "Main queue" {
+        "الطابور الرئيسي".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn fmt_eta(s: f64) -> String {
+    let s = s as u64;
+    if s >= 3600 {
+        format!("{}h {}m", s / 3600, s % 3600 / 60)
+    } else if s >= 60 {
+        format!("{}m {}s", s / 60, s % 60)
+    } else {
+        format!("{}s", s)
+    }
+}
+
+/// Time left as HH:MM:SS (for the cards).
+fn fmt_clock(s: f64) -> String {
+    let s = s as u64;
+    format!("{:02}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60)
+}
+
+fn make_icon() -> Icon {
+    // the tray / taskbar icon is the app logo (assets/tray.rgba = assets/logo, 32x32 RGBA, drawn from the same geometry)
+    Icon::from_rgba(include_bytes!("../assets/tray.rgba").to_vec(), 32, 32).expect("tray icon")
+}
+
+#[cfg(windows)]
+fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+}
+#[cfg(not(windows))]
+fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    cmd
+}
+
+fn open_file(p: &Path) {
+    let _ = hidden(std::process::Command::new("cmd").args(["/C", "start", ""]).arg(p)).spawn();
+}
+
+/// A folder (a finished torrent) is opened itself, a file is shown selected inside its folder, and a path that is
+/// gone falls back to its folder. The /select argument is quoted by hand on purpose: Rust would put the quotes
+/// around the whole "/select,C:\\path with spaces" and Explorer then ignores it and opens Documents instead.
+fn open_folder(p: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let fix = |x: &Path| x.to_string_lossy().replace('/', "\\");
+        let mut c = std::process::Command::new("explorer");
+        if p.is_dir() {
+            c.raw_arg(format!("\"{}\"", fix(p)));
+        } else if p.exists() {
+            c.raw_arg(format!("/select,\"{}\"", fix(p)));
+        } else if let Some(par) = p.parent() {
+            c.raw_arg(format!("\"{}\"", fix(par)));
+        } else {
+            return;
+        }
+        let _ = c.spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Settings (settings.json in %APPDATA%\ShadowStep)
+// ---------------------------------------------------------------------------
+struct Settings {
+    dir: Option<PathBuf>,
+    tmp_dir: Option<PathBuf>,
+    proxy: String,
+    conns: i32,
+    limit_kb: i32,
+    finish: i32,
+    ask: bool,
+    sort: bool,
+    clip: bool,
+    startup: bool,
+    hd: bool,
+    sound: bool,
+    magnet: bool,
+    popup: bool,
+    vq: i32,
+    lang_ar: bool,
+    accent: i32,
+    bt_peers: i32,
+    done_win: bool,
+    toast: bool,
+    bt_ask: bool,
+    sched_start: String,
+    sched_stop: String,
+}
+
+fn load_settings(dir: &Path) -> Settings {
+    let v: serde_json::Value = std::fs::read_to_string(dir.join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let b = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+    // the folder was never changed: sorting new downloads into type folders is on by default then
+    let folder_untouched = v.get("dir").and_then(|x| x.as_str()).map(|x| x.trim().is_empty()).unwrap_or(true);
+    let n = |k: &str, d: i64| v.get(k).and_then(|x| x.as_i64()).unwrap_or(d);
+    Settings {
+        dir: v.get("dir").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).map(PathBuf::from),
+        tmp_dir: v.get("tmp_dir").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).map(PathBuf::from),
+        proxy: v.get("proxy").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        conns: n("conns", 16).clamp(1, 24) as i32,
+        // KB/s. Older files only have limit_mb: read it as MB and keep working
+        limit_kb: v
+            .get("limit_kb")
+            .and_then(|x| x.as_i64())
+            .unwrap_or_else(|| n("limit_mb", 0).saturating_mul(1000))
+            .clamp(0, 1_000_000) as i32,
+        finish: n("finish", 0).clamp(0, 3) as i32,
+        ask: v.get("ask").and_then(|x| x.as_bool()).unwrap_or(true),
+        sort: v.get("sort").and_then(|x| x.as_bool()).unwrap_or(folder_untouched),
+        clip: b("clip"),
+        startup: v.get("startup").and_then(|x| x.as_bool()).unwrap_or(true),
+        hd: b("hd"),
+        sound: v.get("sound").and_then(|x| x.as_bool()).unwrap_or(true),
+        magnet: b("magnet"),
+        popup: v.get("popup").and_then(|x| x.as_bool()).unwrap_or(true),
+        vq: n("vq", 0).clamp(0, 4) as i32,
+        lang_ar: v.get("lang").and_then(|x| x.as_str()) == Some("ar"),
+        accent: n("accent", 0).clamp(0, 5) as i32,
+        bt_peers: n("bt_peers", 150).clamp(10, 500) as i32,
+        done_win: v.get("done_win").and_then(|x| x.as_bool()).unwrap_or(true),
+        toast: v.get("toast").and_then(|x| x.as_bool()).unwrap_or(true),
+        bt_ask: v.get("bt_ask").and_then(|x| x.as_bool()).unwrap_or(true),
+        sched_start: v.get("sched_start").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        sched_stop: v.get("sched_stop").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+    }
+}
+
+fn push_settings(u: &MainWindow, s: &Settings, default_dir: &Path, tmp_default: &Path) {
+    u.set_folder_text(default_dir.to_string_lossy().to_string().into());
+    u.set_temp_text(s.tmp_dir.clone().unwrap_or_else(|| tmp_default.to_path_buf()).to_string_lossy().to_string().into());
+    u.set_proxy_text(s.proxy.clone().into());
+    u.set_conns(s.conns);
+    u.set_limit_kb(s.limit_kb);
+    u.set_finish(s.finish);
+    u.set_opt_ask(s.ask);
+    u.set_opt_sort(s.sort);
+    u.set_opt_clip(s.clip);
+    u.set_opt_startup(s.startup);
+    u.set_opt_hd(s.hd);
+    u.set_opt_sound(s.sound);
+    u.set_opt_magnet(s.magnet);
+    u.set_opt_popup(s.popup);
+    u.set_opt_vq(s.vq);
+    u.set_ar(s.lang_ar);
+    u.set_accent_kind(s.accent);
+    u.set_accent_saved(s.accent);
+    u.set_bt_peers(s.bt_peers);
+    u.set_opt_donewin(s.done_win);
+    u.set_opt_toast(s.toast);
+    u.set_opt_btask(s.bt_ask);
+    u.set_sched_start(s.sched_start.clone().into());
+    u.set_sched_stop(s.sched_stop.clone().into());
+}
+
+fn apply_settings(m: &Arc<Manager>, u: &MainWindow) {
+    let f = u.get_folder_text().trim().to_string();
+    if !f.is_empty() {
+        let p = PathBuf::from(&f);
+        if std::fs::create_dir_all(&p).is_ok() {
+            m.set_dir(p);
+        }
+    }
+    let t = u.get_temp_text().trim().to_string();
+    if !t.is_empty() && !m.set_tmp_dir(PathBuf::from(&t)) {
+        u.set_toast(tr(u.get_ar(), "That temp folder can not be used", "المجلد المؤقت ده مش متاح").into());
+    }
+    m.set_connections(u.get_conns().max(1) as usize);
+    m.set_limit_kb(u.get_limit_kb().max(0) as u64);
+    m.set_sort(u.get_opt_sort());
+    m.set_ask(u.get_opt_ask());
+    m.set_hd(u.get_opt_hd());
+    m.set_popup(u.get_opt_popup());
+    m.set_vquality(u.get_opt_vq().clamp(0, 4) as u8);
+    m.set_bt_peers(u.get_bt_peers().max(1) as usize);
+    m.set_bt_ask(u.get_opt_btask());
+    m.set_schedule(parse_hhmm(u.get_sched_start().as_str()), parse_hhmm(u.get_sched_stop().as_str()));
+}
+
+fn save_settings(dir: &Path, u: &MainWindow) {
+    let j = serde_json::json!({
+        "dir": u.get_folder_text().to_string(),
+        "tmp_dir": u.get_temp_text().trim().to_string(),
+        "proxy": u.get_proxy_text().to_string(),
+        "conns": u.get_conns(),
+        "limit_kb": u.get_limit_kb(),
+        "limit_mb": u.get_limit_kb() / 1000, // older builds read this one
+        "finish": u.get_finish(),
+        "ask": u.get_opt_ask(),
+        "sort": u.get_opt_sort(),
+        "clip": u.get_opt_clip(),
+        "startup": u.get_opt_startup(),
+        "hd": u.get_opt_hd(),
+        "sound": u.get_opt_sound(),
+        "magnet": u.get_opt_magnet(),
+        "popup": u.get_opt_popup(),
+        "vq": u.get_opt_vq(),
+        "lang": if u.get_ar() { "ar" } else { "en" },
+        "accent": u.get_accent_kind(),
+        "bt_peers": u.get_bt_peers(),
+        "done_win": u.get_opt_donewin(),
+        "toast": u.get_opt_toast(),
+        "bt_ask": u.get_opt_btask(),
+        "sched_start": u.get_sched_start().trim().to_string(),
+        "sched_stop": u.get_sched_stop().trim().to_string(),
+    });
+    let _ = std::fs::write(dir.join("settings.json"), j.to_string());
+}
+
+/// Remember the interface language right away (the other settings are saved with the Save button).
+fn save_lang(dir: &Path, ar: bool) {
+    let p = dir.join("settings.json");
+    let mut v: serde_json::Value = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
+    if let Some(o) = v.as_object_mut() {
+        o.insert("lang".to_string(), serde_json::json!(if ar { "ar" } else { "en" }));
+        let _ = std::fs::write(&p, v.to_string());
+    }
+}
+
+fn set_startup(on: bool) {
+    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    if on {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = hidden(
+                std::process::Command::new("reg")
+                    .args(["add", RUN_KEY, "/v", "ShadowStep", "/t", "REG_SZ", "/d"])
+                    .arg(format!("\"{}\" --tray", exe.display()))
+                    .arg("/f"),
+            )
+            .spawn();
+        }
+    } else {
+        let _ = hidden(std::process::Command::new("reg").args(["delete", RUN_KEY, "/v", "ShadowStep", "/f"])).spawn();
+    }
+}
+
+/// Register / remove ShadowStep as the program that opens magnet: links (current user only).
+fn set_magnet_handler(on: bool) {
+    const KEY: &str = r"HKCU\Software\Classes\magnet";
+    if on {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = hidden(std::process::Command::new("reg").args(["add", KEY, "/ve", "/d", "URL:Magnet Protocol", "/f"])).spawn();
+            let _ = hidden(std::process::Command::new("reg").args(["add", KEY, "/v", "URL Protocol", "/d", "", "/f"])).spawn();
+            let _ = hidden(
+                std::process::Command::new("reg")
+                    .args(["add", r"HKCU\Software\Classes\magnet\shell\open\command", "/ve", "/d"])
+                    .arg(format!("\"{}\" \"%1\"", exe.display()))
+                    .arg("/f"),
+            )
+            .spawn();
+        }
+    } else {
+        let _ = hidden(std::process::Command::new("reg").args(["delete", KEY, "/f"])).spawn();
+    }
+}
+
+/// A soft system sound (used when a download finishes).
+fn play_done_sound() {
+    let _ = hidden(std::process::Command::new("powershell").args([
+        "-NoProfile",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        "[System.Media.SystemSounds]::Asterisk.Play(); Start-Sleep -Milliseconds 900",
+    ]))
+    .spawn();
+}
+
+/// Show the window, restore it if it is minimized, and force a repaint.
+fn bring_front(u: &MainWindow) {
+    u.window().set_minimized(false);
+    let _ = u.show();
+    u.set_repaint(!u.get_repaint());
+    u.window().request_redraw();
+    #[cfg(windows)]
+    {
+        winfocus::foreground();
+        // the native window can take a moment to appear after show()
+        slint::Timer::single_shot(Duration::from_millis(250), || winfocus::foreground());
+    }
+}
+
+/// Windows doesn't let a background program take the focus; this is the usual workaround.
+#[cfg(windows)]
+mod winfocus {
+    use std::ffi::c_void;
+    type Hwnd = *mut c_void;
+
+    #[link(name = "user32")]
+    extern "system" {
+        pub(crate) fn EnumWindows(cb: extern "system" fn(Hwnd, isize) -> i32, lparam: isize) -> i32;
+        pub(crate) fn GetWindowThreadProcessId(h: Hwnd, pid: *mut u32) -> u32;
+        fn GetWindowTextW(h: Hwnd, buf: *mut u16, max: i32) -> i32;
+        pub(crate) fn IsWindowVisible(h: Hwnd) -> i32;
+        fn SetForegroundWindow(h: Hwnd) -> i32;
+        fn BringWindowToTop(h: Hwnd) -> i32;
+        fn ShowWindow(h: Hwnd, cmd: i32) -> i32;
+        fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
+    }
+
+    extern "system" fn find_cb(h: Hwnd, lparam: isize) -> i32 {
+        unsafe {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid == std::process::id() && IsWindowVisible(h) != 0 {
+                let mut buf = [0u16; 64];
+                let n = GetWindowTextW(h, buf.as_mut_ptr(), 64);
+                let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+                if title == "ShadowStep" {
+                    *(lparam as *mut Hwnd) = h;
+                    return 0; // found, stop
+                }
+            }
+        }
+        1
+    }
+
+    pub fn foreground() {
+        unsafe {
+            let mut found: Hwnd = std::ptr::null_mut();
+            EnumWindows(find_cb, &mut found as *mut Hwnd as isize);
+            if !found.is_null() {
+                keybd_event(0x12, 0, 0, 0); // a tap on Alt makes Windows allow the focus change
+                keybd_event(0x12, 0, 2, 0);
+                ShowWindow(found, 9); // restore if minimized
+                BringWindowToTop(found);
+                SetForegroundWindow(found);
+            }
+        }
+    }
+}
+
+/// A window that was minimized, covered or resized can come back blank (the software renderer only redraws what it thinks
+/// changed). Changing the `repaint` property makes the whole window dirty, so it is drawn completely again.
+macro_rules! redraw_hook {
+    ($w:expr) => {{
+        use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
+        let weak = $w.as_weak();
+        $w.window().on_winit_window_event(move |_, ev| {
+            if matches!(
+                ev,
+                winit::event::WindowEvent::Focused(true) | winit::event::WindowEvent::Occluded(false) | winit::event::WindowEvent::Resized(_)
+            ) {
+                if let Some(x) = weak.upgrade() {
+                    x.set_repaint(!x.get_repaint());
+                }
+            }
+            EventResult::Propagate
+        });
+    }};
+}
+
+/// "When all downloads finish": 1 exit, 2 sleep, 3 shutdown.
+fn run_finish(action: i32) {
+    match action {
+        1 => {
+            let _ = slint::quit_event_loop();
+        }
+        2 => {
+            let _ = hidden(std::process::Command::new("rundll32.exe").args(["powrprof.dll,SetSuspendState", "0,1,0"])).spawn();
+        }
+        3 => {
+            let _ = hidden(std::process::Command::new("shutdown").args(["/s", "/t", "30"])).spawn();
+        }
+        _ => {}
+    }
+}
+
+/// A second ShadowStep.exe: tell the running one to show itself. True if one answered.
+fn post_local(token: &str, path: &str, body: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    let addr: std::net::SocketAddr = "127.0.0.1:6819".parse().unwrap();
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(600)) else { return None };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(1500)));
+    let req = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:6819\r\nX-ShadowStep-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        path,
+        token,
+        body.len(),
+        body
+    );
+    if s.write_all(req.as_bytes()).is_err() {
+        return None;
+    }
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    if buf.contains("\"ok\":true") {
+        Some(buf)
+    } else {
+        None
+    }
+}
+
+/// All http(s) links in a pasted text (any separator), without duplicates.
+fn extract_urls(text: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    text.split_whitespace()
+        .filter(|t| t.starts_with("http://") || t.starts_with("https://") || t.starts_with("magnet:"))
+        .map(|t| t.trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c == '<' || c == '>').to_string())
+        .filter(|t| seen.insert(t.clone()))
+        .collect()
+}
+
+fn load_token(dir: &Path) -> String {
+    let p = dir.join("token.txt");
+    if let Ok(t) = std::fs::read_to_string(&p) {
+        let t = t.trim().to_string();
+        if t.len() >= 16 {
+            return t;
+        }
+    }
+    let mut b = [0u8; 16];
+    let _ = getrandom::getrandom(&mut b);
+    let t: String = b.iter().map(|x| format!("{:02x}", x)).collect();
+    let _ = std::fs::write(&p, &t);
+    t
+}
+
+fn copy_to_clipboard(text: &str) {
+    use std::io::Write;
+    let mut cmd = std::process::Command::new("clip");
+    cmd.stdin(std::process::Stdio::piped());
+    if let Ok(mut c) = hidden(&mut cmd).spawn() {
+        if let Some(mut si) = c.stdin.take() {
+            let _ = si.write_all(text.as_bytes());
+        }
+        let _ = c.wait();
+    }
+}
+
+/// Names of the queues in the sidebar panel and in the right-click menu, and where new downloads go.
+fn refresh_queues(u: &MainWindow, m: &Arc<Manager>, sel: i64, ar: bool) {
+    let qs = m.queues();
+    let all = tr(ar, "All queues", "كل الطوابير");
+    let name = if sel == 0 {
+        all
+    } else {
+        qs.iter().find(|q| q.id == sel).map(|q| qname(q.id, &q.name, ar)).unwrap_or(all)
+    };
+    u.set_queue_name(name.into());
+    let rows: Vec<QueueRow> = qs.iter().map(|q| QueueRow { id: q.id as i32, name: qname(q.id, &q.name, ar).into() }).collect();
+    u.set_queues(ModelRc::new(VecModel::from(rows)));
+    m.set_cur_queue(if sel == 0 { 1 } else { sel });
+}
+
+fn sha256_file(p: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(p)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{:02x}", b)).collect())
+}
+
+/// A file dropped on the window: a .torrent, a link file (.url), or a text file with links.
+fn handle_dropped(
+    u: &MainWindow,
+    m: &Arc<Manager>,
+    q: &Rc<RefCell<VecDeque<(String, AddOpts)>>>,
+    path: &Path,
+    ar: bool,
+) {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if ext == "torrent" {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file.torrent".to_string());
+        let msg = match std::fs::read(path) {
+            Ok(bytes) => match m.add_torrent_file(bytes, &name, Some(path)) {
+                Ok(Some(_)) => tr(ar, "Torrent added", "تمت إضافة التورنت"),
+                Ok(None) => tr(ar, "Reading the torrent files...", "بقرا ملفات التورنت..."),
+                Err(e) => format!("{}: {}", tr(ar, "Could not add the torrent", "تعذرت إضافة التورنت"), e),
+            },
+            Err(e) => format!("{}: {}", tr(ar, "Could not read the file", "تعذرت قراءة الملف"), e),
+        };
+        u.set_toast(msg.into());
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        u.set_toast(tr(ar, "That file doesn't contain links", "الملف ده مفيهوش روابط").into());
+        return;
+    };
+    let links: Vec<String> = if ext == "url" {
+        text.lines().find_map(|l| l.trim().strip_prefix("URL=").map(|x| x.trim().to_string())).into_iter().collect()
+    } else {
+        extract_urls(&text)
+    };
+    if links.is_empty() {
+        u.set_toast(tr(ar, "No links found in that file", "مفيش روابط في الملف ده").into());
+    } else if links.len() == 1 {
+        let link = links[0].clone();
+        if u.get_opt_ask() {
+            q.borrow_mut().push_back((link, AddOpts::default()));
+        } else {
+            m.add_checked(link, None, true, AddOpts::default());
+            u.set_toast(tr(ar, "Link added", "تمت إضافة الرابط").into());
+        }
+    } else {
+        u.set_grab_status(format!("{} {}", links.len(), tr(ar, "links found in the file. Press Download all to start them", "رابط في الملف. اضغط تحميل الكل للبدء")).into());
+        u.set_grab_text(links.join("\n").into());
+        u.set_grab_open(true);
+    }
+}
+
+type Wins = Rc<RefCell<HashMap<i64, ProgressWindow>>>;
+type Cur = Rc<RefCell<Option<(String, AddOpts)>>>;
+
+/// Show the "new download" window for one link (file name and size are checked in the background).
+fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, more: usize, cur: &Cur, ar: bool) {
+    let torrent = is_torrent(&url);
+    let gallery = !torrent && (opts.gallery || is_gallery_site(&url));
+    let media = !torrent && !gallery && (opts.force_media || is_media_site(&url));
+    let locked = media || torrent || gallery;
+    u.set_dlg_url(url.clone().into());
+    let first_name = if torrent { torrent_name(&url) } else if gallery { gallery_folder(&url) } else if media { String::new() } else { name_from_url(&url) };
+    u.set_dlg_name(first_name.into());
+    u.set_dlg_media(locked);
+    let label = if torrent { tr(ar, "Torrent", "تورنت") } else if gallery { tr(ar, "Gallery", "معرض صور") } else if media { tr(ar, "Video", "فيديو") } else { tr(ar, "File name", "اسم الملف") };
+    u.set_dlg_label(label.into());
+    let first_size = if torrent {
+        tr(ar, "Torrent (the size shows once it connects)", "تورنت (الحجم بيظهر بعد الاتصال)")
+    } else if gallery {
+        tr(ar, "Image gallery (all the pictures)", "معرض صور (كل الصور)")
+    } else if media {
+        match opts.vq {
+            Some(1) => tr(ar, "Video, up to 1080p", "فيديو، حتى 1080p"),
+            Some(2) => tr(ar, "Video, up to 720p", "فيديو، حتى 720p"),
+            Some(3) => tr(ar, "Video, up to 480p", "فيديو، حتى 480p"),
+            Some(4) => tr(ar, "Audio only", "صوت فقط"),
+            _ => tr(ar, "Video, best quality available", "فيديو، أعلى جودة متاحة"),
+        }
+    } else {
+        tr(ar, "Checking...", "جاري الفحص...")
+    };
+    u.set_dlg_size(first_size.into());
+    u.set_dlg_folder(u.get_folder_text());
+    u.set_dlg_more(more as i32);
+    u.set_dlg_open(true);
+    bring_front(&u);
+    if !locked {
+        let w = u.as_weak();
+        let target = url.clone();
+        m.peek(url.clone(), opts.referer.clone(), opts.cookie.clone(), move |res| {
+            let _ = w.upgrade_in_event_loop(move |u| {
+                if u.get_dlg_url().as_str() == target.as_str() {
+                    match res {
+                        Ok((name, size)) => {
+                            u.set_dlg_name(name.into());
+                            let txt = if size > 0 { fmt_size(size as f64) } else { tr(ar, "Unknown", "غير معروف") };
+                            u.set_dlg_size(txt.into());
+                        }
+                        Err(e) => u.set_dlg_size(format!("{}: {}", tr(ar, "Could not check the link", "تعذر فحص الرابط"), e).into()),
+                    }
+                }
+            });
+        });
+    }
+    *cur.borrow_mut() = Some((url, opts));
+}
+
+/// Start (or save for later) the download shown in the "new download" window, then close it.
+fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, start: bool) {
+    let Some(u) = w.upgrade() else { return };
+    // "Schedule download" in this window: the time typed there decides when it starts, so it is added paused
+    let sched_min = if u.get_dlg_sched_on() { engine::parse_hhmm(u.get_dlg_sched().as_str()) } else { -1 };
+    let sched_bad = u.get_dlg_sched_on() && !u.get_dlg_sched().trim().is_empty() && sched_min < 0;
+    if sched_bad {
+        u.set_toast(tr(u.get_ar(), "Write the time as HH:MM, for example 21:30", "اكتب الوقت بالشكل 21:30 مثلا").into());
+        return;
+    }
+    if let Some((url, mut opts)) = cur.borrow_mut().take() {
+        let name = u.get_dlg_name().trim().to_string();
+        if !name.is_empty() && !is_media_site(&url) && !is_gallery_site(&url) && !opts.gallery && !opts.force_media && !is_torrent(&url) {
+            opts.filename = name;
+        }
+        let f = u.get_dlg_folder().trim().to_string();
+        let dir = if f.is_empty() || f == u.get_folder_text().trim() {
+            None
+        } else {
+            let p = PathBuf::from(&f);
+            if std::fs::create_dir_all(&p).is_ok() { Some(p) } else { None }
+        };
+        let it = m.add_checked(url, dir, start && sched_min < 0, opts);
+        if let Some(it) = it {
+            if sched_min >= 0 {
+                m.set_item_schedule(&it, engine::epoch_at(sched_min), 0);
+            }
+        }
+    }
+    u.set_dlg_sched_on(false);
+    u.set_dlg_sched("".into());
+    u.set_dlg_open(false);
+}
+
+fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64, ar: bool) {
+    let st = it.status();
+    let size = it.size.load(Relaxed) as f64;
+    let done = it.done.load(Relaxed) as f64;
+    let pct = if size > 0.0 { (done / size).min(1.0) } else if st == COMPLETED { 1.0 } else { 0.0 };
+    let (state, kind) = match st {
+        QUEUED => (tr(ar, "Queued", "في الانتظار"), 1),
+        DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (tr(ar, "Finding peers", "بيدور على سيدز"), 0) } else if it.torrent && it.stalled.load(Relaxed) { (tr(ar, "Stalled", "متوقف"), 0) } else { (tr(ar, "Downloading", "جاري التحميل"), 0) },
+        PAUSED => (tr(ar, "Paused", "متوقف مؤقتاً"), 1),
+        ASSEMBLING => (tr(ar, "Finishing", "جاري الإنهاء"), 0),
+        COMPLETED => (tr(ar, "Completed", "مكتمل"), 2),
+        _ => (tr(ar, "Failed", "فشل"), 3),
+    };
+    let pct_txt = format!("{}%", (pct * 100.0) as u32);
+    w.set_win_title(format!("{}  {}", pct_txt, it.name()).into());
+    w.set_name(it.name().into());
+    w.set_url(it.link().into());
+    w.set_pct(pct as f32);
+    w.set_pct_text(pct_txt.into());
+    let state_txt = if st == FAILED { format!("{}: {}", state, it.error()) } else { state.clone() };
+    w.set_state(state_txt.into());
+    w.set_ar(ar);
+    w.set_is_torrent(it.torrent);
+    if it.torrent {
+        let (sd, pr) = if st == DOWNLOADING { (it.seeds.load(Relaxed), it.peers.load(Relaxed)) } else { (0, 0) };
+        let up = it.up_speed.load(Relaxed) as f64;
+        let upt = it.uploaded.load(Relaxed) as f64;
+        let ratio = if done > 0.0 { upt / done } else { 0.0 };
+        w.set_seeds_text(format!("{} {}   ·   {} {}   ·   ↑ {}/s · {} ({} {:.2})", tr(ar, "Seeds", "سيدز"), sd, tr(ar, "Peers", "بيرز"), pr, fmt_size(up), fmt_size(upt), tr(ar, "ratio", "نسبة"), ratio).into());
+    }
+    let size_txt = if size > 0.0 { fmt_size(size) } else { tr(ar, "Unknown", "غير معروف") };
+    w.set_size_text(size_txt.into());
+    w.set_done_text(format!("{}  ({}%)", fmt_size(done), (pct * 100.0) as u32).into());
+    w.set_speed_text(format!("{}/s", fmt_size(spd)).into());
+    let left = if st == DOWNLOADING && spd > 1.0 && size > done { fmt_eta((size - done) / spd) } else { "-".to_string() };
+    w.set_left_text(left.into());
+    w.set_save_to(it.path().to_string_lossy().to_string().into());
+    let action = match st {
+        DOWNLOADING | QUEUED => "Pause",
+        COMPLETED => "Open",
+        ASSEMBLING => "...",
+        _ => "Resume",
+    };
+    w.set_action(action.into());
+    w.set_kind(kind);
+}
+
+/// A speed cap in KB/s as words: "Global" (0), "350 KB/s", "2 MB/s", "1.5 MB/s".
+fn limit_label(kb: u64, ar: bool) -> String {
+    if kb == 0 {
+        return tr(ar, "Global", "عام");
+    }
+    if kb % 1000 == 0 {
+        format!("{} MB/s", kb / 1000)
+    } else if kb < 1000 {
+        format!("{} KB/s", kb)
+    } else {
+        format!("{:.1} MB/s", kb as f64 / 1000.0)
+    }
+}
+
+/// What the limit dialog asked for: the typed number wins over the picked preset. 0 = use the global limit.
+fn resolve_limit_kb(num: &str, mb: bool, pill_kb: u64) -> u64 {
+    let v: f64 = num.trim().replace(',', ".").parse().unwrap_or(0.0);
+    if v > 0.0 {
+        let kb = if mb { v * 1000.0 } else { v };
+        (kb.round() as u64).clamp(1, 1_000_000)
+    } else {
+        pill_kb.min(1_000_000)
+    }
+}
+
+/// The per-download schedule as words: "starts 21:30", "stops 23:00", both, or empty.
+fn sched_text(it: &Item, ar: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let st = *it.start_at.lock().unwrap();
+    if st > 0 {
+        parts.push(format!("{} {}", tr(ar, "starts", "يبدأ"), engine::clock_text(st, ar)));
+    }
+    let sp = *it.stop_at.lock().unwrap();
+    if sp > 0 {
+        parts.push(format!("{} {}", tr(ar, "stops", "يقف"), engine::clock_text(sp, ar)));
+    }
+    parts.join("  ·  ")
+}
+
+/// Open (or bring forward) the separate progress window of one download.
+fn open_progress(m: &Arc<Manager>, wins: &Wins, did: i64, ar: bool, accent: i32) {
+    if let Some(w) = wins.borrow().get(&did) {
+        let _ = w.show();
+        return;
+    }
+    let Some(it) = m.get(did) else { return };
+    let Ok(w) = ProgressWindow::new() else { return };
+    w.set_accent_kind(accent);
+    {
+        let m = m.clone();
+        w.on_toggle(move || {
+            if let Some(it) = m.get(did) {
+                match it.status() {
+                    DOWNLOADING | QUEUED => m.pause(&it),
+                    COMPLETED => open_file(&it.path()),
+                    ASSEMBLING => {}
+                    _ => m.start(&it),
+                }
+            }
+        });
+    }
+    {
+        let m = m.clone();
+        w.on_open_folder(move || {
+            if let Some(it) = m.get(did) {
+                if it.status() == COMPLETED {
+                    open_folder(&it.path());
+                } else {
+                    let _ = std::process::Command::new("explorer").arg(&it.dir).spawn();
+                }
+            }
+        });
+    }
+    {
+        let m = m.clone();
+        let ww = w.as_weak();
+        w.on_cancel(move || {
+            m.remove(did);
+            if let Some(w) = ww.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+    {
+        let ww = w.as_weak();
+        w.on_hide_window(move || {
+            if let Some(w) = ww.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+    {
+        let m = m.clone();
+        let ww = w.as_weak();
+        w.on_limit_open(move || {
+            if let Some(it) = m.get(did) {
+                if let Some(u) = ww.upgrade() {
+                    u.set_lim_current(limit_label(it.limit_kb.load(Relaxed), ar).into());
+                    u.set_lim_kb(it.limit_kb.load(Relaxed) as i32);
+                    u.set_lim_num("".into());
+                    u.set_lim_open(true);
+                }
+            }
+        });
+    }
+    {
+        let m = m.clone();
+        let ww = w.as_weak();
+        w.on_limit_save(move |num, mb, kb| {
+            if let Some(it) = m.get(did) {
+                let k = resolve_limit_kb(num.as_str(), mb, kb.max(0) as u64);
+                m.set_item_limit(&it, k);
+                if let Some(u) = ww.upgrade() {
+                    u.set_lim_current(limit_label(k, ar).into());
+                }
+            }
+        });
+    }
+    fill_progress(&w, &it, 0.0, ar);
+    redraw_hook!(w);
+    let _ = w.show();
+    wins.borrow_mut().insert(did, w);
+}
+
+/// The small "Download complete" window (like IDM): Open file / Open folder location / Close.
+fn open_done(it: &Arc<Item>, ar: bool, more: usize, accent: i32) -> Option<DoneWindow> {
+    let w = DoneWindow::new().ok()?;
+    w.set_accent_kind(accent);
+    w.set_ar(ar);
+    w.set_name(it.name().into());
+    let sz = it.size.load(Relaxed) as f64;
+    let size_txt = if sz > 0.0 { fmt_size(sz) } else { tr(ar, "Unknown", "غير معروف") };
+    w.set_size_text(size_txt.into());
+    let path = it.path();
+    w.set_save_to(path.to_string_lossy().to_string().into());
+    w.set_more(more as i32);
+    {
+        let p = path.clone();
+        let ww = w.as_weak();
+        w.on_open_file(move || {
+            open_file(&p);
+            if let Some(w) = ww.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+    {
+        let p = path.clone();
+        let ww = w.as_weak();
+        w.on_open_folder(move || {
+            open_folder(&p);
+            if let Some(w) = ww.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+    {
+        let ww = w.as_weak();
+        w.on_close_window(move || {
+            if let Some(w) = ww.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+    redraw_hook!(w);
+    let _ = w.show();
+    Some(w)
+}
+
+/// Torrent with several files: this window opens BEFORE the torrent is added to the list. "Start download" adds it with
+/// exactly the ticked files; closing the window adds nothing.
+fn open_bt_preview(m: &Arc<Manager>, pv: &Arc<BtPreview>, ar: bool, accent: i32) -> Option<TorrentFilesWindow> {
+    let w = TorrentFilesWindow::new().ok()?;
+    w.set_accent_kind(accent);
+    w.set_ar(ar);
+    w.set_name(pv.name.lock().unwrap().clone().into());
+    let files = pv.files.lock().unwrap().clone();
+    let total: u64 = files.iter().map(|f| f.size).sum();
+    w.set_summary(format!("{} {}  ·  {}", files.len(), tr(ar, "files", "ملف"), fmt_size(total as f64)).into());
+    let rows: Vec<FileRow> = files
+        .iter()
+        .map(|f| {
+            let rel = f.path.replace('\\', "/");
+            let shown = match rel.split_once('/') {
+                Some((_, rest)) if !rest.is_empty() => rest.to_string(), // the torrent's own folder name is not repeated on every row
+                _ => rel,
+            };
+            FileRow { idx: f.idx as i32, name: shown.into(), size: fmt_size(f.size as f64).into(), sel: true }
+        })
+        .collect();
+    let model = Rc::new(VecModel::from(rows));
+    w.set_files(ModelRc::from(model.clone()));
+    dbg_log(&format!("chooser opened pv={} files={} name={}", pv.id, files.len(), pv.name.lock().unwrap().clone()));
+    {
+        let md = model.clone();
+        w.on_toggle_file(move |idx| {
+            // the row is normally at idx - 1 (padding files in hybrid torrents shift it: then search)
+            let at = (idx - 1) as usize;
+            let pos = match md.row_data(at) {
+                Some(r) if r.idx == idx => Some(at),
+                _ => (0..md.row_count()).find(|&i| md.row_data(i).map(|r| r.idx == idx).unwrap_or(false)),
+            };
+            if let Some(i) = pos {
+                if let Some(mut r) = md.row_data(i) {
+                    r.sel = !r.sel;
+                    md.set_row_data(i, r);
+                }
+            }
+        });
+    }
+    for (all, set) in [(true, true), (false, false)] {
+        let md = model.clone();
+        // one change for the whole list (not one per row)
+        let f = move || {
+            let mut v: Vec<FileRow> = md.iter().collect();
+            for r in v.iter_mut() {
+                r.sel = set;
+            }
+            md.set_vec(v);
+        };
+        if all {
+            w.on_select_all(f);
+        } else {
+            w.on_select_none(f);
+        }
+    }
+    w.set_folder(m.default_dir().to_string_lossy().to_string().into());
+    {
+        let ww = w.as_weak();
+        w.on_change_folder(move || {
+            if let Some(w) = ww.upgrade() {
+                let start = PathBuf::from(w.get_folder().to_string());
+                let mut d = rfd::FileDialog::new();
+                if start.is_dir() {
+                    d = d.set_directory(&start);
+                }
+                if let Some(p) = d.pick_folder() {
+                    w.set_folder(p.to_string_lossy().to_string().into());
+                }
+            }
+        });
+    }
+    {
+        let m = m.clone();
+        let md = model.clone();
+        let id = pv.id;
+        let ww = w.as_weak();
+        w.on_begin(move || {
+            let sel: Vec<u32> = (0..md.row_count()).filter_map(|i| md.row_data(i)).filter(|r| r.sel).map(|r| r.idx as u32).collect();
+            if sel.is_empty() {
+                return; // at least one file must stay ticked
+            }
+            let chosen = ww.upgrade().map(|w| w.get_folder().trim().to_string()).unwrap_or_default();
+            let dir = if chosen.is_empty() || chosen == m.default_dir().to_string_lossy().to_string() {
+                None
+            } else {
+                let p = PathBuf::from(&chosen);
+                if std::fs::create_dir_all(&p).is_ok() { Some(p) } else { None }
+            };
+            dbg_log(&format!("chooser Start pressed pv={} selected={} of {}", id, sel.len(), md.row_count()));
+            m.bt_preview_finish(id, Some(sel), dir);
+            if let Some(w) = ww.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+    redraw_hook!(w);
+    let _ = w.show();
+    Some(w)
+}
+
+struct MenuIds {
+    show: MenuId,
+    pause: MenuId,
+    resume: MenuId,
+    copy: MenuId,
+    quit: MenuId,
+    items: HashMap<MenuId, i64>,
+}
+
+/// Tray menu: running downloads on top, then Show / Pause all / Resume all / Copy token / Exit.
+fn rebuild_menu(tray: &TrayIcon, entries: &[(i64, String)], ar: bool) -> anyhow::Result<MenuIds> {
+    let menu = Menu::new();
+    let mut items = HashMap::new();
+    for (id, text) in entries {
+        let mi = MenuItem::new(text, true, None);
+        menu.append(&mi)?;
+        items.insert(mi.id().clone(), *id);
+    }
+    if !entries.is_empty() {
+        menu.append(&PredefinedMenuItem::separator())?;
+    }
+    let show = MenuItem::new(tr(ar, "Show ShadowStep", "إظهار ShadowStep"), true, None);
+    let pause = MenuItem::new(tr(ar, "Pause all", "إيقاف الكل مؤقتاً"), true, None);
+    let resume = MenuItem::new(tr(ar, "Resume all", "استئناف الكل"), true, None);
+    let copy = MenuItem::new(tr(ar, "Copy browser-extension token", "نسخ توكن إضافة المتصفح"), true, None);
+    let quit = MenuItem::new(tr(ar, "Exit", "خروج"), true, None);
+    menu.append(&show)?;
+    menu.append(&pause)?;
+    menu.append(&resume)?;
+    menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&copy)?;
+    menu.append(&quit)?;
+    let ids = MenuIds { show: show.id().clone(), pause: pause.id().clone(), resume: resume.id().clone(), copy: copy.id().clone(), quit: quit.id().clone(), items };
+    tray.set_menu(Some(Box::new(menu)));
+    Ok(ids)
+}
+
+#[derive(Clone)]
+struct Ctx {
+    accent: Rc<Cell<i32>>,
+    mgr: Arc<Manager>,
+    appdata: PathBuf,
+    home: PathBuf,
+    filter: Rc<Cell<i32>>,
+    confirm_q: Rc<RefCell<VecDeque<(String, AddOpts)>>>,
+    cur: Cur,
+    wins: Wins,
+    qsel: Rc<Cell<i64>>,
+    search: Rc<RefCell<String>>,
+    clip_on: Rc<Cell<bool>>,
+    sound_on: Rc<Cell<bool>>,
+    finish_on: Rc<Cell<i32>>,
+    ar: Rc<Cell<bool>>,
+    done_on: Rc<Cell<bool>>,
+    toast_on: Rc<Cell<bool>>,
+}
+
+type UiSlot = Rc<RefCell<Option<(MainWindow, Rc<VecModel<Row>>)>>>;
+
+/// Ids of the downloads whose check box is ticked.
+fn selected_ids(md: &VecModel<Row>) -> Vec<i64> {
+    (0..md.row_count()).filter_map(|i| md.row_data(i)).filter(|r| r.sel).map(|r| r.id as i64).collect()
+}
+
+fn sel_count_refresh(w: &slint::Weak<MainWindow>, md: &VecModel<Row>) {
+    let n = selected_ids(md).len();
+    if let Some(u) = w.upgrade() {
+        u.set_sel_count(n as i32);
+    }
+}
+
+/// Build a brand new main window and wire it up. The window is thrown away completely when it is closed
+/// (nothing of the interface stays in memory while ShadowStep sits in the tray).
+#[allow(unused_variables)]
+fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
+    let mgr = ctx.mgr.clone();
+    let appdata = ctx.appdata.clone();
+    let filter = ctx.filter.clone();
+    let accent_cell = ctx.accent.clone();
+    let confirm_q = ctx.confirm_q.clone();
+    let cur = ctx.cur.clone();
+    let wins = ctx.wins.clone();
+    let qsel = ctx.qsel.clone();
+    let search = ctx.search.clone();
+    let ar = ctx.ar.clone();
+    let settings = load_settings(&appdata);
+    let default_dir = settings.dir.clone().unwrap_or_else(|| ctx.home.join("Downloads").join("ShadowStep"));
+
+    let ui = MainWindow::new()?;
+    let model: Rc<VecModel<Row>> = Rc::new(VecModel::default());
+    ui.set_rows(ModelRc::from(model.clone()));
+    push_settings(&ui, &settings, &default_dir, &appdata.join("tmp"));
+    ui.set_filter(filter.get());
+    ui.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow); // X: the timer frees the window
+    search.borrow_mut().clear();
+    {
+        let s = search.clone();
+        ui.on_search(move |t: SharedString| *s.borrow_mut() = t.trim().to_lowercase());
+    }
+    refresh_queues(&ui, &mgr, qsel.get(), ar.get());
+
+    // ---- UI callbacks
+    {
+        let m = mgr.clone();
+        let q = confirm_q.clone();
+        let w = ui.as_weak();
+        ui.on_add(move |text: SharedString| {
+            let ask = w.upgrade().map(|u| u.get_opt_ask()).unwrap_or(false);
+            for t in text.split_whitespace() {
+                if t.starts_with("http://") || t.starts_with("https://") || t.starts_with("magnet:") {
+                    if ask {
+                        q.borrow_mut().push_back((t.to_string(), AddOpts::default()));
+                    } else {
+                        m.add_checked(t.to_string(), None, true, AddOpts::default());
+                    }
+                }
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        ui.on_toggle(move |id| {
+            if let Some(it) = m.get(id as i64) {
+                match it.status() {
+                    DOWNLOADING | QUEUED => m.pause(&it),
+                    COMPLETED => open_file(&it.path()),
+                    ASSEMBLING => {}
+                    _ => m.start(&it),
+                }
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        ui.on_remove_confirm(move |id, delete_file| {
+            if delete_file {
+                m.remove_files(id as i64);
+            } else {
+                m.remove(id as i64);
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        ui.on_folder(move |id| {
+            if let Some(it) = m.get(id as i64) {
+                if it.status() == COMPLETED {
+                    open_folder(&it.path());
+                } else {
+                    let _ = std::process::Command::new("explorer").arg(&it.dir).spawn();
+                }
+            }
+        });
+    }
+    {
+        let f = filter.clone();
+        ui.on_filter_changed(move |v| f.set(v));
+    }
+    {
+        let m = mgr.clone();
+        ui.on_pause_all(move || m.pause_all());
+    }
+    {
+        let m = mgr.clone();
+        ui.on_resume_all(move || m.resume_all());
+    }
+    {
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let c = cur.clone();
+        ui.on_dlg_start(move || finish_dlg(&m, &w, &c, true));
+    }
+    {
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let c = cur.clone();
+        ui.on_dlg_later(move || finish_dlg(&m, &w, &c, false));
+    }
+    {
+        let w = ui.as_weak();
+        let c = cur.clone();
+        ui.on_dlg_cancel(move || {
+            c.borrow_mut().take();
+            if let Some(u) = w.upgrade() {
+                u.set_dlg_open(false);
+            }
+        });
+    }
+    {
+        let w = ui.as_weak();
+        ui.on_dlg_change_folder(move || {
+            if let Some(u) = w.upgrade() {
+                let start = PathBuf::from(u.get_dlg_folder().to_string());
+                let mut d = rfd::FileDialog::new();
+                if start.is_dir() {
+                    d = d.set_directory(&start);
+                }
+                if let Some(p) = d.pick_folder() {
+                    u.set_dlg_folder(p.to_string_lossy().to_string().into());
+                }
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let data = appdata.clone();
+        let (c_clip, c_sound, c_finish) = (ctx.clip_on.clone(), ctx.sound_on.clone(), ctx.finish_on.clone());
+        let c_done = ctx.done_on.clone();
+        let c_toast = ctx.toast_on.clone();
+        ui.on_save_settings(move || {
+            if let Some(u) = w.upgrade() {
+                apply_settings(&m, &u);
+                save_settings(&data, &u);
+                u.set_accent_saved(u.get_accent_kind());
+                accent_cell.set(u.get_accent_kind());
+                set_startup(u.get_opt_startup());
+                set_magnet_handler(u.get_opt_magnet());
+                c_clip.set(u.get_opt_clip());
+                c_sound.set(u.get_opt_sound());
+                c_finish.set(u.get_finish());
+                c_done.set(u.get_opt_donewin());
+                c_toast.set(u.get_opt_toast());
+            }
+        });
+    }
+
+    // ---- add trackers to a torrent (row menu)
+    {
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let a2 = ar.clone();
+        ui.on_trackers_save(move |id, text: SharedString| {
+            let Some(it) = m.get(id as i64) else { return };
+            let t = text.trim().to_string();
+            if t.is_empty() {
+                return;
+            }
+            m.bt_add_trackers(&it, t);
+            if let Some(u) = w.upgrade() {
+                u.set_toast(tr(a2.get(), "Trackers added", "اتضافت التراكرز").into());
+            }
+        });
+    }
+
+    // ---- per-download schedule (row menu and the new-download window)
+    {
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let ar3 = ar.clone();
+        ui.on_schedule_open(move |id| {
+            let Some(it) = m.get(id as i64) else { return };
+            let ar = ar3.get();
+            if let Some(u) = w.upgrade() {
+                let st = *it.start_at.lock().unwrap();
+                let sp = *it.stop_at.lock().unwrap();
+                u.set_sched_id(id);
+                u.set_sched_name(it.name().into());
+                u.set_sched_start_text(if st > 0 { engine::clock_text(st, ar).into() } else { "".into() });
+                u.set_sched_stop_text(if sp > 0 { engine::clock_text(sp, ar).into() } else { "".into() });
+                u.set_sched_open(true);
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let ar2 = ar.clone();
+        let w = ui.as_weak();
+        ui.on_schedule_save(move |id, start: SharedString, stop: SharedString| {
+            let Some(it) = m.get(id as i64) else { return };
+            let (a, b) = (start.trim().to_string(), stop.trim().to_string());
+            let am = if a.is_empty() { -1 } else { parse_hhmm(&a) };
+            let bm = if b.is_empty() { -1 } else { parse_hhmm(&b) };
+            if (!a.is_empty() && am < 0) || (!b.is_empty() && bm < 0) {
+                if let Some(u) = w.upgrade() {
+                    u.set_toast(tr(ar2.get(), "Write the time as HH:MM, for example 21:30", "اكتب الوقت بالشكل 21:30 مثلا").into());
+                }
+                return;
+            }
+            m.set_item_schedule(&it, if am >= 0 { engine::epoch_at(am) } else { 0 }, if bm >= 0 { engine::epoch_at(bm) } else { 0 });
+            if let Some(u) = w.upgrade() {
+                u.set_toast(tr(ar2.get(), "Schedule saved", "اتحفظ الجدول").into());
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let ar2 = ar.clone();
+        let w = ui.as_weak();
+        ui.on_schedule_clear(move |id| {
+            if let Some(it) = m.get(id as i64) {
+                m.set_item_schedule(&it, 0, 0);
+                if let Some(u) = w.upgrade() {
+                    u.set_toast(tr(ar2.get(), "Schedule cleared", "اتشال الجدول").into());
+                }
+            }
+        });
+    }
+    {
+        // Settings -> Temp folder: pick the folder with the normal Windows folder dialog
+        let w = ui.as_weak();
+        ui.on_temp_browse(move || {
+            if let Some(u) = w.upgrade() {
+                let start = PathBuf::from(u.get_temp_text().to_string());
+                let mut d = rfd::FileDialog::new();
+                if start.is_dir() {
+                    d = d.set_directory(&start);
+                }
+                if let Some(p) = d.pick_folder() {
+                    u.set_temp_text(p.to_string_lossy().to_string().into());
+                }
+            }
+        });
+    }
+
+    // ---- per-download speed limit (the "..." menu and the detail window)
+    {
+        let m = mgr.clone();
+        let ar = ar.clone();
+        let w = ui.as_weak();
+        ui.on_limit_save(move |id, num, mb, kb| {
+            let Some(it) = m.get(id as i64) else { return };
+            let k = resolve_limit_kb(num.as_str(), mb, kb.max(0) as u64);
+            m.set_item_limit(&it, k);
+            if let Some(u) = w.upgrade() {
+                let a = ar.get();
+                u.set_toast(format!("{} {}", tr(a, "Speed limit:", "حد السرعة:"), limit_label(k, a)).into());
+            }
+        });
+    }
+    {
+        let w = ui.as_weak();
+        ui.on_limit_custom(move || {
+            if let Some(u) = w.upgrade() {
+                let k = resolve_limit_kb(u.get_limit_num().as_str(), u.get_limit_unit_mb(), u.get_limit_kb().max(0) as u64);
+                u.set_limit_kb(k as i32);
+                u.set_limit_num("".into());
+            }
+        });
+    }
+
+    // ---- interface language (English / Arabic)
+    {
+        let ar = ar.clone();
+        let data = appdata.clone();
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let sel = qsel.clone();
+        ui.on_lang_changed(move |a| {
+            ar.set(a);
+            save_lang(&data, a);
+            if let Some(u) = w.upgrade() {
+                refresh_queues(&u, &m, sel.get(), a);
+            }
+        });
+    }
+
+    // ---- Grab Link dialog
+    {
+        let ar = ar.clone();
+        let w = ui.as_weak();
+        ui.on_grab_paste(move || {
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                if let Ok(t) = cb.get_text() {
+                    if let Some(u) = w.upgrade() {
+                        let cur = u.get_grab_text().to_string();
+                        let sep = if cur.is_empty() || cur.ends_with('\n') { "" } else { "\n" };
+                        let all = format!("{}{}{}", cur, sep, t);
+                        u.set_grab_status(format!("{} {}", extract_urls(&all).len(), tr(ar.get(), "links in the box", "رابط في الصندوق")).into());
+                        u.set_grab_text(all.into());
+                    }
+                }
+            }
+        });
+    }
+    {
+        let ar = ar.clone();
+        let w = ui.as_weak();
+        ui.on_grab_load_file(move || {
+            if let Some(p) = rfd::FileDialog::new().add_filter("Text files", &["txt", "lst", "csv", "md"]).pick_file() {
+                if let Ok(t) = std::fs::read_to_string(&p) {
+                    if let Some(u) = w.upgrade() {
+                        u.set_grab_status(format!("{} {}", extract_urls(&t).len(), tr(ar.get(), "links loaded", "رابط اتحمّل")).into());
+                        u.set_grab_text(t.into());
+                    }
+                }
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let ar = ar.clone();
+        let w = ui.as_weak();
+        ui.on_grab_scan(move |text: SharedString| {
+            let a = ar.get();
+            let Some(page) = extract_urls(&text).into_iter().next() else {
+                if let Some(u) = w.upgrade() {
+                    u.set_grab_status(tr(a, "Paste a page link first, then press Scan page", "الصق رابط صفحة الأول، وبعدين اضغط فحص الصفحة").into());
+                }
+                return;
+            };
+            if let Some(u) = w.upgrade() {
+                u.set_grab_status(tr(a, "Scanning the page...", "جاري فحص الصفحة...").into());
+            }
+            let w2 = w.clone();
+            m.scan_page(page, move |res| {
+                let _ = w2.upgrade_in_event_loop(move |u| match res {
+                    Ok(v) if !v.is_empty() => {
+                        u.set_grab_status(format!("{} {}", v.len(), tr(a, "links found. Remove the ones you don't want, then press Download all", "رابط اتلقى. شيل اللي مش عايزه وبعدين اضغط تحميل الكل")).into());
+                        u.set_grab_text(v.join("\n").into());
+                    }
+                    Ok(_) => u.set_grab_status(tr(a, "No download links found on that page", "مفيش روابط تحميل في الصفحة دي").into()),
+                    Err(e) => u.set_grab_status(format!("{}: {}", tr(a, "Could not open the page", "تعذر فتح الصفحة"), e).into()),
+                });
+            });
+        });
+    }
+    {
+        let m = mgr.clone();
+        let ar = ar.clone();
+        let w = ui.as_weak();
+        ui.on_grab_download(move |text: SharedString| {
+            let links = extract_urls(&text);
+            for u in &links {
+                m.add_checked(u.clone(), None, true, AddOpts::default());
+            }
+            if let Some(u) = w.upgrade() {
+                u.set_grab_text("".into());
+                let a = ar.get();
+                u.set_grab_status(if links.is_empty() {
+                    tr(a, "No links found in the box", "مفيش روابط في الصندوق").into()
+                } else {
+                    format!("{} {}", tr(a, "Added", "تمت إضافة"), links.len()).into()
+                });
+                if !links.is_empty() {
+                    u.set_grab_open(false);
+                }
+            }
+        });
+    }
+
+    {
+        let m = mgr.clone();
+        let ar = ar.clone();
+        let w = ui.as_weak();
+        ui.on_grab_torrent_file(move || {
+            if let Some(p) = rfd::FileDialog::new().add_filter("Torrent files", &["torrent"]).pick_file() {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file.torrent".to_string());
+                let msg = match std::fs::read(&p) {
+                    Ok(bytes) => match m.add_torrent_file(bytes, &name, Some(p.as_path())) {
+                        Ok(Some(_)) => tr(ar.get(), "Torrent added", "تمت إضافة التورنت"),
+                        Ok(None) => tr(ar.get(), "Reading the torrent files...", "بقرا ملفات التورنت..."),
+                        Err(e) => format!("{}: {}", tr(ar.get(), "Could not add it", "تعذرت الإضافة"), e),
+                    },
+                    Err(e) => format!("{}: {}", tr(ar.get(), "Could not read the file", "تعذرت قراءة الملف"), e),
+                };
+                if let Some(u) = w.upgrade() {
+                    u.set_grab_status(msg.into());
+                }
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        ui.on_clear_completed(move || {
+            for it in m.snapshot() {
+                if it.status() == COMPLETED {
+                    m.remove(it.id);
+                }
+            }
+        });
+    }
+
+    // ---- right-click menu on a download
+    {
+        let m = mgr.clone();
+        let ar = ar.clone();
+        let w = ui.as_weak();
+        ui.on_menu_action(move |id, action: SharedString| {
+            let Some(it) = m.get(id as i64) else { return };
+            let a = ar.get();
+            let toast = |msg: String| {
+                if let Some(u) = w.upgrade() {
+                    u.set_toast(msg.into());
+                }
+            };
+            match action.as_str() {
+                "open" => {
+                    if it.status() == COMPLETED {
+                        open_file(&it.path());
+                    }
+                }
+                "folder" => {
+                    if it.status() == COMPLETED {
+                        open_folder(&it.path());
+                    } else {
+                        let _ = std::process::Command::new("explorer").arg(&it.dir).spawn();
+                    }
+                }
+                "copy" => match arboard::Clipboard::new().and_then(|mut c| c.set_text(it.link())) {
+                    Ok(_) => toast(tr(a, "Link copied", "تم نسخ الرابط")),
+                    Err(_) => toast(tr(a, "Could not copy the link", "تعذر نسخ الرابط")),
+                },
+                "sha" => {
+                    let path = it.path();
+                    if !path.is_file() {
+                        toast(tr(a, "SHA-256 works on a single finished file", "SHA-256 بيشتغل على ملف واحد مكتمل"));
+                    } else {
+                        toast(tr(a, "Calculating SHA-256...", "جاري حساب SHA-256..."));
+                        let wk = w.clone();
+                        std::thread::spawn(move || {
+                            let msg = match sha256_file(&path) {
+                                Ok(h) => match arboard::Clipboard::new().and_then(|mut c| c.set_text(h.clone())) {
+                                    Ok(_) => format!("{}: {}...", tr(a, "SHA-256 copied", "تم نسخ SHA-256"), &h[..16]),
+                                    Err(_) => format!("SHA-256: {}", h),
+                                },
+                                Err(e) => format!("{}: {}", tr(a, "Could not read the file", "تعذرت قراءة الملف"), e),
+                            };
+                            let _ = wk.upgrade_in_event_loop(move |u| u.set_toast(msg.into()));
+                        });
+                    }
+                }
+                "pause" => m.pause(&it),
+                "resume" => m.start(&it),
+                "prio-up" => {
+                    m.change_priority(&it, 1);
+                    toast(format!("{} {:+}", tr(a, "Priority", "الأولوية"), it.prio.load(Relaxed)));
+                }
+                "prio-down" => {
+                    m.change_priority(&it, -1);
+                    toast(format!("{} {:+}", tr(a, "Priority", "الأولوية"), it.prio.load(Relaxed)));
+                }
+                "redownload" => {
+                    m.redownload(&it);
+                    toast(tr(a, "Starting again from zero", "بيبدأ من الصفر تاني"));
+                }
+                "trash" => {
+                    m.trash(&it);
+                    toast(tr(a, "Moved to Trash", "اتنقل لسلة المحذوفات"));
+                }
+                "restore" => {
+                    m.restore(&it);
+                    toast(tr(a, "Restored", "تمت الاستعادة"));
+                }
+                "delete-files" => m.remove_files(id as i64),
+                "remove" => m.remove(id as i64),
+                _ => {}
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let ar = ar.clone();
+        let w = ui.as_weak();
+        ui.on_move_to_queue(move |id, qid| {
+            if let Some(it) = m.get(id as i64) {
+                m.set_item_queue(&it, qid as i64);
+                if let Some(u) = w.upgrade() {
+                    u.set_toast(tr(ar.get(), "Moved to the queue", "اتنقل للطابور").into());
+                }
+            }
+        });
+    }
+
+    {
+        let m = mgr.clone();
+        let ar = ar.clone();
+        let w = ui.as_weak();
+        let md = model.clone();
+        ui.on_confirm_yes(move |action: SharedString, id| {
+            match action.as_str() {
+                "sel-remove" | "sel-delete-files" => {
+                    let files = action.as_str() == "sel-delete-files";
+                    for sid in selected_ids(&md) {
+                        if files {
+                            m.remove_files(sid);
+                        } else {
+                            m.remove(sid);
+                        }
+                    }
+                }
+                "delete-files" => m.remove_files(id as i64),
+                "remove" => m.remove(id as i64),
+                "clear-completed" => {
+                    for it in m.snapshot() {
+                        if it.status() == COMPLETED && !it.trashed.load(Relaxed) {
+                            m.remove(it.id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if let Some(u) = w.upgrade() {
+                u.set_toast(tr(ar.get(), "Done", "تم").into());
+            }
+        });
+    }
+
+    // ---- check boxes: tick several downloads, then pause / resume / remove them together
+    {
+        let md = model.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_select(move |id| {
+            for i in 0..md.row_count() {
+                if let Some(mut r) = md.row_data(i) {
+                    if r.id == id {
+                        r.sel = !r.sel;
+                        md.set_row_data(i, r);
+                        break;
+                    }
+                }
+            }
+            sel_count_refresh(&w, &md);
+        });
+    }
+    for all in [true, false] {
+        let md = model.clone();
+        let w = ui.as_weak();
+        let f = move || {
+            for i in 0..md.row_count() {
+                if let Some(mut r) = md.row_data(i) {
+                    r.sel = all;
+                    md.set_row_data(i, r);
+                }
+            }
+            sel_count_refresh(&w, &md);
+        };
+        if all {
+            ui.on_select_all(f);
+        } else {
+            ui.on_select_none(f);
+        }
+    }
+    {
+        let m = mgr.clone();
+        let md = model.clone();
+        ui.on_sel_pause(move || {
+            for sid in selected_ids(&md) {
+                if let Some(it) = m.get(sid) {
+                    if matches!(it.status(), DOWNLOADING | QUEUED) {
+                        m.pause(&it);
+                    }
+                }
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let md = model.clone();
+        ui.on_sel_resume(move || {
+            for sid in selected_ids(&md) {
+                if let Some(it) = m.get(sid) {
+                    if matches!(it.status(), PAUSED | FAILED) && !it.trashed.load(Relaxed) {
+                        m.start(&it);
+                    }
+                }
+            }
+        });
+    }
+
+    // ---- queues
+    {
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let sel = qsel.clone();
+        let ar = ar.clone();
+        ui.on_queue_next(move || {
+            let ids: Vec<i64> = std::iter::once(0).chain(m.queues().iter().map(|q| q.id)).collect();
+            let pos = ids.iter().position(|x| *x == sel.get()).unwrap_or(0);
+            let next = ids[(pos + 1) % ids.len()];
+            sel.set(next);
+            if let Some(u) = w.upgrade() {
+                refresh_queues(&u, &m, next, ar.get());
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let sel = qsel.clone();
+        ui.on_queue_start(move || {
+            let s = sel.get();
+            for it in m.snapshot() {
+                if !it.trashed.load(Relaxed) && (s == 0 || it.queue.load(Relaxed) == s) && matches!(it.status(), PAUSED | FAILED) {
+                    m.start(&it);
+                }
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let sel = qsel.clone();
+        ui.on_queue_stop(move || {
+            let s = sel.get();
+            for it in m.snapshot() {
+                if (s == 0 || it.queue.load(Relaxed) == s) && matches!(it.status(), QUEUED | DOWNLOADING) {
+                    m.pause(&it);
+                }
+            }
+        });
+    }
+    {
+        let w = ui.as_weak();
+        ui.on_queue_new(move || {
+            if let Some(u) = w.upgrade() {
+                u.set_qs_new(true);
+                u.set_qs_id(0);
+                u.set_qs_name("".into());
+                u.set_qs_parallel(1);
+                u.set_qs_can_delete(false);
+                u.set_qs_open(true);
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let sel = qsel.clone();
+        ui.on_queue_edit(move || {
+            let target = if sel.get() == 0 { 1 } else { sel.get() };
+            if let Some(q) = m.queues().into_iter().find(|q| q.id == target) {
+                if let Some(u) = w.upgrade() {
+                    u.set_qs_new(false);
+                    u.set_qs_id(q.id as i32);
+                    u.set_qs_name(q.name.into());
+                    u.set_qs_parallel(q.parallel as i32);
+                    u.set_qs_can_delete(q.id != 1);
+                    u.set_qs_open(true);
+                }
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let sel = qsel.clone();
+        let ar = ar.clone();
+        ui.on_queue_save(move || {
+            if let Some(u) = w.upgrade() {
+                let name = u.get_qs_name().to_string();
+                let par = u.get_qs_parallel().max(1) as usize;
+                if u.get_qs_new() {
+                    let id = m.add_queue(&name, par);
+                    sel.set(id);
+                } else {
+                    m.update_queue(u.get_qs_id() as i64, &name, par);
+                }
+                refresh_queues(&u, &m, sel.get(), ar.get());
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let sel = qsel.clone();
+        let ar = ar.clone();
+        ui.on_queue_delete(move || {
+            if let Some(u) = w.upgrade() {
+                let id = u.get_qs_id() as i64;
+                m.delete_queue(id);
+                if sel.get() == id {
+                    sel.set(0);
+                }
+                refresh_queues(&u, &m, sel.get(), ar.get());
+            }
+        });
+    }
+
+    // ---- files dropped on the window (.torrent, link files, text files with links)
+    {
+        use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
+        let w = ui.as_weak();
+        let m = mgr.clone();
+        let q = confirm_q.clone();
+        let ar = ar.clone();
+        ui.window().on_winit_window_event(move |_, ev| {
+            match ev {
+                // coming back from minimized / covered / resized: draw the whole window again (no blank window)
+                winit::event::WindowEvent::Focused(true) | winit::event::WindowEvent::Occluded(false) | winit::event::WindowEvent::Resized(_) => {
+                    if let Some(u) = w.upgrade() {
+                        u.set_repaint(!u.get_repaint());
+                    }
+                }
+                winit::event::WindowEvent::HoveredFile(_) => {
+                    if let Some(u) = w.upgrade() {
+                        u.set_drop_hover(true);
+                    }
+                }
+                winit::event::WindowEvent::HoveredFileCancelled => {
+                    if let Some(u) = w.upgrade() {
+                        u.set_drop_hover(false);
+                    }
+                }
+                winit::event::WindowEvent::DroppedFile(path) => {
+                    if let Some(u) = w.upgrade() {
+                        u.set_drop_hover(false);
+                        handle_dropped(&u, &m, &q, path, ar.get());
+                    }
+                }
+                _ => {}
+            }
+            EventResult::Propagate
+        });
+    }
+
+    Ok((ui, model))
+}
+
+/// Show the main window (create it if it doesn't exist) and bring it to the front.
+fn open_window(ctx: &Ctx, slot: &UiSlot) {
+    let existing = slot.borrow().as_ref().map(|(u, _)| u.clone_strong());
+    if let Some(u) = existing {
+        bring_front(&u);
+        return;
+    }
+    if let Ok((u, model)) = create_window(ctx) {
+        bring_front(&u);
+        *slot.borrow_mut() = Some((u, model));
+    }
+}
+
+/// Hand the memory that isn't needed right now back to Windows.
+#[cfg(windows)]
+fn trim_memory() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(h: isize, min: usize, max: usize) -> i32;
+    }
+    unsafe {
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+#[cfg(not(windows))]
+fn trim_memory() {}
+
+/// Settings -> engine, without needing a window.
+fn apply_saved_settings(m: &Arc<Manager>, s: &Settings, dir: &Path) {
+    if std::fs::create_dir_all(dir).is_ok() {
+        m.set_dir(dir.to_path_buf());
+    }
+    m.set_connections(s.conns.max(1) as usize);
+    m.set_limit_kb(s.limit_kb.max(0) as u64);
+    m.set_sort(s.sort);
+    m.set_ask(s.ask);
+    m.set_hd(s.hd);
+    m.set_popup(s.popup);
+    m.set_vquality(s.vq.clamp(0, 4) as u8);
+    m.set_bt_peers(s.bt_peers.max(1) as usize);
+    m.set_bt_ask(s.bt_ask);
+    m.set_schedule(parse_hhmm(&s.sched_start), parse_hhmm(&s.sched_stop));
+}
+
+fn main() -> anyhow::Result<()> {
+    // Portable mode: a file called portable.txt next to shadowstep.exe keeps everything in that folder
+    // (data\ for the database, settings and tools, Downloads\ShadowStep for files), so it runs from a USB stick.
+    let portable_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).filter(|d| d.join("portable.txt").exists());
+    let portable = portable_dir.is_some();
+    let appdata = match &portable_dir {
+        Some(d) => d.join("data"),
+        None => std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(".")).join("ShadowStep"),
+    };
+    let home = match &portable_dir {
+        Some(d) => d.clone(),
+        None => std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(".")),
+    };
+    let _ = std::fs::create_dir_all(&appdata);
+    {
+        // anything unexpected is written to crash.log (the app itself keeps running when it can)
+        let log = appdata.join("crash.log");
+        std::panic::set_hook(Box::new(move |info| {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+                use std::io::Write;
+                let _ = writeln!(f, "[{}] {}", t, info);
+            }
+        }));
+    }
+    let token = load_token(&appdata);
+    // a magnet or http(s) link given on the command line: `shadowstep.exe https://host/file.zip` (also ShadowStep set as the magnet handler)
+    let launch_link = std::env::args().skip(1).find(|a| a.starts_with("magnet:") || a.starts_with("http://") || a.starts_with("https://"));
+    if let Some(l) = &launch_link {
+        let body = serde_json::json!({ "url": l }).to_string();
+        if post_local(&token, "/add", &body).is_some() {
+            return Ok(()); // the running ShadowStep took it
+        }
+    } else {
+        let body = serde_json::json!({ "build": env!("SS_BUILD").parse::<u64>().unwrap_or(0) }).to_string();
+        if let Some(r) = post_local(&token, "/handover", &body) {
+            if r.contains("\"quit\":true") {
+                // an older ShadowStep is running: it closes itself, then this one takes over
+                let addr: std::net::SocketAddr = "127.0.0.1:6819".parse().unwrap();
+                for _ in 0..40 {
+                    if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            } else {
+                return Ok(()); // the same version is running: it was asked to show its window
+            }
+        } else if post_local(&token, "/show", "").is_some() {
+            return Ok(()); // an old version without hand-over: it shows its window
+        }
+    }
+    let first_run = !appdata.join("settings.json").exists();
+    let tray_start = std::env::args().any(|a| a == "--tray");
+    let settings = load_settings(&appdata);
+    let default_dir = settings.dir.clone().unwrap_or_else(|| home.join("Downloads").join("ShadowStep"));
+    let proxy = if settings.proxy.trim().is_empty() { None } else { Some(settings.proxy.trim().to_string()) };
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(6)
+        .thread_keep_alive(Duration::from_secs(2))
+        .thread_stack_size(1 << 20)
+        .enable_all()
+        .build()?;
+    let tmp_root = settings.tmp_dir.clone().unwrap_or_else(|| appdata.join("tmp"));
+    let mgr = Manager::new(rt.handle().clone(), appdata.clone(), default_dir.clone(), proxy, tmp_root)?;
+    let api_ok = api::start(mgr.clone(), token.clone()).is_ok();
+
+    let ctx = Ctx {
+        accent: Rc::new(Cell::new(settings.accent)),
+        mgr: mgr.clone(),
+        appdata: appdata.clone(),
+        home: home.clone(),
+        filter: Rc::new(Cell::new(0i32)),
+        // links waiting for the "new download" window (from the browser, or pasted while "ask before adding" is on)
+        confirm_q: Rc::new(RefCell::new(VecDeque::new())),
+        cur: Rc::new(RefCell::new(None)),
+        wins: Rc::new(RefCell::new(HashMap::new())),
+        qsel: Rc::new(Cell::new(0i64)), // 0 = all queues
+        search: Rc::new(RefCell::new(String::new())),
+        clip_on: Rc::new(Cell::new(settings.clip)),
+        sound_on: Rc::new(Cell::new(settings.sound)),
+        finish_on: Rc::new(Cell::new(settings.finish)),
+        ar: Rc::new(Cell::new(settings.lang_ar)),
+        done_on: Rc::new(Cell::new(settings.done_win)),
+        toast_on: Rc::new(Cell::new(settings.toast)),
+    };
+    let slot: UiSlot = Rc::new(RefCell::new(None));
+    apply_saved_settings(&mgr, &settings, &default_dir);
+    if let Some(l) = launch_link {
+        mgr.add_ext(l, AddOpts::default());
+    }
+    if first_run {
+        let _ = std::fs::write(appdata.join("settings.json"), "{}");
+        if !portable {
+            set_startup(true); // a portable copy leaves nothing in the registry unless the user switches it on
+        }
+    }
+    // ---- tray
+    let tray = TrayIconBuilder::new()
+        .with_menu_on_left_click(false)
+        .with_tooltip("ShadowStep")
+        .with_icon(make_icon())
+        .build()?;
+    let mut ids = rebuild_menu(&tray, &[], settings.lang_ar)?;
+    let mut last_entries: Vec<(i64, String)> = Vec::new();
+    let mut last_rebuild = Instant::now();
+    let token_c = token.clone();
+
+    // ---- refresh timer: rows, speeds, tray events, clipboard, browser requests
+    let speeds: Rc<RefCell<HashMap<i64, (u64, Instant, f64)>>> = Rc::new(RefCell::new(HashMap::new()));
+    let timer = Timer::default();
+    {
+        let m = mgr.clone();
+        let slot = slot.clone();
+        let ctx = ctx.clone();
+        let filter = ctx.filter.clone();
+        let accent = ctx.accent.clone();
+        let q = ctx.confirm_q.clone();
+        let cur = ctx.cur.clone();
+        let wins = ctx.wins.clone();
+        let qsel = ctx.qsel.clone();
+        let search = ctx.search.clone();
+        let (clip_on, sound_on, finish_on) = (ctx.clip_on.clone(), ctx.sound_on.clone(), ctx.finish_on.clone());
+        let (lang, done_on) = (ctx.ar.clone(), ctx.done_on.clone());
+        let notify_on = ctx.toast_on.clone();
+        let mut last_ar = settings.lang_ar;
+        let mut last_tip = String::new();
+        let mut done_q: VecDeque<i64> = VecDeque::new();
+        let mut done_win: Option<DoneWindow> = None;
+        let mut pv_wins: HashMap<u64, TorrentFilesWindow> = HashMap::new();
+        let mut pv_seen: HashSet<u64> = HashSet::new();
+        let graph_model: Rc<VecModel<f32>> = Rc::new(VecModel::from(vec![0.0f32; 30]));
+        let mut graph_set = false;
+        let mut last_graph: Vec<f32> = Vec::new();
+        let mut toast_last = String::new();
+        let mut toast_until = Instant::now();
+        let mut hist: VecDeque<f32> = VecDeque::from(vec![0.0f32; 30]);
+        let mut was_busy = false;
+        let mut done_seen: HashSet<i64> = HashSet::new();
+        let mut seen_init = false;
+        let mut tick: u32 = 0;
+        let mut last_accent = accent.get();
+        let mut clip: Option<arboard::Clipboard> = None;
+        let mut last_clip = String::new();
+        timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+          let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ar = lang.get();
+            // the window was closed: free it completely (this is what keeps the tray-only memory tiny)
+            let closed = slot.borrow().as_ref().map(|(w, _)| !w.window().is_visible()).unwrap_or(false);
+            if closed {
+                *slot.borrow_mut() = None;
+                last_graph.clear();
+                graph_set = false;
+                trim_memory();
+            }
+            if m.take_quit() {
+                let _ = slint::quit_event_loop();
+            }
+            if m.take_show() {
+                open_window(&ctx, &slot);
+            }
+            // tray events
+            while let Ok(ev) = MenuEvent::receiver().try_recv() {
+                if let Some(did) = ids.items.get(&ev.id) {
+                    open_progress(&m, &wins, *did, ar, accent.get());
+                } else if ev.id == ids.show {
+                    open_window(&ctx, &slot);
+                } else if ev.id == ids.pause {
+                    m.pause_all();
+                } else if ev.id == ids.resume {
+                    m.resume_all();
+                } else if ev.id == ids.copy {
+                    copy_to_clipboard(&token_c);
+                } else if ev.id == ids.quit {
+                    let _ = slint::quit_event_loop();
+                }
+            }
+            while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                    open_window(&ctx, &slot);
+                }
+            }
+
+            // browser downloads waiting for "ask before adding" -> the "new download" window
+            for item in m.take_pending() {
+                q.borrow_mut().push_back(item);
+            }
+            if !q.borrow().is_empty() && slot.borrow().is_none() {
+                open_window(&ctx, &slot);
+            }
+            let ui_opt: Option<MainWindow> = slot.borrow().as_ref().map(|(w, _)| w.clone_strong());
+            let model_opt: Option<Rc<VecModel<Row>>> = slot.borrow().as_ref().map(|(_, md)| md.clone());
+            if let Some(u) = ui_opt.as_ref() {
+                if !u.get_dlg_open() {
+                    let next = q.borrow_mut().pop_front();
+                    if let Some((url, o)) = next {
+                        let more = q.borrow().len();
+                        show_confirm(u, &m, url, o, more, &cur, ar);
+                    }
+                }
+            }
+
+            tick = tick.wrapping_add(1);
+            // clipboard watcher (only when switched on in Settings)
+            if tick % 2 == 0 && clip_on.get() {
+                if clip.is_none() {
+                    clip = arboard::Clipboard::new().ok();
+                    if let Some(cb) = clip.as_mut() {
+                        last_clip = cb.get_text().unwrap_or_default(); // what is already there is ignored
+                    }
+                } else if let Some(cb) = clip.as_mut() {
+                    if let Ok(t) = cb.get_text() {
+                        if t != last_clip {
+                            last_clip = t.clone();
+                            let links: Vec<String> = extract_urls(&t).into_iter().filter(|x| looks_like_file(x) || is_media_site(x) || is_gallery_site(x)).collect();
+                            if !links.is_empty() {
+                                open_window(&ctx, &slot);
+                                if let Some((u, _)) = slot.borrow().as_ref() {
+                                    if !u.get_grab_open() {
+                                        u.set_grab_status(format!("{} {}", links.len(), tr(ar, "links copied. Press Download all to start them", "رابط اتنسخ. اضغط تحميل الكل للبدء")).into());
+                                        u.set_grab_text(links.join("\n").into());
+                                        u.set_grab_open(true);
+                                        bring_front(u);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if !clip_on.get() && clip.is_some() {
+                clip = None;
+            }
+            // nothing on screen (or minimized): give memory back to Windows now and then
+            let minimized = ui_opt.as_ref().map(|u| u.window().is_minimized()).unwrap_or(false);
+            if (ui_opt.is_none() && tick % 10 == 0) || (minimized && tick % 20 == 0) {
+                trim_memory();
+            }
+
+            // tray only and nothing open: the list work below is needed every 2 s, not every 0.5 s
+            if ui_opt.is_none() && wins.borrow().is_empty() && done_win.is_none() && pv_wins.is_empty() && tick % 4 != 0 {
+                return;
+            }
+            let acc_now = accent.get();
+            if acc_now != last_accent {
+                last_accent = acc_now;
+                for (_, w) in wins.borrow().iter() { w.set_accent_kind(acc_now); }
+                if let Some(w) = done_win.as_ref() { w.set_accent_kind(acc_now); }
+                for (_, w) in pv_wins.iter() { w.set_accent_kind(acc_now); }
+            }
+            let render_ui = ui_opt.is_some() && !minimized; // nothing to draw while minimized: save the work
+            let now = Instant::now();
+            let fsel = filter.get();
+            let qsel_v = qsel.get();
+            let sq = search.borrow().clone();
+            let searching = !sq.is_empty() && !sq.starts_with("http") && !sq.starts_with("magnet:");
+            let qlist = m.queues();
+            let multi_q = qlist.len() > 1;
+            let qnames: HashMap<i64, String> = qlist.iter().map(|q| (q.id, qname(q.id, &q.name, ar))).collect();
+            let mut sp = speeds.borrow_mut();
+            let mut total_speed = 0.0f64;
+            let mut total_done = 0.0f64;
+            let mut remaining = 0.0f64;
+            let mut active = 0;
+            let (mut n_all, mut n_busy, mut n_done, mut n_paused, mut n_paused_only) = (0, 0, 0, 0, 0);
+            let mut n_trash = 0;
+            let mut new_done = false;
+            let mut new_done_ids: Vec<i64> = Vec::new();
+            let mut new_done_names: Vec<String> = Vec::new();
+            let mut rows: Vec<Row> = Vec::new();
+            let mut entries: Vec<(i64, String)> = Vec::new();
+            for it in m.snapshot() {
+                let st = it.status();
+                let trashed = it.trashed.load(Relaxed);
+                let mut size = it.size.load(Relaxed) as f64;
+                // a finished item with no size (the helper's printed path did not stat): read it from the disk once
+                if st == COMPLETED && size <= 0.0 && !it.size_checked.swap(true, Relaxed) {
+                    if let Some(sz) = m.size_from_disk(&it) {
+                        if sz > 0 {
+                            it.size.store(sz, Relaxed);
+                            it.done.store(sz, Relaxed);
+                            size = sz as f64;
+                            m.save(&it);
+                        }
+                    }
+                }
+                let done = it.done.load(Relaxed) as f64;
+                let e = sp.entry(it.id).or_insert((done as u64, now, 0.0));
+                let dt = now.duration_since(e.1).as_secs_f64();
+                if dt >= 0.4 {
+                    let inst = (done - e.0 as f64).max(0.0) / dt;
+                    e.2 = if e.2 == 0.0 { inst } else { e.2 * 0.6 + inst * 0.4 };
+                    e.0 = done as u64;
+                    e.1 = now;
+                }
+                let spd = if st == DOWNLOADING { e.2 } else { 0.0 };
+                if st != COMPLETED {
+                    done_seen.remove(&it.id); // downloaded again later: it counts as a new finish
+                } else if trashed {
+                    done_seen.insert(it.id); // restoring it from the Trash is not a new finish
+                }
+                if trashed {
+                    n_trash += 1;
+                } else {
+                n_all += 1;
+                match st {
+                    COMPLETED => {
+                        n_done += 1;
+                        if done_seen.insert(it.id) && seen_init {
+                            new_done = true;
+                            new_done_ids.push(it.id);
+                            new_done_names.push(it.name());
+                        }
+                    }
+                    PAUSED => {
+                        n_paused += 1;
+                        n_paused_only += 1;
+                    }
+                    FAILED => n_paused += 1,
+                    _ => n_busy += 1,
+                }
+                }
+                total_done += done;
+                if st == DOWNLOADING {
+                    total_speed += spd;
+                    active += 1;
+                    remaining += (size - done).max(0.0);
+                }
+                // a finished download is 100% whatever the byte counters say (a 0 B total used to draw an empty bar)
+                let pct = if st == COMPLETED { 1.0 } else if size > 0.0 { (done / size).min(1.0) } else { 0.0 };
+                let (state, kind) = match st {
+                    QUEUED => (tr(ar, "Queued", "في الانتظار"), 1),
+                    DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (tr(ar, "Finding peers", "بيدور على سيدز"), 0) } else if it.torrent && it.stalled.load(Relaxed) { (tr(ar, "Stalled", "متوقف"), 0) } else { (tr(ar, "Downloading", "جاري التحميل"), 0) },
+                    PAUSED => (tr(ar, "Paused", "متوقف مؤقتاً"), 1),
+                    ASSEMBLING => (tr(ar, "Finishing…", "جاري الإنهاء…"), 0),
+                    COMPLETED => (tr(ar, "Completed", "مكتمل"), 2),
+                    _ => (tr(ar, "Failed", "فشل"), 3),
+                };
+                let size_txt = if size > 0.0 { fmt_size(size) } else { "?".to_string() };
+                let info = match st {
+                    DOWNLOADING => {
+                        let eta = if spd > 1.0 && size > done { format!("  ·  {} {}", fmt_eta((size - done) / spd), tr(ar, "left", "متبقي")) } else { String::new() };
+                        let bt = if it.torrent {
+                            let up = it.up_speed.load(Relaxed) as f64;
+                            let upt = it.uploaded.load(Relaxed) as f64;
+                            let ratio = if done > 0.0 { upt / done } else { 0.0 };
+                            format!("  ·  {} {}  ·  {} {}  ·  ↑ {}/s · {} ({} {:.2})", tr(ar, "Seeds", "سيدز"), it.seeds.load(Relaxed), tr(ar, "Peers", "بيرز"), it.peers.load(Relaxed), fmt_size(up), fmt_size(upt), tr(ar, "ratio", "نسبة"), ratio)
+                        } else {
+                            String::new()
+                        };
+                        format!("{}/s  ·  {} / {}{}{}", fmt_size(spd), fmt_size(done), size_txt, eta, bt)
+                    }
+                    COMPLETED => format!("{}  ·  {}", state, fmt_size(size)),
+                    FAILED => it.error(),
+                    _ => format!("{}  ·  {} / {}", state, fmt_size(done), size_txt),
+                };
+                let mut info = info;
+                let pr = it.prio.load(Relaxed);
+                if pr != 0 {
+                    info.push_str(&format!("  ·  {} {:+}", tr(ar, "priority", "الأولوية"), pr));
+                }
+                if multi_q {
+                    if let Some(qn) = qnames.get(&it.queue.load(Relaxed)) {
+                        info.push_str(&format!("  ·  {}", qn));
+                    }
+                }
+                let action = match st {
+                    DOWNLOADING | QUEUED => "Pause",
+                    COMPLETED => "Open",
+                    ASSEMBLING => "…",
+                    _ => "Resume",
+                };
+                if !trashed && entries.len() < 20 && matches!(st, DOWNLOADING | ASSEMBLING | QUEUED | PAUSED) {
+                    let nm = it.name();
+                    let short = if nm.chars().count() > 38 { nm.chars().take(35).collect::<String>() + "…" } else { nm };
+                    let tag = if matches!(st, DOWNLOADING | ASSEMBLING) { format!("{}%", ((pct * 100.0) as u32 / 2) * 2) } else { state.to_string() };
+                    entries.push((it.id, format!("{}   {}", tag, short)));
+                }
+                if !render_ui {
+                    continue;
+                }
+                let show = (if trashed {
+                    fsel == 4
+                } else {
+                    fsel != 4
+                        && match fsel {
+                            1 => matches!(st, QUEUED | DOWNLOADING | ASSEMBLING),
+                            2 => st == COMPLETED,
+                            3 => matches!(st, PAUSED | FAILED),
+                            _ => true,
+                        }
+                }) && (qsel_v == 0 || it.queue.load(Relaxed) == qsel_v)
+                    && (!searching || it.name().to_lowercase().contains(&sq));
+                if !show {
+                    continue;
+                }
+                let ext: String = if it.torrent {
+                    "TOR".to_string()
+                } else if it.gallery {
+                    "IMG".to_string()
+                } else if it.media && st != COMPLETED {
+                    "VID".to_string()
+                } else {
+                    let nm = it.name();
+                    let guess = match nm.rsplit_once('.') {
+                        Some((_, e)) if !e.is_empty() && e.chars().count() <= 4 && e.chars().all(|c| c.is_ascii_alphanumeric()) => e.to_uppercase(),
+                        _ => "FILE".to_string(),
+                    };
+                    guess
+                };
+                // values for the cards (active downloads); the list rows keep using `info`
+                let c_eta = if st == DOWNLOADING && spd > 1.0 && size > done { fmt_clock((size - done) / spd) } else { "-".to_string() };
+                let c_rem = if size > 0.0 { fmt_size((size - done).max(0.0)) } else { "?".to_string() };
+                rows.push(Row {
+                    id: it.id as i32,
+                    name: it.name().into(),
+                    ext: ext.into(),
+                    pct: pct as f32,
+                    pct_text: if st == COMPLETED { "100%".into() } else { format!("{}%", (pct * 100.0) as u32).into() },
+                    state: state.into(),
+                    info: info.into(),
+                    action: action.into(),
+                    kind,
+                    trashed,
+                    torrent: it.torrent,
+                    can_pause: matches!(st, QUEUED | DOWNLOADING),
+                    can_resume: matches!(st, PAUSED | FAILED),
+                    done: st == COMPLETED,
+                    sel: false, // the ticks live in the list model (kept below)
+                    speed: fmt_size(spd).split(' ').next().unwrap_or("").to_string().into(),
+                    unit: format!("{}/s", fmt_size(spd).split(' ').nth(1).unwrap_or("B")).into(),
+                    eta: c_eta.into(),
+                    remaining: c_rem.into(),
+                    sizes: format!("{} {} {}", fmt_size(done), tr(ar, "of", "من"), size_txt).into(),
+                    limit_kb: it.limit_kb.load(Relaxed) as i32,
+                    limit_text: limit_label(it.limit_kb.load(Relaxed), ar).into(),
+                    sched: sched_text(&it, ar).into(),
+                });
+            }
+            // separate progress windows
+            {
+                let mut dead: Vec<i64> = Vec::new();
+                for (id, w) in wins.borrow().iter() {
+                    if !w.window().is_visible() {
+                        dead.push(*id);
+                        continue;
+                    }
+                    match m.get(*id) {
+                        Some(it) => {
+                            let spd = if it.status() == DOWNLOADING { sp.get(id).map(|e| e.2).unwrap_or(0.0) } else { 0.0 };
+                            fill_progress(w, &it, spd, ar);
+                        }
+                        None => {
+                            let _ = w.hide();
+                            dead.push(*id);
+                        }
+                    }
+                }
+                for id in dead {
+                    wins.borrow_mut().remove(&id);
+                }
+            }
+            // torrents: the files are chosen BEFORE the torrent is added to the list
+            for pv in m.bt_previews() {
+                match pv.state.load(Relaxed) {
+                    0 => {
+                        if pv_seen.insert(pv.id) {
+                            if let Some((u, _)) = slot.borrow().as_ref() {
+                                u.set_toast(tr(ar, "Reading the torrent files...", "بقرا ملفات التورنت...").into());
+                            }
+                        }
+                    }
+                    1 => {
+                        if !pv_wins.contains_key(&pv.id) {
+                            if let Some(w) = open_bt_preview(&m, &pv, ar, accent.get()) {
+                                pv_wins.insert(pv.id, w);
+                            }
+                        }
+                    }
+                    2 => {
+                        let e = pv.error.lock().unwrap().clone();
+                        if let Some((u, _)) = slot.borrow().as_ref() {
+                            u.set_toast(format!("{}: {}", tr(ar, "Could not read the torrent", "تعذرت قراءة التورنت"), e).into());
+                        }
+                        m.bt_preview_cancel(pv.id);
+                    }
+                    _ => m.bt_preview_cancel(pv.id),
+                }
+            }
+            {
+                let t = m.take_toast();
+                if !t.is_empty() {
+                    if let Some((u, _)) = slot.borrow().as_ref() {
+                        u.set_toast(t.into());
+                    }
+                }
+            }
+            {
+                let ids: Vec<u64> = pv_wins.keys().copied().collect();
+                for id in ids {
+                    let closed = pv_wins.get(&id).map(|w| !w.window().is_visible()).unwrap_or(false);
+                    if closed {
+                        pv_wins.remove(&id);
+                        m.bt_preview_cancel(id); // closed without Start: nothing is added (does nothing after Start)
+                    }
+                }
+            }
+            sp.retain(|id, _| m.get(*id).is_some());
+            seen_init = true;
+
+            // "Download complete" window: one at a time, the next one appears when it is closed
+            if done_on.get() {
+                done_q.extend(new_done_ids.iter().copied());
+            }
+            if done_win.as_ref().map(|w| !w.window().is_visible()).unwrap_or(false) {
+                done_win = None; // closed: free it
+            }
+            if done_win.is_none() {
+                while let Some(id) = done_q.pop_front() {
+                    if let Some(it) = m.get(id) {
+                        if it.status() == COMPLETED && !it.trashed.load(Relaxed) {
+                            done_win = open_done(&it, ar, done_q.len(), accent.get());
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(w) = done_win.as_ref() {
+                w.set_more(done_q.len() as i32);
+            }
+
+            // active downloads go first (they are drawn as cards, at most four); the order of the others is kept
+            rows.sort_by_key(|r| if r.kind == 0 && !r.trashed { 0u8 } else { 1u8 });
+            let card_n = rows.iter().filter(|r| r.kind == 0 && !r.trashed).count().min(4) as i32;
+
+            // update in place when the list didn't change shape, and only the rows that really changed
+            if let Some(model) = model_opt.as_ref().filter(|_| render_ui) {
+                // one read of the model per tick (not three): keep the ticked check boxes, compare, write only what changed
+                let old: Vec<Row> = (0..model.row_count()).filter_map(|i| model.row_data(i)).collect();
+                for (r, o) in rows.iter_mut().zip(old.iter()) {
+                    if o.id == r.id {
+                        r.sel = o.sel;
+                    }
+                }
+                if old.len() != rows.len() || rows.iter().zip(old.iter()).any(|(r, o)| r.id != o.id) {
+                    // shape changed: carry the ticks over by id
+                    let ticked: HashSet<i32> = old.iter().filter(|r| r.sel).map(|r| r.id).collect();
+                    for r in rows.iter_mut() {
+                        r.sel = ticked.contains(&r.id);
+                    }
+                    if let Some(u) = ui_opt.as_ref() {
+                        u.set_sel_count(rows.iter().filter(|r| r.sel).count() as i32);
+                    }
+                    model.set_vec(rows);
+                } else {
+                    if let Some(u) = ui_opt.as_ref() {
+                        u.set_sel_count(rows.iter().filter(|r| r.sel).count() as i32);
+                    }
+                    for (i, r) in rows.into_iter().enumerate() {
+                        if old[i] != r {
+                            model.set_row_data(i, r);
+                        }
+                    }
+                }
+            }
+
+            if ar != last_ar || (entries != last_entries && now.duration_since(last_rebuild) > Duration::from_secs(3)) {
+                if let Ok(n) = rebuild_menu(&tray, &entries, ar) {
+                    ids = n;
+                    last_entries = entries;
+                    last_rebuild = now;
+                    last_ar = ar;
+                }
+            }
+
+            // speed graph
+            hist.push_back(total_speed as f32);
+            while hist.len() > 30 {
+                hist.pop_front();
+            }
+            let mx = hist.iter().cloned().fold(1_000_000.0f32, f32::max);
+            let graph: Vec<f32> = hist.iter().map(|v| v / mx).collect();
+
+            if let Some(u) = ui_opt.as_ref().filter(|_| render_ui) {
+                let ext = if api_ok {
+                    tr(ar, "extension ready (port 6819)", "إضافة المتصفح جاهزة (المنفذ 6819)")
+                } else {
+                    tr(ar, "extension port 6819 is busy", "منفذ الإضافة 6819 مشغول")
+                };
+                let line = if active > 0 {
+                    format!("{} {}  ·  {}/s", active, tr(ar, "active", "شغّال"), fmt_size(total_speed))
+                } else {
+                    tr(ar, "Idle", "خامل")
+                };
+                u.set_footer(format!("{}\n{}", line, ext).into());
+                let (spd_num, spd_unit) = speed_parts(total_speed);
+                u.set_speed_text(spd_num.into());
+                u.set_speed_unit(spd_unit.into());
+                u.set_total_text(fmt_size(total_done).into());
+                let eta_txt = if total_speed > 1.0 && remaining > 0.0 { fmt_eta(remaining / total_speed) } else { "-".to_string() };
+                u.set_eta_text(eta_txt.into());
+                u.set_active_count(active);
+                u.set_card_n(card_n);
+                u.set_count_all(n_all);
+                u.set_count_active(n_busy);
+                u.set_count_done(n_done);
+                u.set_count_paused(n_paused);
+                u.set_count_trash(n_trash);
+                let tt = u.get_toast().to_string();
+                if !tt.is_empty() {
+                    if tt != toast_last {
+                        toast_last = tt;
+                        toast_until = now + Duration::from_secs(3);
+                    } else if now > toast_until {
+                        u.set_toast("".into());
+                        toast_last.clear();
+                    }
+                }
+                if graph != last_graph {
+                    // the same model is updated in place (a new model each time rebuilt all bars and made the graph flicker)
+                    if !graph_set {
+                        u.set_graph(ModelRc::from(graph_model.clone()));
+                        graph_set = true;
+                    }
+                    for (i, v) in graph.iter().enumerate() {
+                        if graph_model.row_data(i) != Some(*v) {
+                            graph_model.set_row_data(i, *v);
+                        }
+                    }
+                    last_graph = graph;
+                }
+            }
+            // everything finished (not just paused by the user) -> run the chosen action once
+            if n_busy == 0 && was_busy && n_paused_only == 0 {
+                run_finish(finish_on.get());
+            }
+            was_busy = n_busy > 0;
+            if new_done && sound_on.get() {
+                play_done_sound();
+            }
+            if new_done && notify_on.get() {
+                let title = if ar { "التحميل خلص" } else { "Download complete" };
+                let body = if new_done_names.len() == 1 {
+                    new_done_names[0].clone()
+                } else {
+                    format!("{} downloads", new_done_names.len())
+                };
+                notify::show(title, &body);
+            }
+            if tick % 4 == 0 {
+                let tip = if total_speed > 0.0 { format!("ShadowStep  ·  {}/s", fmt_size(total_speed)) } else { "ShadowStep".to_string() };
+                if tip != last_tip {
+                    let _ = tray.set_tooltip(Some(tip.clone()));
+                    last_tip = tip;
+                }
+            }
+          }));
+        });
+    }
+
+    if !tray_start {
+        open_window(&ctx, &slot);
+    }
+    // Windows 11: give every window of the app the app's own black title bar (no effect on Windows 10)
+    #[cfg(windows)]
+    dwm::start();
+    slint::run_event_loop_until_quit()?;
+    drop(timer);
+    *slot.borrow_mut() = None;
+    mgr.shutdown();
+    drop(rt);
+    let _ = mgr;
+    Ok(())
+}
+
+/// The Windows title bar is painted by the system, not by Slint. On Windows 11 the caption, border and caption text
+/// colours can be set per window, so the bar becomes the same black as the app and the window reads as one surface.
+/// On Windows 10 (or if DWM refuses) every call simply fails and the normal title bar stays: nothing else changes.
+/// Only the colours are touched, so dragging, resizing, snapping, double-click maximise, the min/max/close buttons and
+/// the native shadow keep working exactly as before.
+#[cfg(windows)]
+mod dwm {
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+
+    // the same declarations winfocus uses (one declaration per symbol, same types)
+    use super::winfocus::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
+
+    type Hwnd = *mut c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryA(name: *const u8) -> isize;
+        fn GetProcAddress(lib: isize, name: *const u8) -> *const c_void;
+        fn GetCurrentProcessId() -> u32;
+    }
+
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    const DWMWA_TEXT_COLOR: u32 = 36;
+
+    // The app's own colours, as COLORREF (0x00BBGGRR).
+    const CAPTION: u32 = 0x0006_0507; // #070506, the window background
+    const BORDER: u32 = 0x0018_1416; // a slightly lighter line, like the app's own borders
+    const TEXT: u32 = 0x00f0_f0f4; // #f4f0f0, the app's text colour
+
+    fn seen() -> &'static Mutex<HashSet<usize>> {
+        static SEEN: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+        SEEN.get_or_init(|| Mutex::new(HashSet::new()))
+    }
+
+    /// dwmapi is loaded when first needed and the call is looked up by name: nothing is linked in, so an older Windows
+    /// (or a toolchain without the import library) simply gets no change instead of a build or start-up error.
+    fn setter() -> Option<unsafe extern "system" fn(Hwnd, u32, *const c_void, u32) -> i32> {
+        static F: OnceLock<Option<unsafe extern "system" fn(Hwnd, u32, *const c_void, u32) -> i32>> = OnceLock::new();
+        *F.get_or_init(|| unsafe {
+            let lib = LoadLibraryA(b"dwmapi.dll\0".as_ptr());
+            if lib == 0 {
+                return None;
+            }
+            let p = GetProcAddress(lib, b"DwmSetWindowAttribute\0".as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            Some(std::mem::transmute::<*const c_void, unsafe extern "system" fn(Hwnd, u32, *const c_void, u32) -> i32>(p))
+        })
+    }
+
+    fn set(hwnd: Hwnd, attr: u32, val: u32) {
+        if let Some(f) = setter() {
+            unsafe {
+                f(hwnd, attr, &val as *const u32 as *const c_void, 4);
+            }
+        }
+    }
+
+    extern "system" fn visit(hwnd: Hwnd, _l: isize) -> i32 {
+        unsafe {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != GetCurrentProcessId() || IsWindowVisible(hwnd) == 0 {
+                return 1; // another program's window, or not shown yet
+            }
+            let mut known = match seen().lock() {
+                Ok(g) => g,
+                Err(_) => return 1,
+            };
+            if known.contains(&(hwnd as usize)) {
+                return 1;
+            }
+            set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+            set(hwnd, DWMWA_CAPTION_COLOR, CAPTION);
+            set(hwnd, DWMWA_BORDER_COLOR, BORDER);
+            set(hwnd, DWMWA_TEXT_COLOR, TEXT);
+            if known.len() > 400 {
+                known.clear(); // a window handle can be reused: start over instead of skipping a real window
+            }
+            known.insert(hwnd as usize);
+        }
+        1
+    }
+
+    /// A window can be created at any moment (the progress window, dialogs), so a small background thread looks for new
+    /// windows of this program a few times a second and colours each one once.
+    pub fn start() {
+        std::thread::spawn(|| loop {
+            unsafe {
+                EnumWindows(visit, 0);
+            }
+            std::thread::sleep(Duration::from_millis(700));
+        });
+    }
+}
+
+// ---- Windows notification when a download finishes (a tray balloon: no app id, no extra crate)
+#[cfg(windows)]
+mod notify {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    type Hwnd = *mut c_void;
+    type Hicon = *mut c_void;
+
+    #[repr(C)]
+    struct NotifyIconDataW {
+        cb_size: u32,
+        hwnd: Hwnd,
+        uid: u32,
+        flags: u32,
+        callback_message: u32,
+        hicon: Hicon,
+        tip: [u16; 128],
+        state: u32,
+        state_mask: u32,
+        info: [u16; 256],
+        version: u32,
+        info_title: [u16; 64],
+        info_flags: u32,
+        guid: [u8; 16],
+        balloon_icon: Hicon,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn Shell_NotifyIconW(msg: u32, data: *mut NotifyIconDataW) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateWindowExW(
+            ex_style: u32,
+            class: *const u16,
+            name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: Hwnd,
+            menu: Hwnd,
+            inst: Hwnd,
+            param: *mut c_void,
+        ) -> Hwnd;
+        fn LoadIconW(inst: Hwnd, name: *const u16) -> Hicon;
+    }
+
+    const NIM_ADD: u32 = 0x0;
+    const NIM_MODIFY: u32 = 0x1;
+    const NIF_MESSAGE: u32 = 0x1;
+    const NIF_ICON: u32 = 0x2;
+    const NIF_TIP: u32 = 0x4;
+    const NIF_STATE: u32 = 0x8;
+    const NIF_INFO: u32 = 0x10;
+    const NIS_HIDDEN: u32 = 0x1;
+    const NIIF_INFO: u32 = 0x1;
+    const NIIF_NOSOUND: u32 = 0x10; // the app plays its own sound
+    const HWND_MESSAGE: isize = -3;
+    const IDI_APPLICATION: usize = 32512;
+
+    fn fill(dst: &mut [u16], s: &str) {
+        let n = dst.len();
+        for c in dst.iter_mut() {
+            *c = 0;
+        }
+        for (i, c) in s.encode_utf16().take(n.saturating_sub(1)).enumerate() {
+            dst[i] = c;
+        }
+    }
+
+    fn icon() -> Hicon {
+        static ICON: OnceLock<usize> = OnceLock::new();
+        *ICON.get_or_init(|| unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION as *const u16) as usize }) as Hicon
+    }
+
+    fn data(hwnd: Hwnd) -> NotifyIconDataW {
+        let mut d = NotifyIconDataW {
+            cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+            hwnd,
+            uid: 1,
+            flags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_STATE,
+            callback_message: 0,
+            hicon: icon(),
+            tip: [0; 128],
+            state: NIS_HIDDEN,
+            state_mask: NIS_HIDDEN,
+            info: [0; 256],
+            version: 0,
+            info_title: [0; 64],
+            info_flags: 0,
+            guid: [0; 16],
+            balloon_icon: std::ptr::null_mut(),
+        };
+        fill(&mut d.tip, "ShadowStep");
+        d
+    }
+
+    /// A hidden message-only window to own the tray icon (nothing is added to the visible tray).
+    fn hwnd() -> Hwnd {
+        static W: OnceLock<usize> = OnceLock::new();
+        let h = *W.get_or_init(|| unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let title: Vec<u16> = "ShadowStepNotify\0".encode_utf16().collect();
+            let h = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE as Hwnd,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            if !h.is_null() {
+                let mut d = data(h);
+                Shell_NotifyIconW(NIM_ADD, &mut d);
+            }
+            h as usize
+        }) as Hwnd;
+        h
+    }
+
+    /// Show a notification with a title and one line of text.
+    pub fn show(title: &str, body: &str) {
+        unsafe {
+            let h = hwnd();
+            if h.is_null() {
+                return;
+            }
+            let mut d = data(h);
+            d.flags = NIF_INFO;
+            fill(&mut d.info, body);
+            fill(&mut d.info_title, title);
+            d.info_flags = NIIF_INFO | NIIF_NOSOUND;
+            Shell_NotifyIconW(NIM_MODIFY, &mut d);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod notify {
+    pub fn show(_title: &str, _body: &str) {}
+}

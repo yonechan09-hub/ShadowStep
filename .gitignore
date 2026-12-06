@@ -1,0 +1,20 @@
+# Rust / build output
+target/
+*.pdb
+*.exe
+*.dll
+*.lib
+
+# app data that must never be committed
+*.db
+*.db-journal
+*.db-wal
+token.txt
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# packaged releases
+*.zip

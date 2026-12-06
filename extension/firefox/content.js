@@ -1,0 +1,300 @@
+// ShadowStep content script: magnet links + the "download this video" button over videos.
+(() => {
+  const api = typeof browser !== "undefined" ? browser : chrome;
+
+  // popup options: the video button can be switched off everywhere, or only on some sites
+  const cfg = { videoButton: true, hiddenSites: [], btnPos: null }; // btnPos: where the user dragged the button, as fractions of the video (0..1)
+  function loadCfg() {
+    try {
+      api.storage.local
+        .get({ videoButton: true, hiddenSites: [], btnPos: null })
+        .then((r) => {
+          cfg.videoButton = r.videoButton !== false;
+          cfg.hiddenSites = Array.isArray(r.hiddenSites) ? r.hiddenSites : [];
+          const bp = r.btnPos;
+          cfg.btnPos = bp && typeof bp.fx === "number" && typeof bp.fy === "number" ? bp : null;
+        })
+        .catch(() => {});
+    } catch (e) {}
+  }
+  loadCfg();
+  try { api.storage.onChanged.addListener(loadCfg); } catch (e) {}
+  function buttonAllowed() {
+    if (!cfg.videoButton) return false;
+    const h = location.hostname.replace(/^www\./, "");
+    if (!(h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be")) return false; // YouTube only
+    return !cfg.hiddenSites.some((s) => h === s || h.endsWith("." + s));
+  }
+
+  // Shift held in this tab: the background keeps any download it starts in the browser.
+  // (keydown reaches the worker before the click's download event does.)
+  let shiftDown = false;
+  const sendShift = (down) => {
+    if (down === shiftDown) return;
+    shiftDown = down;
+    try { api.runtime.sendMessage({ type: "shiftstate", down }); } catch (err) {}
+  };
+  window.addEventListener("keydown", (e) => { if (e.key === "Shift") sendShift(true); }, true);
+  window.addEventListener("keyup", (e) => { if (e.key === "Shift") sendShift(false); }, true);
+  window.addEventListener("blur", () => sendShift(false), true);
+
+  // ANY Shift+click on the page (buttons that start downloads via JS have no link): tell the background
+  const reportShift = (e) => {
+    if (!e.shiftKey) return;
+    try { api.runtime.sendMessage({ type: "shiftclick", host: location.hostname }); } catch (err) {}
+  };
+  document.addEventListener("mousedown", reportShift, true);
+  document.addEventListener("click", reportShift, true);
+
+  // Shift+click a link: the browser downloads it, ShadowStep stays out of this one
+  const bypassClick = (e) => {
+    if (!e.shiftKey) return;
+    const t = e.target;
+    const a = t && t.closest ? t.closest("a[href]") : null;
+    if (!a || !/^https?:/i.test(a.href)) return;
+    try { api.runtime.sendMessage({ type: "bypass", url: a.href }); } catch (err) {}
+  };
+  document.addEventListener("mousedown", bypassClick, true); // earlier than click: wins the race
+  document.addEventListener("click", bypassClick, true);
+
+  // magnet: links go to ShadowStep (if it isn't running, the browser handles the link as usual)
+  document.addEventListener(
+    "click",
+    (e) => {
+      if (e.shiftKey) return; // Shift: the browser handles the magnet link itself
+      const t = e.target;
+      const a = t && t.closest ? t.closest("a[href]") : null;
+      if (!a || !/^magnet:/i.test(a.href)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const href = a.href;
+      try {
+        api.runtime
+          .sendMessage({ type: "magnet", url: href })
+          .then((r) => { if (!(r && r.ok)) location.href = href; })
+          .catch(() => { location.href = href; });
+      } catch (err) {
+        location.href = href;
+      }
+    },
+    true
+  );
+
+  // a small red button on top of any big video, like IDM.
+  // Click the label = download with the quality saved in ShadowStep. Click the arrow = pick the quality for this one download.
+  let btn = null;
+  let lab = null;
+  let menu = null;
+  let hideT = null;
+  let cur = null;
+  let last = 0;
+  let dragging = false; // the button is being dragged right now
+  let justDragged = false; // the click that ends a drag must not send anything
+  const LABEL = "\u2193 ShadowStep";
+  const QUALITIES = [["Best", 0], ["1080p", 1], ["720p", 2], ["480p", 3], ["Audio only", 4]];
+
+  function closeMenu() {
+    if (menu) menu.style.display = "none";
+  }
+
+  function sendVideo(vq) {
+    if (!cur) return;
+    const v = cur;
+    closeMenu();
+    lab.textContent = "Sending...";
+    const reset = (txt) => {
+      lab.textContent = txt;
+      setTimeout(() => { lab.textContent = LABEL; }, 1800);
+    };
+    const msg = { type: "video", src: v.currentSrc || v.src || "", page: location.href };
+    if (vq !== undefined) msg.vq = vq; // nothing picked: the saved setting decides
+    try {
+      api.runtime
+        .sendMessage(msg)
+        .then((r) => reset(r && r.ok ? "Sent \u2713" : "Failed"))
+        .catch(() => reset("Failed"));
+    } catch (err) {
+      reset("Failed");
+    }
+  }
+
+  function ensureBtn() {
+    if (btn) return btn;
+    const press = (el, fn) =>
+      el.addEventListener(
+        "click",
+        (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (justDragged) return;
+          fn();
+        },
+        true
+      );
+    btn = document.createElement("div");
+    btn.style.cssText =
+      "position:fixed;z-index:2147483647;display:none;border-radius:8px;background:#e11d2e;color:#fff;white-space:nowrap;" +
+      "font:700 12px 'Segoe UI',Arial,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.5);user-select:none";
+    lab = document.createElement("span");
+    lab.textContent = LABEL;
+    lab.style.cssText = "display:inline-block;padding:6px 8px 6px 10px;cursor:pointer";
+    press(lab, () => sendVideo(undefined));
+    const arrow = document.createElement("span");
+    arrow.textContent = "\u25BE";
+    arrow.title = "Choose the quality for this download";
+    arrow.style.cssText = "display:inline-block;padding:6px 9px;cursor:pointer;border-left:1px solid rgba(255,255,255,.35)";
+    press(arrow, () => { menu.style.display = menu.style.display === "block" ? "none" : "block"; });
+    menu = document.createElement("div");
+    menu.style.cssText =
+      "display:none;position:absolute;right:0;top:100%;margin-top:4px;min-width:120px;padding:4px;border-radius:8px;" +
+      "background:#121212;border:1px solid #2a2a2a;box-shadow:0 4px 14px rgba(0,0,0,.6)";
+    for (const [name, vq] of QUALITIES) {
+      const it = document.createElement("div");
+      it.textContent = name;
+      it.style.cssText = "padding:6px 10px;border-radius:6px;cursor:pointer;color:#f3f3f3;font-weight:600";
+      it.addEventListener("mouseenter", () => { it.style.background = "#e11d2e"; });
+      it.addEventListener("mouseleave", () => { it.style.background = "transparent"; });
+      press(it, () => sendVideo(vq));
+      menu.appendChild(it);
+    }
+    btn.appendChild(lab);
+    btn.appendChild(arrow);
+    btn.appendChild(menu);
+    btn.addEventListener("mouseenter", () => clearTimeout(hideT));
+    btn.addEventListener("mouseleave", () => schedHide());
+    // drag the button where you like; it stays there (relative to the video) on every video and every visit
+    btn.addEventListener(
+      "mousedown",
+      (e) => {
+        if (e.button !== 0) return;
+        const sx = e.clientX, sy = e.clientY;
+        const sl = parseFloat(btn.style.left) || 0, st = parseFloat(btn.style.top) || 0;
+        let moved = false;
+        const move = (ev) => {
+          if (!moved && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 5) return;
+          moved = true;
+          dragging = true;
+          clearTimeout(hideT);
+          ev.preventDefault();
+          const w = btn.offsetWidth, h = btn.offsetHeight;
+          btn.style.left = Math.max(0, Math.min(sl + ev.clientX - sx, window.innerWidth - w)) + "px";
+          btn.style.top = Math.max(0, Math.min(st + ev.clientY - sy, window.innerHeight - h)) + "px";
+        };
+        const up = () => {
+          document.removeEventListener("mousemove", move, true);
+          document.removeEventListener("mouseup", up, true);
+          if (!moved) return;
+          closeMenu();
+          justDragged = true;
+          setTimeout(() => { justDragged = false; }, 60);
+          if (cur) {
+            const r = cur.getBoundingClientRect();
+            const fx = (parseFloat(btn.style.left) - r.left) / Math.max(r.width - btn.offsetWidth, 1);
+            const fy = (parseFloat(btn.style.top) - r.top) / Math.max(r.height - btn.offsetHeight, 1);
+            cfg.btnPos = { fx: Math.min(Math.max(fx, 0), 1), fy: Math.min(Math.max(fy, 0), 1) };
+            try { api.storage.local.set({ btnPos: cfg.btnPos }); } catch (err) {}
+          }
+          dragging = false;
+          schedHide();
+        };
+        document.addEventListener("mousemove", move, true);
+        document.addEventListener("mouseup", up, true);
+      },
+      true
+    );
+    (document.documentElement || document.body).appendChild(btn);
+    return btn;
+  }
+
+  function schedHide() {
+    clearTimeout(hideT);
+    hideT = setTimeout(() => { if (btn) { btn.style.display = "none"; closeMenu(); } }, 1500);
+  }
+
+  function place(v) {
+    if (!buttonAllowed()) {
+      if (btn) btn.style.display = "none";
+      return;
+    }
+    const r = v.getBoundingClientRect();
+    if (r.width < 240 || r.height < 140) return;
+    const b = ensureBtn();
+    if (cur !== v) closeMenu();
+    cur = v;
+    b.style.display = "block";
+    if (cfg.btnPos) {
+      const left = r.left + cfg.btnPos.fx * Math.max(r.width - b.offsetWidth, 0);
+      const top = r.top + cfg.btnPos.fy * Math.max(r.height - b.offsetHeight, 0);
+      b.style.left = Math.max(0, Math.min(left, window.innerWidth - b.offsetWidth)) + "px";
+      b.style.top = Math.max(0, Math.min(top, window.innerHeight - b.offsetHeight)) + "px";
+    } else {
+      b.style.top = Math.max(r.top + 10, 4) + "px";
+      b.style.left = Math.max(Math.min(r.right - b.offsetWidth - 10, window.innerWidth - b.offsetWidth - 4), 4) + "px";
+    }
+  }
+
+  document.addEventListener(
+    "mousemove",
+    (e) => {
+      if (dragging) return;
+      const now = Date.now();
+      if (now - last < 150) return;
+      last = now;
+      try {
+        const els = document.elementsFromPoint(e.clientX, e.clientY);
+        const v = els.find((el) => el.tagName === "VIDEO");
+        if (v) {
+          place(v);
+          schedHide();
+        }
+      } catch (err) {}
+    },
+    true
+  );
+
+  // dragging a link: a drop zone appears in the corner, drop the link on it to send it to ShadowStep
+  let zone = null;
+  function ensureZone() {
+    if (zone) return zone;
+    zone = document.createElement("div");
+    zone.textContent = "\u2193 Drop here to download with ShadowStep";
+    zone.style.cssText =
+      "position:fixed;right:16px;top:16px;z-index:2147483647;display:none;width:260px;padding:22px 14px;border-radius:14px;" +
+      "border:2px dashed #fff;background:#e11d2e;color:#fff;font:700 14px 'Segoe UI',Arial,sans-serif;text-align:center;" +
+      "box-shadow:0 6px 24px rgba(0,0,0,.6)";
+    zone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      try { e.dataTransfer.dropEffect = "copy"; } catch (err) {}
+      zone.style.background = "#ff3b4d";
+    });
+    zone.addEventListener("dragleave", () => { zone.style.background = "#e11d2e"; });
+    zone.addEventListener(
+      "drop",
+      (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        zone.style.display = "none";
+        const raw = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain") || "";
+        const url = raw.split(/\s+/).find((x) => /^(https?:|magnet:)/i.test(x)) || "";
+        if (!url) return;
+        try { api.runtime.sendMessage({ type: "link", url, page: location.href }); } catch (err) {}
+      },
+      true
+    );
+    (document.documentElement || document.body).appendChild(zone);
+    return zone;
+  }
+  document.addEventListener(
+    "dragstart",
+    (e) => {
+      const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+      if (a) {
+        const z = ensureZone();
+        z.style.display = "block";
+        z.style.background = "#e11d2e";
+      }
+    },
+    true
+  );
+  document.addEventListener("dragend", () => { if (zone) zone.style.display = "none"; }, true);
+})();

@@ -1,0 +1,66 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; width: 320px; background: #171012; color: #efe0e1; font: 13px "Segoe UI", sans-serif; }
+  .wrap { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  h1 { margin: 0; font-size: 18px; } h1 span { color: #e5192e; }
+  .status { display: flex; align-items: center; gap: 8px; color: #a39295; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #4c3d43; }
+  .dot.ok { background: #4ce39a; }
+  label { display: flex; flex-direction: column; gap: 4px; color: #a39295; font-size: 12px; }
+  input[type=text], input[type=number] { background: #1d1417; color: #efe0e1; border: 1px solid #00000000; border-radius: 12px; padding: 10px 12px; font-size: 13px; outline: none; }
+  input[type=text]:focus, input[type=number]:focus { border: 1px solid #ffb3ad; }
+  .row { display: flex; align-items: center; gap: 8px; color: #efe0e1; }
+  input[type=checkbox] { accent-color: #ffb3ad; width: 16px; height: 16px; }
+  button { background: #ffb3ad; color: #690005; border: 0; border-radius: 17px; padding: 10px; font-size: 13px; font-weight: 700; cursor: pointer; }
+  button:hover { background: #ffc9c3; }
+  select { background: #1d1417; color: #efe0e1; border: 1px solid #00000000; border-radius: 12px; padding: 10px 12px; font-size: 13px; outline: none; }
+  select:focus { border: 1px solid #ffb3ad; }
+  .hint { color: #7c6f72; font-size: 11px; line-height: 1.4; }
+  #mtitle { display: none; color: #7c6f72; font-size: 11px; font-weight: 700; letter-spacing: 2px; margin-top: 4px; }
+  .m { display: flex; align-items: center; gap: 8px; background: #251a1e; border: 1px solid #00000000; border-radius: 12px; padding: 8px 10px; }
+  .m .n { flex: 1; min-width: 0; }
+  .m .n b { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .m .n span { color: #a39295; font-size: 11px; }
+  .m button { padding: 6px 12px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Shadow<span>Step</span></h1>
+  <div class="status"><div class="dot" id="dot"></div><span id="status">Checking…</span></div>
+  <label>Token
+    <input type="text" id="token" placeholder="Paste the token here" spellcheck="false">
+  </label>
+  <label>Port
+    <input type="number" id="port" value="6819">
+  </label>
+  <div class="row"><input type="checkbox" id="enabled"><label for="enabled" style="flex-direction:row;color:#f3f3f3;font-size:13px">Send browser downloads to ShadowStep</label></div>
+  <div class="row"><input type="checkbox" id="shiftb"><label for="shiftb" style="flex-direction:row;color:#f3f3f3;font-size:13px">Shift+Click = download in the browser</label></div>
+  <div class="row"><input type="checkbox" id="vbtn"><label for="vbtn" style="flex-direction:row;color:#f3f3f3;font-size:13px">Show the ↓ ShadowStep button over videos</label></div>
+  <div class="row" id="siterow" style="display:none"><input type="checkbox" id="sitebtn"><label for="sitebtn" style="flex-direction:row;color:#f3f3f3;font-size:13px">&nbsp;Show it on <b id="sitename" style="margin-left:4px"></b></label></div>
+  <button id="save">Save</button>
+  <label id="vqrow" style="display:none">Quality for this download
+    <select id="vq">
+      <option value="">Saved setting (default)</option>
+      <option value="0">Best</option>
+      <option value="1">1080p</option>
+      <option value="2">720p</option>
+      <option value="3">480p</option>
+      <option value="4">Audio only</option>
+    </select>
+  </label>
+  <button id="resetpos" style="background:#4a2b30;color:#ead5d7">Reset the button position (drag it over a video to move it)</button>
+  <button id="vid" style="display:none">Download this page's video</button>
+  <div class="hint">Get the token from the ShadowStep tray icon: right-click, then "Copy browser-extension token".</div>
+  <div class="hint" id="ver"></div>
+  <div id="dbgwrap" style="display:none">
+    <div class="hint" style="font-weight:700">Last events</div>
+    <pre id="dbg" style="margin:0;max-height:120px;overflow:auto;background:#1d1417;border-radius:8px;padding:8px;font-size:10px;color:#a39295;white-space:pre-wrap"></pre>
+  </div>
+</div>
+<script src="popup.js"></script>
+</body>
+</html>

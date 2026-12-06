@@ -1,0 +1,3803 @@
+//! ShadowStep download engine: segmented HTTP download with resume, part files, one merge at a time, SQLite persistence.
+
+use anyhow::{bail, Result};
+use futures_util::StreamExt;
+use reqwest::{header, Client, StatusCode};
+use rusqlite::{params, Connection};
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::Relaxed, AtomicI32, AtomicI64, AtomicU32},
+        Arc, Mutex, OnceLock,
+    },
+    time::Duration,
+};
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt}, runtime::Handle, sync::Semaphore};
+
+pub const QUEUED: u8 = 0;
+pub const DOWNLOADING: u8 = 1;
+pub const PAUSED: u8 = 2;
+pub const ASSEMBLING: u8 = 3;
+pub const COMPLETED: u8 = 4;
+pub const FAILED: u8 = 5;
+
+const RUN: u8 = 0;
+const PAUSE: u8 = 1;
+const CANCEL: u8 = 2;
+
+const CONNECTIONS: usize = 16;
+const MAX_PARALLEL_DOWNLOADS: usize = 6; // hard cap over all queues together
+const MIN_BLOCK: u64 = 4 << 20;
+const MAX_BLOCK: u64 = 64 << 20;
+
+/// Extra info the browser extension sends along with a link.
+#[derive(Default)]
+pub struct AddOpts {
+    pub referer: String,
+    pub cookie: String,
+    pub filename: String,
+    pub force_media: bool, // use the video tool even if the site isn't in the known list
+    pub src_file: String,  // torrent: the .torrent file the user picked / dropped ("Delete with files" removes it too)
+    pub gallery: bool,     // image gallery: use the gallery tool (gallery-dl) even if the site isn't in the known list
+    pub vq: Option<u8>,    // video: quality chosen for this one download (0 best, 1 = 1080p, 2 = 720p, 3 = 480p, 4 = audio only); None = the saved setting
+}
+
+pub struct Item {
+    pub id: i64,
+    pub url: String,
+    pub dir: PathBuf,
+    pub name: Mutex<String>,
+    pub size: AtomicU64,
+    pub done: AtomicU64,
+    pub status: AtomicU8,
+    pub error: Mutex<String>,
+    pub referer: String,
+    pub media: bool, // true = handled by the video tool (YouTube and friends); galleries are marked too
+    pub gallery: bool, // true = an image gallery, handled by the gallery tool (gallery-dl)
+    pub torrent: bool, // true = magnet link / .torrent, handled by the torrent tool
+    pub seeds: AtomicU32, // torrent: seeders connected right now
+    pub peers: AtomicU32, // torrent: other peers connected right now
+    cookie: Mutex<String>, // kept in memory only, never written to disk
+    link: Mutex<String>,   // the address used right now (a refreshed link replaces an expired one)
+    expired: AtomicBool,   // the server refused the link (expired / forbidden)
+    pub bt_files: Mutex<Vec<BtFile>>, // torrent: files of the torrent, shown in the "choose files" window
+    pub bt_select: AtomicU8,          // torrent: 0 nothing to ask, 1 waiting for the user's choice, 2 answered
+    bt_sel: Mutex<String>,            // torrent: "" = not asked yet, "*" = everything, "1,3,4" = chosen files
+    name_fixed: bool,
+    ctl: AtomicU8,
+    running: AtomicBool,
+    pub queue: AtomicI64,
+    pub prio: AtomicI32,
+    pub trashed: AtomicBool,
+    pub bt_known: AtomicBool, // torrent: the real name came from the torrent itself (safe to delete by that name)
+    pub stalled: AtomicBool,   // torrent: connected but nothing arrives for 30 s (qBittorrent's "Stalled")
+    pub gathering: AtomicBool, // torrent: still finding peers before the first data arrives
+    pub up_speed: AtomicU64,   // torrent: upload speed B/s right now
+    pub uploaded: AtomicU64,   // torrent: total bytes uploaded
+    bt_trackers: Mutex<String>, // torrent: extra trackers the user added (comma separated)
+    bt_gid: Mutex<String>,     // torrent: its job id inside the tool while it runs
+    pub src_file: Mutex<String>, // torrent: the .torrent file the user picked / dropped
+    pub vq: AtomicU8,            // video: quality for this download, 255 = use the saved setting
+    pub limit_kb: AtomicU64,     // this download's own speed cap in KB/s, 0 = use the global limit
+    pub tmp_root: Mutex<PathBuf>, // temp folder it keeps its parts in (empty = the one in Settings)
+    pub start_at: Mutex<i64>, // epoch secs to start it at (0 = none): set from the new-download window or the row menu
+    pub stop_at: Mutex<i64>,  // epoch secs to pause it at (0 = none)
+    pace: std::sync::Mutex<std::time::Instant>, // its own rate bucket, so one download's cap never paces another
+    removed: AtomicBool,      // taken out of the list: must never start again
+    slot: AtomicBool,    // holds a running slot right now
+    waiting: AtomicBool, // waiting for a slot
+    pub size_checked: AtomicBool, // the size of a finished item was looked up on disk already
+}
+
+#[derive(Clone)]
+pub struct QueueInfo {
+    pub id: i64,
+    pub name: String,
+    pub parallel: usize, // how many of its downloads may run at the same time
+}
+
+impl Item {
+    #[allow(clippy::too_many_arguments)]
+    fn new(id: i64, url: String, dir: PathBuf, name: String, size: u64, done: u64, status: u8, referer: String, cookie: String, name_fixed: bool, kind: u8) -> Arc<Item> {
+        Arc::new(Item {
+            id,
+            link: Mutex::new(url.clone()),
+            expired: AtomicBool::new(false),
+            bt_files: Mutex::new(Vec::new()),
+            bt_select: AtomicU8::new(0),
+            bt_sel: Mutex::new(String::new()),
+            url,
+            dir,
+            name: Mutex::new(name),
+            size: AtomicU64::new(size),
+            done: AtomicU64::new(done),
+            status: AtomicU8::new(status),
+            error: Mutex::new(String::new()),
+            referer,
+            media: kind == 1 || kind == 3,
+            gallery: kind == 3,
+            torrent: kind == 2,
+            seeds: AtomicU32::new(0),
+            peers: AtomicU32::new(0),
+            cookie: Mutex::new(cookie),
+            name_fixed,
+            ctl: AtomicU8::new(RUN),
+            running: AtomicBool::new(false),
+            queue: AtomicI64::new(1),
+            prio: AtomicI32::new(0),
+            trashed: AtomicBool::new(false),
+            bt_known: AtomicBool::new(false),
+            stalled: AtomicBool::new(false),
+            gathering: AtomicBool::new(false),
+            up_speed: AtomicU64::new(0),
+            uploaded: AtomicU64::new(0),
+            bt_trackers: Mutex::new(String::new()),
+            bt_gid: Mutex::new(String::new()),
+            src_file: Mutex::new(String::new()),
+            vq: AtomicU8::new(255),
+            limit_kb: AtomicU64::new(0),
+            tmp_root: Mutex::new(PathBuf::new()),
+            start_at: Mutex::new(0),
+            stop_at: Mutex::new(0),
+            pace: std::sync::Mutex::new(std::time::Instant::now()),
+            removed: AtomicBool::new(false),
+            slot: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
+            size_checked: AtomicBool::new(false),
+        })
+    }
+    pub fn name(&self) -> String {
+        self.name.lock().unwrap().clone()
+    }
+    pub fn path(&self) -> PathBuf {
+        self.dir.join(self.name())
+    }
+    pub fn status(&self) -> u8 {
+        self.status.load(Relaxed)
+    }
+    pub fn error(&self) -> String {
+        self.error.lock().unwrap().clone()
+    }
+    /// The address the download uses right now.
+    pub fn link(&self) -> String {
+        self.link.lock().unwrap().clone()
+    }
+    pub fn bt_files(&self) -> Vec<BtFile> {
+        self.bt_files.lock().unwrap().clone()
+    }
+}
+
+#[derive(Clone)]
+pub struct BtFile {
+    pub idx: u32,
+    pub path: String,
+    pub size: u64,
+}
+
+/// A torrent whose file list is being read (or is waiting for the user's choice). Nothing is in the download list
+/// yet: the item is created only when the user presses "Start download" in the file window.
+pub struct BtPreview {
+    pub id: u64,
+    pub url: String,
+    dir: Option<PathBuf>,
+    start: bool,
+    opts: Mutex<Option<AddOpts>>,
+    pub state: AtomicU8, // 0 reading the torrent info, 1 ready (the file window can open), 2 failed, 3 cancelled
+    pub name: Mutex<String>,
+    pub files: Mutex<Vec<BtFile>>,
+    pub error: Mutex<String>,
+    pub cancel: AtomicBool,
+    meta: Mutex<Option<PathBuf>>, // the .torrent data found for a magnet / link (kept for the real download)
+}
+
+// --- a tiny bencode reader: just enough to list the files of a .torrent
+enum Ben {
+    Int(i64),
+    Bytes(Vec<u8>),
+    List(Vec<Ben>),
+    Dict(Vec<(Vec<u8>, Ben)>),
+}
+
+fn ben_parse(d: &[u8], i: &mut usize, depth: u32) -> Option<Ben> {
+    if depth > 32 {
+        return None;
+    }
+    match *d.get(*i)? {
+        b'i' => {
+            *i += 1;
+            let st = *i;
+            while *d.get(*i)? != b'e' {
+                *i += 1;
+            }
+            let n = std::str::from_utf8(&d[st..*i]).ok()?.parse::<i64>().ok()?;
+            *i += 1;
+            Some(Ben::Int(n))
+        }
+        b'l' => {
+            *i += 1;
+            let mut v = Vec::new();
+            while *d.get(*i)? != b'e' {
+                v.push(ben_parse(d, i, depth + 1)?);
+            }
+            *i += 1;
+            Some(Ben::List(v))
+        }
+        b'd' => {
+            *i += 1;
+            let mut v = Vec::new();
+            while *d.get(*i)? != b'e' {
+                let k = match ben_parse(d, i, depth + 1)? {
+                    Ben::Bytes(b) => b,
+                    _ => return None,
+                };
+                let val = ben_parse(d, i, depth + 1)?;
+                v.push((k, val));
+            }
+            *i += 1;
+            Some(Ben::Dict(v))
+        }
+        b'0'..=b'9' => {
+            let st = *i;
+            while *d.get(*i)? != b':' {
+                *i += 1;
+            }
+            let n = std::str::from_utf8(&d[st..*i]).ok()?.parse::<usize>().ok()?;
+            *i += 1;
+            let end = (*i).checked_add(n)?;
+            if end > d.len() {
+                return None;
+            }
+            let b = d[*i..end].to_vec();
+            *i = end;
+            Some(Ben::Bytes(b))
+        }
+        _ => None,
+    }
+}
+
+fn ben_get<'a>(d: &'a Ben, key: &str) -> Option<&'a Ben> {
+    match d {
+        Ben::Dict(v) => v.iter().find(|(k, _)| k.as_slice() == key.as_bytes()).map(|(_, x)| x),
+        _ => None,
+    }
+}
+
+fn ben_text(d: &Ben) -> Option<String> {
+    match d {
+        Ben::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        _ => None,
+    }
+}
+
+fn ben_int(d: &Ben) -> Option<i64> {
+    match d {
+        Ben::Int(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// Name and files of a .torrent (file numbers start at 1, like the torrent tool's "select-file").
+/// Padding files (BitTorrent v2 / hybrid torrents) are left out of the list.
+pub fn torrent_files(bytes: &[u8]) -> Option<(String, Vec<BtFile>)> {
+    let mut i = 0usize;
+    let root = ben_parse(bytes, &mut i, 0)?;
+    let info = ben_get(&root, "info")?;
+    let name = ben_get(info, "name.utf-8").or_else(|| ben_get(info, "name")).and_then(ben_text).unwrap_or_default();
+    let mut out: Vec<BtFile> = Vec::new();
+    match ben_get(info, "files") {
+        Some(Ben::List(fs_)) => {
+            for (n, f) in fs_.iter().enumerate() {
+                let size = ben_get(f, "length").and_then(ben_int).unwrap_or(0).max(0) as u64;
+                let pad = ben_get(f, "attr").and_then(ben_text).map(|a| a.contains('p')).unwrap_or(false);
+                if pad {
+                    continue;
+                }
+                let parts: Vec<String> = match ben_get(f, "path.utf-8").or_else(|| ben_get(f, "path")) {
+                    Some(Ben::List(pp)) => pp.iter().filter_map(ben_text).collect(),
+                    _ => Vec::new(),
+                };
+                out.push(BtFile { idx: (n + 1) as u32, path: format!("{}/{}", name, parts.join("/")), size });
+            }
+        }
+        _ => {
+            let size = ben_get(info, "length").and_then(ben_int).unwrap_or(0).max(0) as u64;
+            out.push(BtFile { idx: 1, path: name.clone(), size });
+        }
+    }
+    Some((name, out))
+}
+
+/// Paths (inside `dir`) of the torrent's files that are not in the chosen list `sel` ("1,3,4").
+fn unselected_paths(dir: &Path, torrent: &[u8], sel: &str) -> Vec<PathBuf> {
+    let chosen: std::collections::HashSet<u32> = sel.split(',').filter_map(|x| x.trim().parse::<u32>().ok()).collect();
+    match torrent_files(torrent) {
+        Some((_, files)) => files.into_iter().filter(|f| !chosen.contains(&f.idx)).map(|f| dir.join(f.path)).collect(),
+        None => Vec::new(),
+    }
+}
+
+pub struct Manager {
+    items: Mutex<Vec<Arc<Item>>>,
+    db: Mutex<Connection>,
+    rt: Handle,
+    client: Client,
+    tmp: Mutex<PathBuf>, // where unfinished download data is kept (Settings -> Temp folder)
+    default_dir: Mutex<PathBuf>,
+    conns: AtomicUsize,
+    tools: PathBuf,
+    sort: AtomicBool,
+    hd: AtomicBool,
+    ask: AtomicBool,
+    show_req: AtomicBool,
+    quit_req: AtomicBool,
+    vq: AtomicU8,       // video quality: 0 best, 1 = 1080p, 2 = 720p, 3 = 480p, 4 = audio only
+    popup: AtomicBool,  // bring the window up when a browser download arrives
+    queues: Mutex<Vec<QueueInfo>>,
+    cur_queue: AtomicI64, // queue that new downloads go to
+    aria: Mutex<Option<std::process::Child>>,
+    aria_cfg: tokio::sync::Mutex<Option<(u16, String)>>,
+    rpc: Client,
+    pending: Mutex<Vec<(String, AddOpts)>>,
+    wake: tokio::sync::Notify, // wakes the downloads that wait for a free slot (no polling)
+    bt_active: AtomicUsize,    // torrents running right now
+    bt_last: AtomicU64,        // when the last torrent stopped (unix seconds)
+    bt_ask: AtomicBool,        // ask which files to download for multi-file torrents
+    previews: Mutex<Vec<Arc<BtPreview>>>, // torrents waiting for the user's file choice (not in the list yet)
+    pv_next: AtomicU64,
+    toast: Mutex<String>, // a short message for the UI (shown once by the main window's timer)
+    sched_start: AtomicI32,    // scheduler: minute of the day to resume everything, -1 = off
+    sched_stop: AtomicI32,     // scheduler: minute of the day to pause everything, -1 = off
+    sched_last: AtomicI32,
+    #[allow(dead_code)]
+    sem: Arc<Semaphore>,
+}
+
+impl Manager {
+    pub fn new(rt: Handle, data_dir: PathBuf, default_dir: PathBuf, proxy: Option<String>, tmp_root: PathBuf) -> Result<Arc<Manager>> {
+        fs::create_dir_all(&data_dir)?;
+        fs::create_dir_all(&default_dir)?;
+        let tools = data_dir.join("tools");
+        // unfinished download data lives here: <appdata>/tmp unless Settings points it somewhere else
+        let tmp = tmp_root;
+        fs::create_dir_all(&tmp)?;
+        let conn = Connection::open(data_dir.join("shadowstep.db"))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS downloads(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL, dir TEXT NOT NULL, name TEXT NOT NULL,
+                size INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0,
+                status INTEGER NOT NULL DEFAULT 0, referer TEXT NOT NULL DEFAULT '');",
+        )?;
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN referer TEXT NOT NULL DEFAULT ''", []); // old databases
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN media INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN queue INTEGER NOT NULL DEFAULT 1", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN prio INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN btname INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN btsel TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN srcfile TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN bttrack TEXT NOT NULL DEFAULT ''", []); // torrent: extra trackers the user added
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN vq INTEGER NOT NULL DEFAULT 255", []); // per-download video quality
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN limkb INTEGER NOT NULL DEFAULT 0", []); // per-download speed limit
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN tmpdir TEXT NOT NULL DEFAULT ''", []); // temp folder it was started with
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN startat INTEGER NOT NULL DEFAULT 0", []); // per-download schedule
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN stopat INTEGER NOT NULL DEFAULT 0", []);
+        conn.execute("CREATE TABLE IF NOT EXISTS queues(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, parallel INTEGER NOT NULL DEFAULT 1)", [])?;
+        let _ = conn.execute("INSERT OR IGNORE INTO queues(id,name,parallel) VALUES(1,'Main queue',5)", []);
+        let mut queues: Vec<QueueInfo> = Vec::new();
+        {
+            let mut st = conn.prepare("SELECT id,name,parallel FROM queues ORDER BY id")?;
+            let rows = st.query_map([], |r| {
+                Ok(QueueInfo { id: r.get::<_, i64>(0)?, name: r.get::<_, String>(1)?, parallel: r.get::<_, i64>(2)?.max(1) as usize })
+            })?;
+            for q in rows {
+                queues.push(q?);
+            }
+        }
+        let mut items = Vec::new();
+        {
+            let mut st = conn.prepare("SELECT id,url,dir,name,size,done,status,referer,media,queue,prio,trashed,btname,btsel,srcfile,vq,limkb,tmpdir,startat,stopat,bttrack FROM downloads ORDER BY id")?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
+                    r.get::<_, i64>(10)?,
+                    r.get::<_, i64>(11)?,
+                    r.get::<_, i64>(12)?,
+                    r.get::<_, String>(13)?,
+                    r.get::<_, String>(14)?,
+                    r.get::<_, i64>(15)?,
+                    r.get::<_, i64>(16)?,
+                    r.get::<_, String>(17)?,
+                    r.get::<_, i64>(18)?,
+                    r.get::<_, i64>(19)?,
+                    r.get::<_, String>(20)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, url, dir, name, size, done, status, referer, media, queue, prio, trashed, btname, btsel, srcfile, vq, limkb, tmpdir, startat, stopat, bttrack) = row?;
+                let status = status as u8;
+                // anything that was running when the app closed comes back paused
+                let status = if status == COMPLETED || status == FAILED { status } else { PAUSED };
+                let it = Item::new(id, url, PathBuf::from(dir), name, size as u64, done as u64, status, referer, String::new(), false, media as u8);
+                it.queue.store(queue, Relaxed);
+                it.prio.store(prio as i32, Relaxed);
+                it.trashed.store(trashed != 0, Relaxed);
+                it.bt_known.store(btname != 0, Relaxed);
+                *it.bt_sel.lock().unwrap() = btsel;
+                *it.src_file.lock().unwrap() = srcfile;
+                *it.bt_trackers.lock().unwrap() = bttrack;
+                it.vq.store(if (0..=4).contains(&vq) { vq as u8 } else { 255 }, Relaxed);
+                it.limit_kb.store(limkb.max(0) as u64, Relaxed);
+                // the temp folder this download was started with (a later change of the setting does not move it)
+                if !tmpdir.trim().is_empty() {
+                    *it.tmp_root.lock().unwrap() = PathBuf::from(tmpdir);
+                }
+                // per-download schedule: a stop time that went by while the app was closed means nothing any more, a
+                // start time that went by still does (the tick starts it right after the window comes up)
+                *it.start_at.lock().unwrap() = startat.max(0);
+                let stp = stopat.max(0);
+                *it.stop_at.lock().unwrap() = if stp > 0 && stp <= now_secs() as i64 { 0 } else { stp };
+                items.push(it);
+            }
+        }
+        // leftovers of downloads that are no longer in the list (old versions never cleaned them). Every temp folder
+        // that is in use is checked: the one in Settings and the one each download was started with.
+        {
+            let mut roots: Vec<PathBuf> = vec![tmp.clone()];
+            for i in items.iter() {
+                let r = i.tmp_root.lock().unwrap().clone();
+                if !r.as_os_str().is_empty() {
+                    roots.push(r);
+                }
+            }
+            roots.sort();
+            roots.dedup();
+            for root in roots {
+                let Ok(rd) = fs::read_dir(&root) else { continue };
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    let is_id = !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+                    // a per-download folder is a leftover only when no download with that id lives in this temp folder
+                    let used = is_id
+                        && items.iter().any(|i| {
+                            let r = i.tmp_root.lock().unwrap().clone();
+                            let r = if r.as_os_str().is_empty() { tmp.clone() } else { r };
+                            r == root && i.id.to_string() == n
+                        });
+                    if (is_id && !used) || n.starts_with("bt-preview-") {
+                        let _ = fs::remove_dir_all(e.path());
+                    }
+                }
+            }
+        }
+        let mut cb = Client::builder()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+            .connect_timeout(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(5))
+            .pool_max_idle_per_host(16);
+        if let Some(p) = proxy.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            if let Ok(px) = reqwest::Proxy::all(p) {
+                cb = cb.proxy(px);
+            }
+        }
+        let client = cb.build()?;
+        let m = Arc::new(Manager {
+            items: Mutex::new(items),
+            db: Mutex::new(conn),
+            rt: rt.clone(),
+            client,
+            tmp: Mutex::new(tmp),
+            default_dir: Mutex::new(default_dir),
+            conns: AtomicUsize::new(CONNECTIONS),
+            tools,
+            sort: AtomicBool::new(false),
+            hd: AtomicBool::new(false),
+            ask: AtomicBool::new(false),
+            show_req: AtomicBool::new(false),
+            quit_req: AtomicBool::new(false),
+            vq: AtomicU8::new(0),
+            popup: AtomicBool::new(true),
+            queues: Mutex::new(queues),
+            cur_queue: AtomicI64::new(1),
+            aria: Mutex::new(None),
+            aria_cfg: tokio::sync::Mutex::new(None),
+            rpc: Client::builder().no_proxy().timeout(Duration::from_secs(30)).build()?, // a busy tool must not freeze Pause / Resume forever
+            pending: Mutex::new(Vec::new()),
+            wake: tokio::sync::Notify::new(),
+            bt_active: AtomicUsize::new(0),
+            bt_last: AtomicU64::new(0),
+            bt_ask: AtomicBool::new(true),
+            previews: Mutex::new(Vec::new()),
+            pv_next: AtomicU64::new(1),
+            toast: Mutex::new(String::new()),
+            sched_start: AtomicI32::new(-1),
+            sched_stop: AtomicI32::new(-1),
+            sched_last: AtomicI32::new(-1),
+            sem: Arc::new(Semaphore::new(MAX_PARALLEL_DOWNLOADS)),
+        });
+        // save progress of running downloads every 2 s
+        let m2 = m.clone();
+        rt.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                for it in m2.snapshot() {
+                    if it.running.load(Relaxed) {
+                        m2.save(&it);
+                    }
+                }
+                m2.schedule_tick();
+                m2.item_schedule_tick();
+                m2.close_idle_aria().await;
+            }
+        });
+        Ok(m)
+    }
+
+    pub fn set_bt_ask(&self, on: bool) {
+        self.bt_ask.store(on, Relaxed);
+    }
+
+    /// Scheduler: minute of the day (0..1439) to resume everything / to pause everything; -1 = off.
+    pub fn set_schedule(&self, start: i32, stop: i32) {
+        self.sched_start.store(start, Relaxed);
+        self.sched_stop.store(stop, Relaxed);
+    }
+
+    fn schedule_tick(self: &Arc<Self>) {
+        let (a, b) = (self.sched_start.load(Relaxed), self.sched_stop.load(Relaxed));
+        if a < 0 && b < 0 {
+            return;
+        }
+        let now = local_minute();
+        if now == self.sched_last.swap(now, Relaxed) {
+            return; // this minute was handled already
+        }
+        if now == a {
+            self.resume_all();
+        }
+        if now == b {
+            self.pause_all();
+        }
+    }
+
+    /// Per-download schedule: start the ones whose time came, pause the ones whose stop time came. One-shot: the time
+    /// is cleared once it fires, so a download never starts twice by itself.
+    fn item_schedule_tick(self: &Arc<Self>) {
+        let now = now_secs() as i64;
+        for it in self.snapshot() {
+            let st = *it.start_at.lock().unwrap();
+            if st > 0 && now >= st {
+                *it.start_at.lock().unwrap() = 0;
+                if !it.trashed.load(Relaxed) && matches!(it.status(), PAUSED | FAILED) {
+                    self.start(&it);
+                }
+                self.save(&it);
+            }
+            let sp = *it.stop_at.lock().unwrap();
+            if sp > 0 && now >= sp {
+                *it.stop_at.lock().unwrap() = 0;
+                if matches!(it.status(), DOWNLOADING | QUEUED | ASSEMBLING) {
+                    self.pause(&it);
+                }
+                self.save(&it);
+            }
+        }
+    }
+
+    /// Set (or clear, with 0) the per-download start / stop time.
+    pub fn set_item_schedule(&self, it: &Item, start_at: i64, stop_at: i64) {
+        *it.start_at.lock().unwrap() = start_at.max(0);
+        *it.stop_at.lock().unwrap() = stop_at.max(0);
+        self.save(it);
+    }
+
+    /// No torrent for 2 minutes: close the torrent helper (it frees its memory; it starts again by itself when needed).
+    async fn close_idle_aria(&self) {
+        if self.bt_active.load(Relaxed) != 0 || now_secs().saturating_sub(self.bt_last.load(Relaxed)) < 120 {
+            return;
+        }
+        let Ok(mut g) = self.aria_cfg.try_lock() else { return };
+        if g.is_none() || self.bt_active.load(Relaxed) != 0 {
+            return;
+        }
+        *g = None;
+        if let Ok(mut c) = self.aria.lock() {
+            if let Some(mut ch) = c.take() {
+                let _ = ch.kill();
+                let _ = ch.wait();
+            }
+        }
+    }
+
+    /// The user's answer in the "choose files" window: Some(list) = only those, None (or all of them) = everything.
+    pub fn bt_choose(&self, id: i64, sel: Option<Vec<u32>>) {
+        let Some(it) = self.get(id) else { return };
+        let total = it.bt_files.lock().unwrap().len();
+        let s = match sel {
+            Some(mut v) if !v.is_empty() && v.len() < total => {
+                v.sort_unstable();
+                v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")
+            }
+            _ => "*".to_string(),
+        };
+        *it.bt_sel.lock().unwrap() = s;
+        it.bt_select.store(2, Relaxed);
+        self.save(&it);
+    }
+
+    /// The real size of a finished file on disk. The name the helper printed can differ from the file it made
+    /// (title encoding, the merge step of the video tool), so the item's own path is tried first and then the
+    /// folder: only a file with the same extension, changed in the last 30 minutes, can be the one we mean.
+    pub fn size_from_disk(&self, it: &Arc<Item>) -> Option<u64> {
+        let p = it.path();
+        if let Ok(m) = fs::metadata(&p) {
+            if m.len() > 0 {
+                dbg_log(&format!("size_from_disk id={} own path {} -> {}", it.id, p.display(), m.len()));
+                return Some(m.len());
+            }
+        }
+        let dir = if it.dir.as_os_str().is_empty() { self.default_dir() } else { it.dir.clone() };
+        let want_ext = it.name().rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        // the file the tool made can have a different name (a fullwidth character in place of "|"): adopt the real one
+        if let Some(real) = find_real_file(&dir, &it.name()) {
+            if let Ok(m) = fs::metadata(&real) {
+                if m.len() > 0 {
+                    if let Some(n) = real.file_name() {
+                        let n = n.to_string_lossy().into_owned();
+                        if n != it.name() {
+                            dbg_log(&format!("size_from_disk id={} real name {:?} (was {:?})", it.id, n, it.name()));
+                            *it.name.lock().unwrap() = n;
+                        }
+                    }
+                    dbg_log(&format!("size_from_disk id={} found {} -> {}", it.id, real.display(), m.len()));
+                    return Some(m.len());
+                }
+            }
+        }
+        let now = std::time::SystemTime::now();
+        let mut best: Option<(std::time::SystemTime, u64, PathBuf)> = None;
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let ep = e.path();
+                if ep.is_dir() {
+                    continue;
+                }
+                let Ok(md) = e.metadata() else { continue };
+                if !want_ext.is_empty() {
+                    let ext = ep.extension().map(|x| x.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                    if ext != want_ext {
+                        continue;
+                    }
+                }
+                let mt = md.modified().unwrap_or(std::time::UNIX_EPOCH);
+                if now.duration_since(mt).map(|d| d.as_secs() > 1800).unwrap_or(true) {
+                    continue; // not from this download
+                }
+                if best.as_ref().map(|(t, _, _)| mt > *t).unwrap_or(true) {
+                    best = Some((mt, md.len(), ep));
+                }
+            }
+        }
+        match best {
+            Some((_, len, path)) => {
+                dbg_log(&format!("size_from_disk id={} used {} -> {} (own path {} did not stat)", it.id, path.display(), len, p.display()));
+                Some(len)
+            }
+            None => {
+                dbg_log(&format!("size_from_disk id={} nothing in {} matches {:?}", it.id, dir.display(), it.name()));
+                None
+            }
+        }
+    }
+
+    /// New downloads go to this folder (existing ones keep theirs).
+    pub fn set_dir(&self, p: PathBuf) {
+        *self.default_dir.lock().unwrap() = p;
+    }
+
+    /// The folder new downloads go to.
+    pub fn default_dir(&self) -> PathBuf {
+        self.default_dir.lock().unwrap().clone()
+    }
+
+    /// Connections per download, applied to downloads that start after this call.
+    pub fn set_connections(&self, n: usize) {
+        self.conns.store(n.clamp(1, 24), Relaxed);
+    }
+
+    /// The speed limit for all downloads together, in KB/s (0 = no limit).
+    pub fn set_limit_kb(&self, kb: u64) {
+        LIMIT.store(kb.min(1_000_000).saturating_mul(1000), Relaxed);
+    }
+    /// The speed limit for one download, in KB/s (0 = use the global limit). Saved with the item.
+    pub fn set_item_limit(&self, it: &Item, kb: u64) {
+        it.limit_kb.store(kb.min(1_000_000), Relaxed);
+        self.save(it);
+    }
+    /// Torrent: how many peers one torrent may connect to (applied live to running torrents too).
+    pub fn set_bt_peers(&self, n: usize) {
+        BT_PEERS.store(n.clamp(10, 500), Relaxed);
+    }
+    pub fn set_sort(&self, on: bool) {
+        self.sort.store(on, Relaxed);
+    }
+    pub fn set_vquality(&self, q: u8) {
+        self.vq.store(q.min(4), Relaxed);
+    }
+    pub fn set_popup(&self, on: bool) {
+        self.popup.store(on, Relaxed);
+    }
+    pub fn set_hd(&self, on: bool) {
+        self.hd.store(on, Relaxed);
+    }
+    /// Stop the torrent helper process (called when the app exits).
+    pub fn shutdown(&self) {
+        if let Ok(mut g) = self.aria.lock() {
+            if let Some(c) = g.as_mut() {
+                let _ = c.kill();
+            }
+        }
+    }
+
+    /// Another ShadowStep.exe was started: ask the running one to show its window.
+    pub fn request_show(&self) {
+        self.show_req.store(true, Relaxed);
+    }
+    /// A newer ShadowStep.exe wants to take over: this one closes.
+    pub fn request_quit(&self) {
+        self.quit_req.store(true, Relaxed);
+    }
+    pub fn take_quit(&self) -> bool {
+        self.quit_req.swap(false, Relaxed)
+    }
+    pub fn take_show(&self) -> bool {
+        self.show_req.swap(false, Relaxed)
+    }
+    pub fn set_ask(&self, on: bool) {
+        self.ask.store(on, Relaxed);
+    }
+
+    pub fn pause_all(&self) {
+        for it in self.snapshot() {
+            if matches!(it.status(), QUEUED | DOWNLOADING) {
+                self.pause(&it);
+            }
+        }
+    }
+
+    pub fn resume_all(self: &Arc<Self>) {
+        for it in self.snapshot() {
+            if matches!(it.status(), PAUSED | FAILED) && !it.trashed.load(Relaxed) {
+                self.start(&it);
+            }
+        }
+    }
+
+    /// From the browser extension: either starts right away, or (when "ask before adding" is on) waits for the user.
+    pub fn add_ext(self: &Arc<Self>, url: String, opts: AddOpts) -> Option<i64> {
+        if self.ask.load(Relaxed) {
+            self.pending.lock().unwrap().push((url, opts));
+            return None;
+        }
+        let id = self.add_checked(url, None, true, opts).map(|it| it.id);
+        if self.popup.load(Relaxed) {
+            self.request_show();
+        }
+        id
+    }
+
+    /// A short message from the engine for the UI (returned once, then cleared).
+    pub fn take_toast(&self) -> String {
+        std::mem::take(&mut *self.toast.lock().unwrap())
+    }
+
+    pub fn take_pending(&self) -> Vec<(String, AddOpts)> {
+        std::mem::take(&mut *self.pending.lock().unwrap())
+    }
+
+    /// Open a web page, return the download links found in it (like a link grabber).
+    pub fn scan_page(self: &Arc<Self>, url: String, done: impl FnOnce(Result<Vec<String>, String>) + Send + 'static) {
+        let c = self.client.clone();
+        self.rt.spawn(async move {
+            let r: Result<Vec<String>> = async {
+                let resp = c.get(&url).send().await?;
+                if !resp.status().is_success() {
+                    bail!("HTTP {}", resp.status().as_u16());
+                }
+                let base = resp.url().clone();
+                let body = resp.text().await?;
+                Ok(extract_links(&base, &body))
+            }
+            .await;
+            done(r.map_err(|e| e.to_string()));
+        });
+    }
+
+    /// Ask the server about a link (file name + size) without downloading it. Used by the "new download" window.
+    pub fn peek(self: &Arc<Self>, url: String, referer: String, cookie: String, done: impl FnOnce(Result<(String, u64), String>) + Send + 'static) {
+        let c = self.client.clone();
+        self.rt.spawn(async move {
+            let r: Result<(String, u64)> = async {
+                let mut req = c.get(&url).header(header::RANGE, "bytes=0-0");
+                if !referer.is_empty() {
+                    req = req.header(header::REFERER, referer.as_str());
+                }
+                if !cookie.is_empty() {
+                    req = req.header(header::COOKIE, cookie.as_str());
+                }
+                let resp = tokio::time::timeout(Duration::from_secs(12), req.send()).await??;
+                let st = resp.status();
+                let fname = resp
+                    .headers()
+                    .get(header::CONTENT_DISPOSITION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_cd);
+                let total = if st == StatusCode::PARTIAL_CONTENT {
+                    resp.headers()
+                        .get(header::CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.rsplit('/').next())
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                        .unwrap_or(0)
+                } else if st.is_success() {
+                    resp.content_length().unwrap_or(0)
+                } else {
+                    bail!("HTTP {}", st.as_u16())
+                };
+                let name = fname
+                    .map(|f| sanitize(&f))
+                    .filter(|f| !f.is_empty())
+                    .unwrap_or_else(|| name_from_url(resp.url().as_str()));
+                Ok((name, total))
+            }
+            .await;
+            done(r.map_err(|e| e.to_string()));
+        });
+    }
+
+    /// Remove from the list AND delete everything it left on the disk: the finished file, the unfinished
+    /// parts, the video tool's temp files and the torrent's data + aria2 control file.
+    pub fn remove_files(self: &Arc<Self>, id: i64) {
+        self.remove_impl(id, true);
+    }
+
+    /// Called by a waiting download every 400 ms. True = it may run now (and holds a slot until it ends).
+    fn try_slot(&self, it: &Arc<Item>) -> bool {
+        let items = self.items.lock().unwrap();
+        if items.iter().filter(|i| i.slot.load(Relaxed) && !i.stalled.load(Relaxed)).count() >= MAX_PARALLEL_DOWNLOADS {
+            return false;
+        }
+        let q = it.queue.load(Relaxed);
+        if items.iter().filter(|i| i.slot.load(Relaxed) && !i.stalled.load(Relaxed) && i.queue.load(Relaxed) == q).count() >= self.queue_limit(q) {
+            return false;
+        }
+        // somebody in the same queue with a higher priority (or the same priority but added earlier) goes first
+        let me = (it.prio.load(Relaxed), -it.id);
+        let better = items.iter().any(|i| {
+            i.id != it.id && i.waiting.load(Relaxed) && i.queue.load(Relaxed) == q && (i.prio.load(Relaxed), -i.id) > me
+        });
+        if better {
+            return false;
+        }
+        it.slot.store(true, Relaxed);
+        true
+    }
+
+    fn queue_limit(&self, qid: i64) -> usize {
+        self.queues.lock().unwrap().iter().find(|q| q.id == qid).map(|q| q.parallel).unwrap_or(3)
+    }
+
+    pub fn queues(&self) -> Vec<QueueInfo> {
+        self.queues.lock().unwrap().clone()
+    }
+
+    pub fn set_cur_queue(&self, id: i64) {
+        self.cur_queue.store(id, Relaxed);
+    }
+
+    pub fn add_queue(&self, name: &str, parallel: usize) -> i64 {
+        let name = if name.trim().is_empty() { "New queue".to_string() } else { name.trim().to_string() };
+        let parallel = parallel.clamp(1, 6);
+        let id = {
+            let db = self.db.lock().unwrap();
+            let _ = db.execute("INSERT INTO queues(name,parallel) VALUES(?1,?2)", params![name, parallel as i64]);
+            db.last_insert_rowid()
+        };
+        self.queues.lock().unwrap().push(QueueInfo { id, name, parallel });
+        id
+    }
+
+    pub fn update_queue(&self, id: i64, name: &str, parallel: usize) {
+        let name = if name.trim().is_empty() { "Queue".to_string() } else { name.trim().to_string() };
+        let parallel = parallel.clamp(1, 6);
+        if let Ok(db) = self.db.lock() {
+            let _ = db.execute("UPDATE queues SET name=?1,parallel=?2 WHERE id=?3", params![name, parallel as i64, id]);
+        }
+        if let Some(q) = self.queues.lock().unwrap().iter_mut().find(|q| q.id == id) {
+            q.name = name;
+            q.parallel = parallel;
+        }
+        self.wake.notify_waiters();
+    }
+
+    /// Delete a queue; its downloads move to the main queue. The main queue itself can't be deleted.
+    pub fn delete_queue(&self, id: i64) {
+        if id == 1 {
+            return;
+        }
+        for it in self.snapshot() {
+            if it.queue.load(Relaxed) == id {
+                it.queue.store(1, Relaxed);
+                self.save(&it);
+            }
+        }
+        if let Ok(db) = self.db.lock() {
+            let _ = db.execute("DELETE FROM queues WHERE id=?1", params![id]);
+        }
+        self.queues.lock().unwrap().retain(|q| q.id != id);
+        self.wake.notify_waiters();
+        if self.cur_queue.load(Relaxed) == id {
+            self.cur_queue.store(1, Relaxed);
+        }
+    }
+
+    pub fn set_item_queue(&self, it: &Arc<Item>, qid: i64) {
+        it.queue.store(qid, Relaxed);
+        self.save(it);
+        self.wake.notify_waiters();
+    }
+
+    pub fn change_priority(&self, it: &Arc<Item>, delta: i32) {
+        let p = (it.prio.load(Relaxed) + delta).clamp(-5, 5);
+        it.prio.store(p, Relaxed);
+        self.save(it);
+        self.wake.notify_waiters();
+    }
+
+    /// "Move to Trash": stops it and hides it from the lists (the file is not touched).
+    pub fn trash(&self, it: &Arc<Item>) {
+        self.pause(it);
+        it.trashed.store(true, Relaxed);
+        self.save(it);
+    }
+
+    pub fn restore(&self, it: &Arc<Item>) {
+        it.trashed.store(false, Relaxed);
+        self.save(it);
+    }
+
+    /// Start the download again from zero (a finished file is kept; the new copy gets its own name).
+    pub fn redownload(self: &Arc<Self>, it: &Arc<Item>) {
+        self.pause(it);
+        let m = self.clone();
+        let it = it.clone();
+        self.rt.spawn(async move {
+            for _ in 0..50 {
+                if !it.running.load(Relaxed) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let _ = tokio::fs::remove_dir_all(m.item_tdir(&it)).await;
+            it.done.store(0, Relaxed);
+            it.size.store(0, Relaxed);
+            it.error.lock().unwrap().clear();
+            m.start(&it);
+        });
+    }
+
+    pub fn snapshot(&self) -> Vec<Arc<Item>> {
+        self.items.lock().unwrap().clone()
+    }
+
+    pub fn get(&self, id: i64) -> Option<Arc<Item>> {
+        self.items.lock().unwrap().iter().find(|i| i.id == id).cloned()
+    }
+
+    pub fn add(self: &Arc<Self>, url: String, dir: Option<PathBuf>, start: bool, opts: AddOpts) -> Arc<Item> {
+        let kind = if is_torrent(&url) {
+            2
+        } else if opts.gallery || (is_gallery_site(&url) && !opts.force_media) {
+            3
+        } else if opts.force_media || is_media_site(&url) {
+            1
+        } else {
+            0
+        };
+        self.add_inner(url, dir, start, opts, kind)
+    }
+
+    /// Force the video tool (yt-dlp) for this link, whatever the site.
+    #[allow(dead_code)]
+    pub fn add_media(self: &Arc<Self>, url: String, opts: AddOpts) -> Arc<Item> {
+        self.add_inner(url, None, true, opts, 1)
+    }
+
+    /// A .torrent file picked from the disk. Returns None while the user still has to choose the files.
+    pub fn add_torrent_file(self: &Arc<Self>, bytes: Vec<u8>, name: &str, orig: Option<&Path>) -> Result<Option<Arc<Item>>> {
+        let dir = self.tools.parent().map(|p| p.join("torrents")).unwrap_or_else(|| PathBuf::from("torrents"));
+        fs::create_dir_all(&dir)?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let file = dir.join(format!("{}-{}", stamp, sanitize(name)));
+        fs::write(&file, bytes)?;
+        let opts = AddOpts { src_file: orig.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), ..Default::default() };
+        Ok(self.add_checked(file.to_string_lossy().to_string(), None, true, opts))
+    }
+
+    fn meta_dir(&self) -> PathBuf {
+        self.tools.parent().map(|p| p.join("meta")).unwrap_or_else(|| PathBuf::from("meta"))
+    }
+
+    /// The temp folder unfinished data is kept in right now (Settings -> Temp folder).
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.tmp.lock().unwrap().clone()
+    }
+
+    /// Point the temp folder somewhere else. Downloads already in the list keep the folder they were started with, so a
+    /// paused one still resumes; new ones use the new folder. False = that folder could not be created.
+    pub fn set_tmp_dir(&self, p: PathBuf) -> bool {
+        if p.as_os_str().is_empty() || fs::create_dir_all(&p).is_err() {
+            return false;
+        }
+        *self.tmp.lock().unwrap() = p;
+        true
+    }
+
+    /// The temp folder of one download: its own, or the current one when it was started before a change.
+    fn item_tmp(&self, it: &Item) -> PathBuf {
+        let r = it.tmp_root.lock().unwrap().clone();
+        if r.as_os_str().is_empty() {
+            self.tmp_dir()
+        } else {
+            r
+        }
+    }
+
+    /// The folder holding this download's parts (.part / .ytdl / the video tool's temp files).
+    fn item_tdir(&self, it: &Item) -> PathBuf {
+        self.item_tmp(it).join(it.id.to_string())
+    }
+
+    /// Like `add`, but a torrent first shows its file list, so the files are chosen BEFORE anything is added or
+    /// started. Returns None while that choice is pending: the download appears in the list when the user presses
+    /// "Start download" (see bt_preview_finish).
+    pub fn add_checked(self: &Arc<Self>, url: String, dir: Option<PathBuf>, start: bool, opts: AddOpts) -> Option<Arc<Item>> {
+        if dbg_on() && is_torrent(&url) {
+            let ex: Vec<String> = self
+                .snapshot()
+                .into_iter()
+                .filter(|i| i.url == url || i.link() == url)
+                .map(|i| format!("id{}:status{}:trashed{}", i.id, i.status(), i.trashed.load(Relaxed)))
+                .collect();
+            dbg_log(&format!(
+                "add_checked url={} bt_ask={} start={} existing=[{}]",
+                dbg_short(&url),
+                self.bt_ask.load(Relaxed),
+                start,
+                ex.join(",")
+            ));
+        }
+        if !is_torrent(&url) || !self.bt_ask.load(Relaxed) {
+            if dbg_on() && is_torrent(&url) {
+                dbg_log("add_checked branch: bt_ask is OFF, the torrent is added at once with ALL files");
+            }
+            return Some(self.add(url, dir, start, opts));
+        }
+        // The same torrent is already running / waiting: leave it alone. A paused or failed copy does NOT count:
+        // it must not silently restart with an old file choice, so the file window opens again (see bt_preview_finish).
+        let known = self.snapshot().into_iter().find(|i| {
+            (i.url == url || i.link() == url) && matches!(i.status(), QUEUED | DOWNLOADING | ASSEMBLING) && !i.trashed.load(Relaxed)
+        });
+        if let Some(ex) = known {
+            dbg_log("add_checked branch: known item (already queued/downloading), nothing is added");
+            *self.toast.lock().unwrap() = "Already downloading".to_string();
+            return Some(ex);
+        }
+        if self.previews.lock().unwrap().iter().any(|p| p.url == url) {
+            dbg_log("add_checked branch: already being read (preview exists)");
+            return None; // already being read
+        }
+        dbg_log("add_checked branch: new preview");
+        let pv = Arc::new(BtPreview {
+            id: self.pv_next.fetch_add(1, Relaxed),
+            url: url.clone(),
+            dir,
+            start,
+            opts: Mutex::new(Some(opts)),
+            state: AtomicU8::new(0),
+            name: Mutex::new(torrent_name(&url)),
+            files: Mutex::new(Vec::new()),
+            error: Mutex::new(String::new()),
+            cancel: AtomicBool::new(false),
+            meta: Mutex::new(None),
+        });
+        self.previews.lock().unwrap().push(pv.clone());
+        self.bt_preview_run(pv);
+        None
+    }
+
+    pub fn bt_previews(&self) -> Vec<Arc<BtPreview>> {
+        self.previews.lock().unwrap().clone()
+    }
+
+    /// The user closed the file window (or the reading failed): nothing is added.
+    pub fn bt_preview_cancel(&self, id: u64) {
+        let pv = {
+            let mut g = self.previews.lock().unwrap();
+            g.iter().position(|p| p.id == id).map(|i| g.remove(i))
+        };
+        if let Some(pv) = pv {
+            dbg_log(&format!("chooser cancelled pv={} (nothing was added)", id));
+            pv.cancel.store(true, Relaxed);
+            // the cleanup runs on the engine's threads: this function is called from the UI thread and must not wait for the disk
+            let pdir = self.tmp_dir().join(format!("bt-preview-{}", id));
+            let own = self.tools.parent().map(|p| p.join("torrents"));
+            self.rt.spawn(async move {
+                let _ = tokio::fs::remove_dir_all(&pdir).await;
+                // a .torrent picked from the disk was copied into ShadowStep's own folder: that copy is useless now
+                if !pv.url.starts_with("magnet:") && !pv.url.starts_with("http") {
+                    let f = PathBuf::from(&pv.url);
+                    if f.parent().map(|p| Some(p.to_path_buf()) == own).unwrap_or(false) {
+                        let _ = tokio::fs::remove_file(&f).await;
+                    }
+                }
+            });
+        }
+    }
+
+    /// The user's choice: only now the torrent is added to the list, with exactly these files.
+    /// `sel` = the file numbers to download, None (or all of them) = everything.
+    pub fn bt_preview_finish(self: &Arc<Self>, id: u64, sel: Option<Vec<u32>>, dir: Option<PathBuf>) {
+        let pv = {
+            let mut g = self.previews.lock().unwrap();
+            match g.iter().position(|p| p.id == id) {
+                Some(i) => g.remove(i),
+                None => return,
+            }
+        };
+        if dbg_on() {
+            let m = self.clone();
+            self.rt.spawn(async move {
+                m.dbg_aria("bt_preview_finish").await;
+            });
+        }
+        let total = pv.files.lock().unwrap().len();
+        let s = match sel {
+            Some(mut v) if !v.is_empty() && v.len() < total => {
+                v.sort_unstable();
+                v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")
+            }
+            _ => "*".to_string(),
+        };
+        // The same torrent is already in the list (paused / failed earlier): the new choice replaces it, so the
+        // old item can never start again with an old file choice. Data already on disk is kept and continued.
+        let old: Vec<Arc<Item>> = self
+            .snapshot()
+            .into_iter()
+            .filter(|i| i.torrent && (i.url == pv.url || i.link() == pv.url) && i.status() != COMPLETED && !i.trashed.load(Relaxed))
+            .collect();
+        if old.is_empty() {
+            self.bt_preview_add(pv, s, dir);
+            return;
+        }
+        for o in &old {
+            self.remove(o.id);
+        }
+        let m = self.clone();
+        self.rt.spawn(async move {
+            for _ in 0..100 {
+                if old.iter().all(|o| !o.running.load(Relaxed)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            m.bt_preview_add(pv, s, dir);
+        });
+    }
+
+    /// Adds the torrent to the list with the files the user chose (`s`: "*" = everything, "1,3,4" = those files).
+    fn bt_preview_add(self: &Arc<Self>, pv: Arc<BtPreview>, s: String, dir: Option<PathBuf>) {
+        let opts = pv.opts.lock().unwrap().take().unwrap_or_default();
+        let dir = dir.or_else(|| pv.dir.clone()); // the folder chosen in the file window wins over the one from the link
+        let it = self.add_inner(pv.url.clone(), dir, false, opts, 2);
+        dbg_log(&format!("bt_preview_add id={} selection={} start={}", it.id, s, pv.start));
+        *it.bt_sel.lock().unwrap() = s;
+        let src = pv.meta.lock().unwrap().clone();
+        if let Some(src) = src {
+            let d = self.meta_dir();
+            let _ = fs::create_dir_all(&d);
+            let _ = fs::copy(&src, d.join(format!("{}.torrent", it.id)));
+        }
+        let _ = fs::remove_dir_all(self.tmp_dir().join(format!("bt-preview-{}", pv.id)));
+        self.save(&it);
+        if pv.start {
+            self.start(&it);
+        }
+    }
+
+    fn bt_preview_run(self: &Arc<Self>, pv: Arc<BtPreview>) {
+        let m = self.clone();
+        self.rt.spawn(async move {
+            // reading the torrent info counts as a running torrent: otherwise the idle check closes the torrent tool
+            // (aria2) in the middle of it ("error sending request for url ... jsonrpc")
+            m.bt_active.fetch_add(1, Relaxed);
+            let r = m.bt_preview_inner(&pv).await;
+            m.bt_active.fetch_sub(1, Relaxed);
+            m.bt_last.store(now_secs(), Relaxed);
+            match r {
+                Ok(()) => {
+                    let n = pv.files.lock().unwrap().len();
+                    dbg_log(&format!("preview ready: {} files, window opens next", n));
+                    m.dbg_aria("preview-ready").await;
+                    if pv.cancel.load(Relaxed) {
+                        let _ = tokio::fs::remove_dir_all(m.tmp_dir().join(format!("bt-preview-{}", pv.id))).await;
+                    } else if n <= 1 {
+                        m.bt_preview_finish(pv.id, None, None); // one file: nothing to choose
+                    } else {
+                        pv.state.store(1, Relaxed);
+                    }
+                }
+                Err(e) => {
+                    if pv.cancel.load(Relaxed) {
+                        pv.state.store(3, Relaxed);
+                    } else {
+                        *pv.error.lock().unwrap() = e.to_string();
+                        pv.state.store(2, Relaxed);
+                    }
+                    let _ = tokio::fs::remove_dir_all(m.tmp_dir().join(format!("bt-preview-{}", pv.id))).await;
+                }
+            }
+        });
+    }
+
+    /// Get the torrent's info (file list) without downloading any file.
+    async fn bt_preview_inner(&self, pv: &Arc<BtPreview>) -> Result<()> {
+        let url = pv.url.clone();
+        let pdir = self.tmp_dir().join(format!("bt-preview-{}", pv.id));
+        let _ = tokio::fs::remove_dir_all(&pdir).await;
+        tokio::fs::create_dir_all(&pdir).await?;
+        let bytes: Vec<u8>;
+        if url.starts_with("magnet:") {
+            let dummy = Item::new(0, url.clone(), PathBuf::new(), "Torrent".to_string(), 0, 0, DOWNLOADING, String::new(), String::new(), false, 2);
+            let (port, secret) = self.aria_ensure(&dummy).await?;
+            let mut opts = serde_json::Map::new();
+            opts.insert("dir".to_string(), serde_json::json!(pdir.to_string_lossy()));
+            opts.insert("bt-metadata-only".to_string(), serde_json::json!("true"));
+            opts.insert("bt-save-metadata".to_string(), serde_json::json!("true"));
+            opts.insert("follow-torrent".to_string(), serde_json::json!("false"));
+            let first = self.rpc_call(port, &secret, "aria2.addUri", vec![serde_json::json!([url.clone()]), serde_json::Value::Object(opts)]).await?;
+            let gid = first.as_str().unwrap_or("").to_string();
+            if gid.is_empty() {
+                bail!("the torrent tool gave no id");
+            }
+            dbg_log(&format!("bt_preview_inner: magnet job created gid={} dir={}", gid, pdir.display()));
+            let started = std::time::Instant::now();
+            loop {
+                if pv.cancel.load(Relaxed) {
+                    self.aria_stop(port, &secret, &gid).await;
+                    bail!("cancelled");
+                }
+                if started.elapsed() > Duration::from_secs(240) {
+                    self.aria_stop(port, &secret, &gid).await;
+                    bail!("no answer from the torrent network (no peers found for this magnet link)");
+                }
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                let st = match self.rpc_call(port, &secret, "aria2.tellStatus", vec![serde_json::json!(gid), serde_json::json!(["status", "errorMessage"])]).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.aria_stop(port, &secret, &gid).await; // no job of the preview may stay behind
+                        return Err(e);
+                    }
+                };
+                match st.get("status").and_then(|x| x.as_str()).unwrap_or("") {
+                    "complete" => break,
+                    "error" => {
+                        let msg = st.get("errorMessage").and_then(|x| x.as_str()).unwrap_or("the torrent failed").to_string();
+                        self.aria_stop(port, &secret, &gid).await;
+                        bail!("{}", msg)
+                    }
+                    "removed" => bail!("the torrent was removed"),
+                    _ => {}
+                }
+            }
+            dbg_log(&format!("bt_preview_inner: metadata finished gid={}", gid));
+            // the preview job must not survive: stop it and drop its result
+            self.aria_stop(port, &secret, &gid).await;
+            let mut found: Option<PathBuf> = None;
+            let mut rd = tokio::fs::read_dir(&pdir).await?;
+            while let Some(e) = rd.next_entry().await? {
+                let pth = e.path();
+                if pth.extension().map(|x| x.to_string_lossy().eq_ignore_ascii_case("torrent")).unwrap_or(false) {
+                    found = Some(pth);
+                    break;
+                }
+            }
+            let Some(fp) = found else { bail!("the torrent info was not saved") };
+            bytes = tokio::fs::read(&fp).await?;
+            *pv.meta.lock().unwrap() = Some(fp);
+        } else if url.starts_with("http") {
+            let resp = self.client.get(&url).send().await?;
+            if !resp.status().is_success() {
+                bail!("HTTP {}", resp.status().as_u16());
+            }
+            bytes = resp.bytes().await?.to_vec();
+            let fp = pdir.join("meta.torrent");
+            tokio::fs::write(&fp, &bytes).await?;
+            *pv.meta.lock().unwrap() = Some(fp);
+        } else {
+            bytes = tokio::fs::read(&url).await?; // a .torrent saved by ShadowStep: the real download reads the same file
+        }
+        let Some((name, files)) = torrent_files(&bytes) else { bail!("this is not a valid torrent") };
+        if !name.is_empty() {
+            *pv.name.lock().unwrap() = sanitize(&name);
+        }
+        *pv.files.lock().unwrap() = files;
+        Ok(())
+    }
+
+    fn add_inner(self: &Arc<Self>, url: String, dir: Option<PathBuf>, start: bool, opts: AddOpts, kind: u8) -> Arc<Item> {
+        // the same link twice: don't make a second copy (an unfinished one is just resumed)
+        if let Some(ex) = self.snapshot().into_iter().find(|i| (i.url == url || i.link() == url) && i.status() != COMPLETED && !i.trashed.load(Relaxed)) {
+            if ex.media && matches!(ex.status(), PAUSED | FAILED) {
+                if let Some(q) = opts.vq.filter(|q| *q <= 4) {
+                    ex.vq.store(q, Relaxed);
+                    if let Ok(db) = self.db.lock() {
+                        let _ = db.execute("UPDATE downloads SET vq=?1 WHERE id=?2", params![q as i64, ex.id]);
+                    }
+                }
+            }
+            if start && matches!(ex.status(), PAUSED | FAILED) {
+                self.start(&ex);
+            }
+            return ex;
+        }
+        // the browser sends the same file again after its link expired: continue the old download with the new link
+        if kind == 0 && !opts.referer.is_empty() {
+            let nm = {
+                let f = sanitize(&opts.filename);
+                if f.is_empty() { name_from_url(&url) } else { f }
+            };
+            let found = self.snapshot().into_iter().find(|i| {
+                !i.torrent
+                    && !i.media
+                    && !i.trashed.load(Relaxed)
+                    && matches!(i.status(), PAUSED | FAILED)
+                    && (i.expired.load(Relaxed) || i.status() == FAILED)
+                    && i.referer == opts.referer
+                    && (i.name().eq_ignore_ascii_case(&nm) || name_from_url(&i.link()).eq_ignore_ascii_case(&nm))
+            });
+            if let Some(ex) = found {
+                *ex.cookie.lock().unwrap() = opts.cookie.clone();
+                self.set_link(&ex, &url);
+                ex.error.lock().unwrap().clear();
+                ex.expired.store(false, Relaxed);
+                if start {
+                    self.start(&ex);
+                }
+                return ex;
+            }
+        }
+        let custom = dir.is_some();
+        let base = dir.unwrap_or_else(|| self.default_dir.lock().unwrap().clone());
+        let fixed = sanitize(&opts.filename);
+        let name_fixed = !fixed.is_empty() && kind == 0;
+        let name = match kind {
+            1 => "Video".to_string(),
+            3 => gallery_folder(&url),
+            2 => torrent_name(&url),
+            _ => if name_fixed { fixed } else { name_from_url(&url) },
+        };
+        let dir = if self.sort.load(Relaxed) && !custom {
+            base.join(match kind {
+                1 => "Videos",
+                3 => "Galleries",
+                2 => "Torrents",
+                _ => category(&name),
+            })
+        } else {
+            base
+        };
+        let opts_src = opts.src_file.clone();
+        let id = {
+            let db = self.db.lock().unwrap();
+            let _ = db.execute(
+                "INSERT INTO downloads(url,dir,name,size,done,status,referer,media,queue,srcfile,vq,tmpdir) VALUES(?1,?2,?3,0,0,?4,?5,?6,?7,?8,?9,?10)",
+                params![url, dir.to_string_lossy().to_string(), name, QUEUED as i64, opts.referer, kind as i64, self.cur_queue.load(Relaxed), opts.src_file, opts.vq.filter(|q| *q <= 4).map(|q| q as i64).unwrap_or(255), self.tmp_dir().to_string_lossy().to_string()],
+            );
+            db.last_insert_rowid()
+        };
+        let it = Item::new(id, url, dir, name, 0, 0, if start { QUEUED } else { PAUSED }, opts.referer, opts.cookie, name_fixed, kind);
+        *it.tmp_root.lock().unwrap() = self.tmp_dir();
+        it.queue.store(self.cur_queue.load(Relaxed), Relaxed);
+        *it.src_file.lock().unwrap() = opts_src;
+        it.vq.store(opts.vq.filter(|q| *q <= 4).unwrap_or(255), Relaxed);
+        self.items.lock().unwrap().push(it.clone());
+        if start {
+            self.start(&it);
+        }
+        it
+    }
+
+    pub fn start(self: &Arc<Self>, it: &Arc<Item>) {
+        if it.torrent {
+            dbg_log(&format!(
+                "start: torrent id={} selection={:?} status_before={} previews_open={}",
+                it.id,
+                it.bt_sel.lock().unwrap().clone(),
+                it.status(),
+                self.previews.lock().unwrap().len()
+            ));
+        }
+        it.status.store(QUEUED, Relaxed);
+        *it.start_at.lock().unwrap() = 0; // started now, so a pending start time is done with
+        let m = self.clone();
+        let it = it.clone();
+        self.rt.spawn(async move {
+            // wait for a previous run of this item to finish winding down
+            while it.running.swap(true, Relaxed) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if it.removed.load(Relaxed) {
+                it.running.store(false, Relaxed);
+                return;
+            }
+            it.ctl.store(RUN, Relaxed);
+            it.waiting.store(true, Relaxed);
+            // wait for a free slot: the global cap, the queue's own limit, and priority order inside the queue
+            // sleeps until a slot is freed, paused or re-prioritised (the 5 s timeout is only a safety net)
+            while it.ctl.load(Relaxed) == RUN {
+                let woke = m.wake.notified();
+                if m.try_slot(&it) {
+                    break;
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(5), woke).await;
+            }
+            it.waiting.store(false, Relaxed);
+            let r = if it.ctl.load(Relaxed) != RUN {
+                Err(anyhow::anyhow!("stopped"))
+            } else if it.torrent {
+                m.run_torrent(&it).await
+            } else if it.gallery {
+                m.run_gallery(&it).await
+            } else if it.media {
+                m.run_media(&it).await
+            } else {
+                let mut r = m.run(&it).await;
+                // the server refused the link (expired token): look for a fresh one on the page it came from, then try again
+                if let Err(e) = &r {
+                    if is_expired_err(e) && it.ctl.load(Relaxed) == RUN {
+                        it.expired.store(true, Relaxed);
+                        if m.refresh_link(&it).await {
+                            it.expired.store(false, Relaxed);
+                            r = m.run(&it).await;
+                        }
+                    }
+                }
+                r
+            };
+            it.slot.store(false, Relaxed);
+            m.wake.notify_waiters();
+            if let Err(e) = r {
+                if it.ctl.load(Relaxed) == RUN {
+                    *it.error.lock().unwrap() = e.to_string();
+                    it.status.store(FAILED, Relaxed);
+                } else {
+                    it.status.store(PAUSED, Relaxed);
+                }
+            } else if it.status() == COMPLETED {
+                // finished: nothing is left to resume, so its temp folder goes (the parts were moved or deleted already)
+                let _ = tokio::fs::remove_dir_all(m.item_tdir(&it)).await;
+            }
+            m.save(&it);
+            it.running.store(false, Relaxed);
+        });
+    }
+
+    fn set_link(&self, it: &Item, link: &str) {
+        *it.link.lock().unwrap() = link.to_string();
+        if let Ok(db) = self.db.lock() {
+            let _ = db.execute("UPDATE downloads SET url=?1 WHERE id=?2", params![link, it.id]);
+        }
+    }
+
+    /// Expired link: open the page the download came from and look for the same file name there.
+    async fn refresh_link(&self, it: &Item) -> bool {
+        if !it.referer.starts_with("http") {
+            return false;
+        }
+        let old = it.link();
+        let want = [name_from_url(&old).to_lowercase(), it.name().to_lowercase()];
+        let fetch = async {
+            let resp = ctx(self.client.get(&it.referer), it).send().await.ok()?;
+            if !resp.status().is_success() || resp.content_length().unwrap_or(0) > (8 << 20) {
+                return None;
+            }
+            let base = resp.url().clone();
+            let body = resp.text().await.ok()?;
+            Some(extract_links(&base, &body))
+        };
+        let Ok(Some(links)) = tokio::time::timeout(Duration::from_secs(20), fetch).await else { return false };
+        match links.into_iter().find(|u| *u != old && want.contains(&name_from_url(u).to_lowercase())) {
+            Some(u) => {
+                self.set_link(it, &u);
+                it.error.lock().unwrap().clear();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn pause(&self, it: &Arc<Item>) {
+        it.ctl.store(PAUSE, Relaxed);
+        if matches!(it.status(), QUEUED | DOWNLOADING) {
+            it.status.store(PAUSED, Relaxed);
+        }
+        self.wake.notify_waiters();
+    }
+
+    /// Remove from the list (a finished file on disk is kept); unfinished parts are deleted.
+    pub fn remove(self: &Arc<Self>, id: i64) {
+        self.remove_impl(id, false);
+    }
+
+    fn remove_impl(self: &Arc<Self>, id: i64, delete_files: bool) {
+        let it = {
+            let mut v = self.items.lock().unwrap();
+            match v.iter().position(|x| x.id == id) {
+                Some(p) => v.remove(p),
+                None => return,
+            }
+        };
+        it.removed.store(true, Relaxed);
+        it.ctl.store(CANCEL, Relaxed);
+        self.wake.notify_waiters();
+        if let Ok(db) = self.db.lock() {
+            let _ = db.execute("DELETE FROM downloads WHERE id=?1", params![id]);
+        }
+        let tdir = self.item_tdir(&it);
+        let own_torrents = self.tools.parent().map(|p| p.join("torrents"));
+        let own_meta = self.meta_dir();
+        let dl_dir = self.default_dir.lock().unwrap().clone();
+        self.rt.spawn(async move {
+            // "Delete with files": the .torrent file goes first. It is not held open by anything, so it must not wait
+            // for the torrent to stop (that can take a while) and it must still find ShadowStep's own copy of the info.
+            if delete_files && it.torrent {
+                rm_saved_torrent(&it, &own_meta.join(format!("{}.torrent", it.id)), &dl_dir).await;
+            }
+            // wait until the download really stopped: Windows won't delete files that are still open
+            for _ in 0..3000 {
+                if !it.running.load(Relaxed) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            rm_any(&tdir).await;
+            // a half-merged output (the app was closed while the parts were being joined) is never a finished file
+            let nm = it.name();
+            if !nm.is_empty() && nm != "." && nm != ".." && !nm.contains(['/', '\\']) {
+                rm_any(&it.dir.join(&nm).with_extension("shadowstep-tmp")).await;
+            }
+            if it.torrent {
+                rm_any(&bt_stage(&it)).await;
+                // a torrent's data and the tool's .aria2 control file sit in the download folder, not in tmp: an
+                // unfinished torrent that leaves the list must not leave them behind
+                if !delete_files && it.status() != COMPLETED {
+                    delete_partial_torrent(&it).await;
+                }
+            }
+            // the .torrent copy ShadowStep made for itself is useless once the item is gone
+            if it.torrent && !it.url.starts_with("magnet:") && !it.url.starts_with("http") {
+                let f = PathBuf::from(&it.url);
+                if f.parent().map(|p| Some(p.to_path_buf()) == own_torrents).unwrap_or(false) {
+                    rm_any(&f).await;
+                }
+            }
+            if it.torrent {
+                rm_any(&own_meta.join(format!("{}.torrent", it.id))).await;
+                rm_any(&own_meta.join(format!("{}.pre", it.id))).await;
+            }
+            if delete_files {
+                delete_outputs(&it).await;
+            }
+        });
+    }
+
+    /// Add extra trackers to a torrent (the user's own list). Kept for the next start, and sent to the
+    /// running job right away (the tool announces to them on its next tracker cycle).
+    pub fn bt_add_trackers(self: &Arc<Self>, it: &Arc<Item>, csv: String) {
+        let csv: String = csv
+            .split(',')
+            .map(|t| t.trim())
+            .filter(|t| t.starts_with("http") || t.starts_with("udp"))
+            .collect::<Vec<_>>()
+            .join(",");
+        if csv.is_empty() {
+            return;
+        }
+        {
+            let mut cur = it.bt_trackers.lock().unwrap();
+            let have: std::collections::HashSet<String> = cur.split(',').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect();
+            let add: Vec<&str> = csv.split(',').filter(|t| !have.contains(*t)).collect();
+            if add.is_empty() {
+                return;
+            }
+            *cur = if cur.is_empty() { add.join(",") } else { format!("{},{}", cur, add.join(",")) };
+        }
+        self.save(it);
+        let gid = it.bt_gid.lock().unwrap().clone();
+        if gid.is_empty() || !it.running.load(Relaxed) {
+            return;
+        }
+        let m = self.clone();
+        let it = it.clone();
+        self.rt.spawn(async move {
+            let cfg = m.aria_cfg.lock().await.clone();
+            if let Some((port, secret)) = cfg {
+                let cur = it.bt_trackers.lock().unwrap().clone();
+                let merged = if cur.is_empty() { PUBLIC_TRACKERS.to_string() } else { format!("{},{}", PUBLIC_TRACKERS, cur) };
+                let _ = m.rpc_call(port, &secret, "aria2.changeOption", vec![serde_json::json!(gid), serde_json::json!({ "bt-tracker": merged })]).await;
+            }
+        });
+    }
+
+    pub fn save(&self, it: &Item) {
+        if let Ok(db) = self.db.lock() {
+            let _ = db.execute(
+                "UPDATE downloads SET name=?1,size=?2,done=?3,status=?4,queue=?5,prio=?6,trashed=?7,btname=?8,btsel=?9,limkb=?10,tmpdir=?11,startat=?12,stopat=?13,bttrack=?14 WHERE id=?15",
+                params![it.name(), it.size.load(Relaxed) as i64, it.done.load(Relaxed) as i64, it.status() as i64, it.queue.load(Relaxed), it.prio.load(Relaxed) as i64, it.trashed.load(Relaxed) as i64, it.bt_known.load(Relaxed) as i64, it.bt_sel.lock().unwrap().clone(), it.limit_kb.load(Relaxed) as i64, it.tmp_root.lock().unwrap().to_string_lossy().to_string(), *it.start_at.lock().unwrap(), *it.stop_at.lock().unwrap(), it.bt_trackers.lock().unwrap().clone(), it.id],
+            );
+        }
+    }
+
+    async fn probe(&self, it: &Item) -> Result<(u64, bool, Option<String>, Option<u64>)> {
+        let r = ctx(self.client.get(it.link()), it).header(header::RANGE, "bytes=0-0").send().await?;
+        let st = r.status();
+        let fname = r
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_cd);
+        // the server's own "last changed" time: the finished file gets it as its modified date (like IDM)
+        let mtime = r.headers().get(header::LAST_MODIFIED).and_then(|v| v.to_str().ok()).and_then(parse_http_date);
+        if st == StatusCode::PARTIAL_CONTENT {
+            let total = r
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.rsplit('/').next())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            return Ok((total, total > 0, fname, mtime));
+        }
+        if !st.is_success() {
+            bail!("HTTP {}", st.as_u16());
+        }
+        Ok((r.content_length().unwrap_or(0), false, fname, mtime))
+    }
+
+    async fn run(&self, it: &Arc<Item>) -> Result<()> {
+        if it.ctl.load(Relaxed) != RUN {
+            it.status.store(PAUSED, Relaxed);
+            return Ok(());
+        }
+        it.status.store(DOWNLOADING, Relaxed);
+        it.error.lock().unwrap().clear();
+
+        let (total, ranged, fname, mtime) = match tokio::time::timeout(Duration::from_secs(30), self.probe(it)).await {
+            Ok(r) => r?,
+            Err(_) => bail!("the server did not answer"),
+        };
+        if it.ctl.load(Relaxed) != RUN {
+            it.status.store(PAUSED, Relaxed);
+            return Ok(());
+        }
+        if let (Some(n), false) = (fname, it.name_fixed) {
+            let n = sanitize(&n);
+            if !n.is_empty() {
+                *it.name.lock().unwrap() = n;
+            }
+        }
+        it.size.store(total, Relaxed);
+
+        let tdir = self.item_tdir(it);
+        // The block size is remembered next to the parts, so pausing, changing the connections in Settings and
+        // resuming (or restarting the app) still lines the parts up. A different file size = the file changed: start over.
+        let meta = tdir.join("meta");
+        let saved_bs: Option<u64> = match tokio::fs::read_to_string(&meta).await {
+            Ok(t) => {
+                let mut p = t.trim().split(',');
+                match (p.next().and_then(|x| x.parse::<u64>().ok()), p.next().and_then(|x| x.parse::<u64>().ok())) {
+                    (Some(t0), Some(b)) if t0 == total && b > 0 => Some(b),
+                    _ => {
+                        let _ = tokio::fs::remove_dir_all(&tdir).await; // other file: the old parts are useless
+                        None
+                    }
+                }
+            }
+            Err(_) => None,
+        };
+        let mut block_size = total.max(1);
+        let blocks: Vec<(u64, u64)> = if ranged && total > MIN_BLOCK {
+            let conns = self.conns.load(Relaxed).clamp(1, 24);
+            let bs = saved_bs.unwrap_or_else(|| (total / (conns as u64 * 8)).clamp(MIN_BLOCK, MAX_BLOCK));
+            block_size = bs;
+            (0..total.div_ceil(bs)).map(|i| (i * bs, ((i + 1) * bs).min(total) - 1)).collect()
+        } else {
+            vec![(0, total.saturating_sub(1))]
+        };
+
+        if !ranged {
+            let _ = tokio::fs::remove_dir_all(&tdir).await; // can't resume a stream
+        }
+        tokio::fs::create_dir_all(&tdir).await?;
+        if ranged {
+            let _ = tokio::fs::write(&meta, format!("{},{}", total, block_size)).await;
+        }
+
+        let mut have_total = 0u64;
+        if ranged {
+            for (i, (s, e)) in blocks.iter().enumerate() {
+                let l = tokio::fs::metadata(tdir.join(format!("{i}.part"))).await.map(|m| m.len()).unwrap_or(0);
+                have_total += l.min(e - s + 1);
+            }
+        }
+        it.done.store(have_total, Relaxed);
+
+        let abort = Arc::new(AtomicBool::new(false));
+        let next = Arc::new(AtomicUsize::new(0));
+        let blocks = Arc::new(blocks);
+        let n = if blocks.len() == 1 { 1 } else { self.conns.load(Relaxed).clamp(1, 24).min(blocks.len()) };
+        let slots = Arc::new(AtomicUsize::new(0));
+        let active_guard = ActiveGuard::new();
+        let mut handles = Vec::new();
+        for _ in 0..n {
+            handles.push(tokio::spawn(worker(
+                self.client.clone(),
+                it.clone(),
+                blocks.clone(),
+                next.clone(),
+                tdir.clone(),
+                ranged,
+                abort.clone(),
+                slots.clone(),
+                n,
+            )));
+        }
+        let mut first_err: Option<anyhow::Error> = None;
+        for h in handles {
+            match h.await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    first_err.get_or_insert(e);
+                }
+                Err(e) => {
+                    first_err.get_or_insert(e.into());
+                }
+            }
+        }
+        drop(active_guard); // done fetching: the others get this download's share
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+        if it.ctl.load(Relaxed) != RUN {
+            it.status.store(PAUSED, Relaxed);
+            return Ok(());
+        }
+        if ranged {
+            for (i, (s, e)) in blocks.iter().enumerate() {
+                let l = tokio::fs::metadata(tdir.join(format!("{i}.part"))).await.map(|m| m.len()).unwrap_or(0);
+                if l < e - s + 1 {
+                    bail!("part {i} is incomplete");
+                }
+            }
+        }
+
+        // merge: one file at a time so a hard disk isn't hammered by two merges together
+        it.status.store(ASSEMBLING, Relaxed);
+        let parts: Vec<(PathBuf, u64)> = (0..blocks.len())
+            .map(|i| (tdir.join(format!("{i}.part")), if ranged { blocks[i].1 - blocks[i].0 + 1 } else { u64::MAX }))
+            .collect();
+        let final_path;
+        {
+            let _g = asm_lock().lock().await;
+            tokio::fs::create_dir_all(&it.dir).await?;
+            final_path = unique_path(&it.dir, &it.name());
+            let fp = final_path.clone();
+            tokio::task::spawn_blocking(move || assemble(parts, &fp)).await??;
+        }
+        if let Some(n) = final_path.file_name() {
+            *it.name.lock().unwrap() = n.to_string_lossy().into_owned();
+        }
+        if let Some(t) = mtime {
+            if let Ok(f) = fs::OpenOptions::new().write(true).open(&final_path) {
+                let _ = f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(t));
+            }
+        }
+        let sz = fs::metadata(&final_path).map(|m| m.len()).unwrap_or(total);
+        it.size.store(sz, Relaxed);
+        it.done.store(sz, Relaxed);
+        it.status.store(COMPLETED, Relaxed);
+        let _ = tokio::fs::remove_dir_all(&tdir).await;
+        Ok(())
+    }
+}
+
+/// HTTP date ("Sun, 06 Nov 1994 08:49:37 GMT") -> seconds since 1970. Anything else = None.
+fn parse_http_date(s: &str) -> Option<u64> {
+    let p: Vec<&str> = s.trim().split([' ', ':', ',']).filter(|x| !x.is_empty()).collect();
+    if p.len() < 7 {
+        return None;
+    }
+    let day: i64 = p[1].parse().ok()?;
+    let mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().position(|m| m.eq_ignore_ascii_case(p[2]))? as i64 + 1;
+    let year: i64 = p[3].parse().ok()?;
+    let (h, mi, se): (i64, i64, i64) = (p[4].parse().ok()?, p[5].parse().ok()?, p[6].parse().ok()?);
+    if !(1..=31).contains(&day) || year < 1970 || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    let y = if mon <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((mon + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let t = (era * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60 + se;
+    if t < 0 { None } else { Some(t as u64) }
+}
+
+/// The server refused the link itself (not a network problem): it probably expired.
+fn is_expired_err(e: &anyhow::Error) -> bool {
+    matches!(e.to_string().as_str(), "HTTP 401" | "HTTP 403" | "HTTP 404" | "HTTP 410")
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Decode a line of a helper tool's output. yt-dlp / gallery-dl write the Windows ANSI code page (cp1252,
+/// cp1256, ...) when their output is a pipe, and PYTHONIOENCODING does not change that in the frozen .exe builds:
+/// a title with a curly apostrophe arrived as 0x92 and became U+FFFD. So: valid UTF-8 wins, anything else is
+/// decoded with the machine's ANSI code page (MultiByteToWideChar, CP_ACP).
+fn decode_helper_bytes(b: &[u8]) -> String {
+    if let Ok(t) = std::str::from_utf8(b) {
+        return t.to_string();
+    }
+    #[cfg(windows)]
+    {
+        if let Some(t) = ansi_to_string(b) {
+            return t;
+        }
+    }
+    // last resort: latin-1 never fails
+    b.iter().map(|&c| c as char).collect()
+}
+
+#[cfg(windows)]
+fn ansi_to_string(b: &[u8]) -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MultiByteToWideChar(cp: u32, flags: u32, s: *const u8, cb: i32, out: *mut u16, cch: i32) -> i32;
+    }
+    const CP_ACP: u32 = 0;
+    if b.is_empty() {
+        return Some(String::new());
+    }
+    unsafe {
+        let n = MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), b.len() as i32, std::ptr::null_mut(), 0);
+        if n <= 0 {
+            return None;
+        }
+        let mut w = vec![0u16; n as usize];
+        let m = MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), b.len() as i32, w.as_mut_ptr(), n);
+        if m <= 0 {
+            return None;
+        }
+        w.truncate(m as usize);
+        Some(String::from_utf16_lossy(&w))
+    }
+}
+
+/// Read one line of a helper tool's output without ever failing on bad bytes.
+/// yt-dlp and gallery-dl are Python programs: on Windows they write their output in the console code page
+/// (cp1252 / cp1256 / ...), not UTF-8, so a title with any non-ASCII character made `lines()` fail the whole
+/// download with "invalid utf-8 sequence of 1 bytes from index N". Bytes are kept across calls, so a timeout
+/// that interrupts a read never loses a half-read line.
+async fn next_line_lossy<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R, buf: &mut Vec<u8>) -> std::io::Result<Option<String>> {
+    loop {
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let mut line: Vec<u8> = buf.drain(..=pos).collect();
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(Some(decode_helper_bytes(&line)));
+        }
+        let n = r.read_until(b'\n', buf).await?;
+        if n == 0 {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            let line = std::mem::take(buf);
+            return Ok(Some(decode_helper_bytes(&line)));
+        }
+    }
+}
+
+/// Debug log: only active when a file named debug.txt exists next to the exe. Lines go to shadowstep-debug.log there.
+fn dbg_dir() -> Option<PathBuf> {
+    let d = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    if d.join("debug.txt").exists() {
+        Some(d)
+    } else {
+        None
+    }
+}
+
+fn dbg_on() -> bool {
+    dbg_dir().is_some()
+}
+
+pub fn dbg_log(msg: &str) {
+    let Some(d) = dbg_dir() else { return };
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_millis()).unwrap_or(0);
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(d.join("shadowstep-debug.log")) {
+        let _ = writeln!(f, "[{}] {}", ms, msg);
+    }
+}
+
+fn dbg_short(s: &str) -> String {
+    s.chars().take(90).collect()
+}
+
+/// "HH:MM" -> minute of the day; empty or wrong text = -1 (off).
+pub fn parse_hhmm(t: &str) -> i32 {
+    let mut s = t.trim().to_lowercase();
+    if s.is_empty() {
+        return -1;
+    }
+    // "9:30 PM" / "9:30pm" / "9:30 p.m." / "9 pm": the letters decide morning or evening
+    let mut pm: Option<bool> = None;
+    for (suf, is_pm) in [("p.m.", true), ("a.m.", false), ("pm", true), ("am", false), ("p", true), ("a", false)] {
+        if let Some(rest) = s.strip_suffix(suf) {
+            let rest = rest.trim_end().to_string();
+            if !rest.is_empty() {
+                pm = Some(is_pm);
+                s = rest;
+                break;
+            }
+        }
+    }
+    let s = s.trim_end_matches('.').trim().to_string();
+    let (h, m) = match s.split_once(':') {
+        Some((h, m)) => (h.trim().parse::<i32>(), m.trim().parse::<i32>()),
+        None => (s.parse::<i32>(), Ok(0)),
+    };
+    let (h, m) = match (h, m) {
+        (Ok(h), Ok(m)) => (h, m),
+        _ => return -1,
+    };
+    if !(0..60).contains(&m) {
+        return -1;
+    }
+    match pm {
+        // 12-hour: 12 AM = 00:00, 12 PM = 12:00
+        Some(is_pm) => {
+            if !(1..=12).contains(&h) {
+                return -1;
+            }
+            let h24 = if is_pm { if h == 12 { 12 } else { h + 12 } } else if h == 12 { 0 } else { h };
+            h24 * 60 + m
+        }
+        None => {
+            if !(0..24).contains(&h) {
+                return -1;
+            }
+            h * 60 + m
+        }
+    }
+}
+
+/// Epoch seconds of the next time the clock shows `min` (a minute of the day). A minute that already went by today
+/// means tomorrow; the minute it is now means now.
+pub fn epoch_at(min: i32) -> i64 {
+    let now = now_secs() as i64;
+    let d = (min - local_minute()).rem_euclid(1440) as i64;
+    if d == 0 {
+        now
+    } else {
+        now - now % 60 + d * 60
+    }
+}
+
+/// An epoch time as the local clock reads it, 12-hour: "9:30 PM" ("9:30 م" in Arabic). The local offset is taken from
+/// the clock itself, so the minute shown is exactly the minute that was set (no rounding through "minutes from now").
+pub fn clock_text(epoch: i64, ar: bool) -> String {
+    let now = now_secs();
+    let local_secs = (local_minute() as i64) * 60 + (now % 60) as i64; // seconds since local midnight
+    let offset = local_secs - (now % 86400) as i64; // local offset in seconds
+    let t = (epoch + offset).rem_euclid(86400);
+    let (h, m) = (t / 3600, (t % 3600) / 60);
+    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+    let sfx = if h < 12 {
+        if ar { "ص" } else { "AM" }
+    } else if ar {
+        "م"
+    } else {
+        "PM"
+    };
+    format!("{}:{:02} {}", h12, m, sfx)
+}
+
+#[cfg(windows)]
+fn local_minute() -> i32 {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        dow: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        ms: u16,
+    }
+    extern "system" {
+        fn GetLocalTime(st: *mut SystemTime);
+    }
+    let mut st = SystemTime { year: 0, month: 0, dow: 0, day: 0, hour: 0, minute: 0, second: 0, ms: 0 };
+    unsafe { GetLocalTime(&mut st) };
+    st.hour as i32 * 60 + st.minute as i32
+}
+
+#[cfg(not(windows))]
+fn local_minute() -> i32 {
+    ((now_secs() / 60) % 1440) as i32
+}
+
+/// Mark a file as sparse (NTFS): gaps in it take no disk space and are never written. Ignored where it is not supported.
+#[cfg(windows)]
+fn make_sparse(f: &std::fs::File) {
+    use std::os::windows::io::AsRawHandle;
+    extern "system" {
+        fn DeviceIoControl(
+            h: *mut core::ffi::c_void,
+            code: u32,
+            inb: *mut core::ffi::c_void,
+            inlen: u32,
+            outb: *mut core::ffi::c_void,
+            outlen: u32,
+            ret: *mut u32,
+            ov: *mut core::ffi::c_void,
+        ) -> i32;
+    }
+    let mut ret = 0u32;
+    unsafe {
+        DeviceIoControl(f.as_raw_handle() as *mut core::ffi::c_void, 0x0009_00C4, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, &mut ret, std::ptr::null_mut());
+    }
+}
+
+#[cfg(not(windows))]
+fn make_sparse(_f: &std::fs::File) {}
+
+/// Hidden work folder of a torrent with a partial file choice (next to the download, so the final move is instant).
+fn bt_stage(it: &Item) -> PathBuf {
+    it.dir.join(format!(".shadowstep-bt-{}", it.id))
+}
+
+/// Delete a file or folder; retries because antivirus / the just-stopped download may still hold it for a moment.
+async fn rm_any(p: &Path) {
+    for _ in 0..25 {
+        let r = if p.is_dir() { tokio::fs::remove_dir_all(p).await } else { tokio::fs::remove_file(p).await };
+        match r {
+            Ok(_) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => tokio::time::sleep(Duration::from_millis(300)).await,
+        }
+    }
+}
+
+/// "Delete with files" also removes the .torrent file of this torrent: the file the user picked / dropped, and any
+/// copy of it lying next to the download or in the download folder (a copy is recognised by its content: same
+/// torrent name and same file sizes, so no other .torrent is ever touched).
+async fn rm_saved_torrent(it: &Item, meta: &Path, dl_dir: &Path) {
+    let data: Option<Vec<u8>> = match tokio::fs::read(meta).await {
+        Ok(d) => Some(d),
+        Err(_) if it.url.starts_with("magnet:") || it.url.starts_with("http") => None,
+        Err(_) => tokio::fs::read(&it.url).await.ok(),
+    };
+    let ident: Option<(String, Vec<u64>)> = data.as_deref().and_then(torrent_files).map(|(n, f)| (n, f.iter().map(|x| x.size).collect()));
+    // the file that was picked or dropped into ShadowStep
+    let src = it.src_file.lock().unwrap().clone();
+    if src.to_ascii_lowercase().ends_with(".torrent") {
+        rm_any(Path::new(&src)).await;
+    }
+    // copies next to the download / in the download folder / in the folder above them (where a browser saves)
+    let mut dirs: Vec<PathBuf> = vec![it.dir.clone(), dl_dir.to_path_buf()];
+    if let Some(p) = it.dir.parent() {
+        dirs.push(p.to_path_buf());
+    }
+    if let Some(p) = dl_dir.parent() {
+        dirs.push(p.to_path_buf());
+    }
+    // where a browser saves a .torrent by default (a copy is only removed when its content matches this torrent)
+    if let Some(h) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        dirs.push(PathBuf::from(h).join("Downloads"));
+    }
+    dirs.sort();
+    dirs.dedup();
+    for d in dirs {
+        let Ok(mut rd) = tokio::fs::read_dir(&d).await else { continue };
+        let mut seen = 0u32;
+        while let Ok(Some(e)) = rd.next_entry().await {
+            seen += 1;
+            if seen > 3000 {
+                break;
+            }
+            let n = e.file_name().to_string_lossy().into_owned();
+            if !n.to_ascii_lowercase().ends_with(".torrent") {
+                continue;
+            }
+            let Ok(md) = e.metadata().await else { continue };
+            if !md.is_file() || md.len() > (16 << 20) {
+                continue;
+            }
+            let same = match &ident {
+                Some((name, sizes)) => match tokio::fs::read(e.path()).await {
+                    Ok(b) => torrent_files(&b).map(|(n2, f2)| n2 == *name && f2.iter().map(|x| x.size).collect::<Vec<u64>>() == *sizes).unwrap_or(false),
+                    Err(_) => false,
+                },
+                // no copy of the torrent info to compare with: only a file named exactly like the torrent, next to its data
+                None => d == it.dir && it.bt_known.load(Relaxed) && n.eq_ignore_ascii_case(&format!("{}.torrent", it.name())),
+            };
+            if same {
+                rm_any(&e.path()).await;
+            }
+        }
+    }
+}
+
+/// A torrent's data in the download folder plus the torrent tool's .aria2 control file (only when the name is the
+/// torrent's own: a guessed name could hit an unrelated file).
+async fn delete_partial_torrent(it: &Item) {
+    let name = it.name();
+    if !it.bt_known.load(Relaxed) || name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+        return;
+    }
+    let p = it.dir.join(&name);
+    rm_any(&p).await;
+    let mut ctl = p.into_os_string();
+    ctl.push(".aria2");
+    rm_any(Path::new(&ctl)).await;
+}
+
+/// "Delete with files": everything the download put in its folder (the temp parts are removed by the caller).
+async fn delete_outputs(it: &Item) {
+    let name = it.name();
+    let safe = |n: &str| !n.is_empty() && n != "." && n != ".." && !n.contains(['/', '\\']);
+    if it.gallery {
+        // the gallery's own folder (named from the link, so it is found even while the list shows "(12 files)")
+        let f = gallery_folder(&it.url);
+        if safe(&f) {
+            rm_any(&it.dir.join(&f)).await;
+        }
+        return;
+    }
+    if it.torrent {
+        // only when the name is the real one from the torrent (a guessed name could hit an unrelated folder)
+        delete_partial_torrent(it).await;
+        // a .torrent link that aria2 saved next to the data
+        if it.url.starts_with("http") {
+            let n = name_from_url(&it.url);
+            if n.to_ascii_lowercase().ends_with(".torrent") && safe(&n) {
+                rm_any(&it.dir.join(&n)).await;
+            }
+        }
+    } else if it.status() == COMPLETED && safe(&name) {
+        rm_any(&it.dir.join(&name)).await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fair sharing: every running download gets the same number of connections, so the speed is split
+// between them instead of one download (with more connections) taking almost everything.
+// ---------------------------------------------------------------------------
+static ACTIVE_HTTP: AtomicUsize = AtomicUsize::new(0); // downloads that are fetching right now
+static BT_PEERS: AtomicUsize = AtomicUsize::new(150);
+
+/// Well-known public trackers, added to PUBLIC torrents only (more places to find peers / seeds).
+const PUBLIC_TRACKERS: &str = "udp://tracker.opentrackr.org:1337/announce,udp://open.tracker.cl:1337/announce,udp://tracker.torrent.eu.org:451/announce,udp://open.stealth.si:80/announce,udp://exodus.desync.com:6969/announce,udp://explodie.org:6969/announce,udp://tracker.dler.org:6969/announce,udp://opentracker.i2p.rocks:6969/announce,udp://tracker.tiny-vps.com:6969/announce,udp://p4p.arenabg.com:1337/announce,udp://tracker.theoks.net:6969/announce,udp://open.demonii.com:1337/announce";
+
+struct ActiveGuard;
+impl ActiveGuard {
+    fn new() -> Self {
+        ACTIVE_HTTP.fetch_add(1, Relaxed);
+        ActiveGuard
+    }
+}
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        ACTIVE_HTTP.fetch_sub(1, Relaxed);
+    }
+}
+
+/// Connections one download may use right now: its own limit divided by the number of running downloads.
+fn fair_conns(base: usize) -> usize {
+    let a = ACTIVE_HTTP.load(Relaxed).max(1);
+    (base / a).clamp(1, base.max(1))
+}
+
+/// Wait for a free connection slot. Returns the rank of the slot (0 = first), or None when stopped.
+async fn acquire(slots: &AtomicUsize, base: usize, it: &Item, abort: &AtomicBool) -> Option<usize> {
+    loop {
+        if it.ctl.load(Relaxed) != RUN || abort.load(Relaxed) {
+            return None;
+        }
+        let c = slots.load(Relaxed);
+        if c < fair_conns(base) {
+            if slots.compare_exchange(c, c + 1, Relaxed, Relaxed).is_ok() {
+                return Some(c);
+            }
+            continue;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Speed limit (all downloads together)
+// ---------------------------------------------------------------------------
+static LIMIT: AtomicU64 = AtomicU64::new(0); // bytes per second, 0 = unlimited
+static APPLIED_GLOBAL: AtomicU64 = AtomicU64::new(0); // the global limit the torrent tool already has
+
+fn bucket() -> &'static tokio::sync::Mutex<std::time::Instant> {
+    static B: OnceLock<tokio::sync::Mutex<std::time::Instant>> = OnceLock::new();
+    B.get_or_init(|| tokio::sync::Mutex::new(std::time::Instant::now()))
+}
+
+async fn throttle(n: usize) {
+    let lim = LIMIT.load(Relaxed);
+    if lim == 0 {
+        return;
+    }
+    let wait = {
+        let mut next = bucket().lock().await;
+        let now = std::time::Instant::now();
+        let start = if *next > now { *next } else { now };
+        *next = start + Duration::from_secs_f64(n as f64 / lim as f64);
+        start.saturating_duration_since(now)
+    };
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// This download's own cap in bytes per second, 0 = none.
+pub fn item_limit_bps(it: &Item) -> u64 {
+    it.limit_kb.load(Relaxed).saturating_mul(1000)
+}
+
+/// The cap that really applies to one download: the lower of its own limit and the global one (0 = unlimited).
+pub fn effective_limit_bps(it: &Item) -> u64 {
+    let own = item_limit_bps(it);
+    let all = LIMIT.load(Relaxed);
+    match (own, all) {
+        (0, x) => x,
+        (x, 0) => x,
+        (x, y) => x.min(y),
+    }
+}
+
+/// aria2 wants a rate as text: "0" for none, otherwise "500K" / "5M".
+fn aria_rate(bps: u64) -> String {
+    if bps == 0 {
+        return "0".to_string();
+    }
+    let kb = (bps / 1000).max(1);
+    if kb % 1000 == 0 {
+        format!("{}M", kb / 1000)
+    } else {
+        format!("{}K", kb)
+    }
+}
+
+/// One download's own cap: its own bucket, so it never paces the other downloads.
+async fn pace_item(it: &Item, n: usize, bps: u64) {
+    let wait = {
+        let mut next = match it.pace.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let now = std::time::Instant::now();
+        let start = if *next > now { *next } else { now };
+        *next = start + Duration::from_secs_f64(n as f64 / bps as f64);
+        start.saturating_duration_since(now)
+    };
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// Both caps apply: the download's own limit and the global one (the lower one wins).
+async fn throttle_item(it: &Item, n: usize) {
+    let own = item_limit_bps(it);
+    if own > 0 {
+        pace_item(it, n, own).await;
+    }
+    throttle(n).await;
+}
+
+// ---------------------------------------------------------------------------
+// Helpers: file type folders, link detection, page scanning
+// ---------------------------------------------------------------------------
+fn is_part_ext(e: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    digits(e) || ((e.starts_with('r') || e.starts_with('z')) && digits(&e[1..]))
+}
+
+/// yt-dlp replaces the characters Windows forbids with fullwidth look-alikes (| -> U+FF5C, ? -> U+FF1F, ...)
+/// and sometimes prints the name without them. Compare names with every such character mapped back to ASCII and
+/// every run of spaces or punctuation collapsed, so "STAGE ｜ Official" and "STAGE  Official" are the same name.
+fn normalize_name(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let c = match c {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            '\u{3000}' => ' ',
+            _ => c,
+        };
+        out.push(if c.is_alphanumeric() { c } else { ' ' });
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// The "[id]" yt-dlp puts in the file name (the video id), lowercased.
+fn bracketed_id(name: &str) -> Option<String> {
+    let start = name.rfind('[')?;
+    let end = name.rfind(']')?;
+    if end > start + 1 {
+        Some(name[start + 1..end].to_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Find the file the video tool really made, when the path it printed does not exist (a fullwidth character it
+/// dropped from the printed name, or the merge step renaming the file). Returns the real path.
+pub fn find_real_file(dir: &std::path::Path, printed: &str) -> Option<PathBuf> {
+    if printed.is_empty() {
+        return None;
+    }
+    let want_ext = printed.rsplit_once('.').map(|(_, e)| e.to_lowercase());
+    let want_norm = normalize_name(printed);
+    let want_id = bracketed_id(printed);
+    let mut best: Option<(u8, PathBuf)> = None;
+    let rd = fs::read_dir(dir).ok()?;
+    for e in rd.flatten() {
+        let ep = e.path();
+        if ep.is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.eq_ignore_ascii_case(printed) {
+            return Some(ep); // same name, different case: that is it
+        }
+        if let (Some(w), Some(got)) = (&want_ext, ep.extension()) {
+            if got.to_string_lossy().to_lowercase() != *w {
+                continue;
+            }
+        } else if want_ext.is_some() {
+            continue;
+        }
+        let score = if normalize_name(&name) == want_norm {
+            2
+        } else if want_id.is_some() && bracketed_id(&name) == want_id {
+            1
+        } else {
+            0
+        };
+        if score > 0 && best.as_ref().map(|(b, _)| score > *b).unwrap_or(true) {
+            best = Some((score, ep));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+pub fn category(name: &str) -> &'static str {
+    let e = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match e.as_str() {
+        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "ts" => "Videos",
+        "mp3" | "flac" | "wav" | "m4a" | "aac" | "ogg" | "opus" => "Music",
+        "iso" | "img" => "ISO",
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" => "Compressed",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "epub" => "Documents",
+        "exe" | "msi" | "apk" | "dmg" | "bat" => "Programs",
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "svg" => "Images",
+        _ if is_part_ext(&e) => "Compressed",
+        _ => "Other",
+    }
+}
+
+/// Sites that need the video tool (yt-dlp) instead of a plain download.
+pub fn is_media_site(u: &str) -> bool {
+    let host = u.split("//").nth(1).unwrap_or("").split('/').next().unwrap_or("").to_ascii_lowercase();
+    let host = host.trim_start_matches("www.").trim_start_matches("m.");
+    ["youtube.com", "youtu.be", "vimeo.com", "dailymotion.com", "twitch.tv", "tiktok.com", "twitter.com", "x.com", "facebook.com", "fb.watch", "instagram.com", "soundcloud.com", "reddit.com"]
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// Total size of the files inside a folder (and its sub-folders).
+fn dir_size(p: &Path) -> u64 {
+    let mut total = 0;
+    if let Ok(rd) = fs::read_dir(p) {
+        for e in rd.flatten() {
+            if let Ok(m) = e.metadata() {
+                total += if m.is_dir() { dir_size(&e.path()) } else { m.len() };
+            }
+        }
+    }
+    total
+}
+
+/// Pages that hold a whole set of pictures (an album / gallery page, not a single image file).
+pub fn is_gallery_site(u: &str) -> bool {
+    if looks_like_file(u) {
+        return false;
+    }
+    let rest = u.split("//").nth(1).unwrap_or("");
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
+    let host = host.trim_start_matches("www.").trim_start_matches("m.");
+    let on = |d: &str| host == d || host.ends_with(&format!(".{d}"));
+    if on("imgur.com") {
+        return host == "imgur.com" && (path.starts_with("a/") || path.starts_with("gallery/"));
+    }
+    if on("wikimedia.org") {
+        return host == "commons.wikimedia.org" && path.starts_with("wiki/Category:");
+    }
+    on("flickr.com") || on("deviantart.com") || on("pixiv.net") || on("artstation.com")
+}
+
+/// The folder a gallery goes into, made from the link: "<site>-<last part of the address>".
+pub fn gallery_folder(u: &str) -> String {
+    let rest = u.split("//").nth(1).unwrap_or(u);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
+    let host = host.trim_start_matches("www.");
+    let site = host.split('.').rev().nth(1).unwrap_or(host);
+    let last = path.split(['?', '#']).next().unwrap_or("").rsplit('/').find(|x| !x.is_empty()).unwrap_or("");
+    let n = sanitize(&format!("{site}-{last}"));
+    if n.is_empty() { "Gallery".to_string() } else { n }
+}
+
+/// True when the link ends in a typical file extension (rar, zip, mp4, part001 ...).
+pub fn looks_like_file(u: &str) -> bool {
+    let path = u.split(['?', '#']).next().unwrap_or("");
+    let last = path.rsplit('/').next().unwrap_or("");
+    let Some((_, ext)) = last.rsplit_once('.') else { return false };
+    let e = ext.to_ascii_lowercase();
+    matches!(
+        e.as_str(),
+        "torrent" | "rar" | "zip" | "7z" | "tar" | "gz" | "iso" | "exe" | "msi" | "dmg" | "apk" | "mp4" | "mkv" | "avi" | "mov" | "webm" | "mp3" | "flac" | "wav" | "m4a" | "pdf" | "epub" | "docx" | "xlsx" | "pptx" | "bin"
+    ) || is_part_ext(&e)
+}
+
+fn extract_links(base: &reqwest::Url, html: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |u: String| {
+        if (looks_like_file(&u) || is_media_site(&u) || is_gallery_site(&u) || u.starts_with("magnet:")) && seen.insert(u.clone()) {
+            out.push(u);
+        }
+    };
+    // href="..." / src="..." (relative links are resolved against the page)
+    for key in ["href=", "src=", "data-url=", "data-href="] {
+        for (i, _) in html.match_indices(key) {
+            let rest = &html[i + key.len()..];
+            let Some(q) = rest.chars().next() else { continue };
+            if q != '"' && q != '\'' {
+                continue;
+            }
+            let inner = &rest[1..];
+            let Some(end) = inner.find(q) else { continue };
+            let v = inner[..end].replace("&amp;", "&");
+            if let Ok(u) = base.join(v.trim()) {
+                if u.scheme() == "http" || u.scheme() == "https" || u.scheme() == "magnet" {
+                    push(u.to_string());
+                }
+            }
+        }
+    }
+    // plain links written as text on the page
+    for tok in html.split(|c: char| c.is_whitespace() || "\"'<>()[]".contains(c)) {
+        if tok.starts_with("http://") || tok.starts_with("https://") || tok.starts_with("magnet:") {
+            push(tok.replace("&amp;", "&"));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Video tool (yt-dlp), downloaded on first use. Handles YouTube and many other sites.
+// ---------------------------------------------------------------------------
+impl Manager {
+    async fn fetch_file(&self, url: &str, dest: &Path, it: &Item) -> Result<()> {
+        let r = self.client.get(url).send().await?;
+        if !r.status().is_success() {
+            bail!("HTTP {} while getting a tool", r.status().as_u16());
+        }
+        it.size.store(r.content_length().unwrap_or(0), Relaxed);
+        it.done.store(0, Relaxed);
+        let tmp = dest.with_extension("tmp");
+        let mut f = tokio::fs::File::create(&tmp).await?;
+        let mut stream = r.bytes_stream();
+        while let Some(c) = stream.next().await {
+            let c = c?;
+            f.write_all(&c).await?;
+            it.done.fetch_add(c.len() as u64, Relaxed);
+            if it.ctl.load(Relaxed) != RUN {
+                drop(f);
+                let _ = fs::remove_file(&tmp);
+                bail!("stopped");
+            }
+        }
+        f.flush().await?;
+        drop(f);
+        tokio::fs::rename(&tmp, dest).await?;
+        Ok(())
+    }
+
+    /// ffmpeg.exe in the tools folder (downloaded once). Ok(false) = it could not be fetched.
+    async fn ensure_ffmpeg(&self, it: &Arc<Item>) -> Result<bool> {
+        let ff = self.tools.join("ffmpeg.exe");
+        if ff.exists() {
+            return Ok(true);
+        }
+        tokio::fs::create_dir_all(&self.tools).await?;
+        *it.name.lock().unwrap() = "Getting ffmpeg (one time, about 130 MB)".to_string();
+        let zip = self.tools.join("ffmpeg.zip");
+        let mut got = false;
+        for url in [
+            "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip",
+        ] {
+            match self.fetch_file(url, &zip, it).await {
+                Ok(_) => {
+                    got = true;
+                    break;
+                }
+                Err(e) => {
+                    if it.ctl.load(Relaxed) != RUN {
+                        return Err(e); // paused or removed, not a download problem
+                    }
+                }
+            }
+        }
+        if got {
+            let mut tar = tokio::process::Command::new("tar"); // built into Windows 10/11
+            tar.arg("-xf").arg(&zip).arg("-C").arg(&self.tools).arg("--strip-components=2").arg("*/bin/ffmpeg.exe");
+            #[cfg(windows)]
+            tar.creation_flags(0x0800_0000);
+            let _ = tar.status().await;
+        }
+        let _ = fs::remove_file(&zip);
+        Ok(ff.exists())
+    }
+
+    /// yt-dlp updates itself (YouTube changes often, an old copy stops working).
+    async fn update_ytdlp(&self, it: &Arc<Item>, yt: &Path) {
+        *it.name.lock().unwrap() = "Updating the video tool".to_string();
+        let mut up = tokio::process::Command::new(yt);
+        up.arg("-U").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        up.creation_flags(0x0800_0000);
+        let _ = tokio::time::timeout(Duration::from_secs(90), up.status()).await;
+    }
+
+    async fn run_media(&self, it: &Arc<Item>) -> Result<()> {
+        it.status.store(DOWNLOADING, Relaxed);
+        it.size.store(0, Relaxed);
+        it.done.store(0, Relaxed);
+        tokio::fs::create_dir_all(&self.tools).await?;
+        let yt = self.tools.join("yt-dlp.exe");
+        if !yt.exists() {
+            *it.name.lock().unwrap() = "Getting the video tool (one time)".to_string();
+            self.fetch_file("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe", &yt, it).await?;
+        } else {
+            let stale = fs::metadata(&yt)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|d| d.as_secs() > 3 * 86400)
+                .unwrap_or(false);
+            if stale {
+                self.update_ytdlp(it, &yt).await;
+            }
+        }
+        let own = it.vq.load(Relaxed);
+        let q = if own <= 4 { own } else { self.vq.load(Relaxed) };
+        let audio_only = q == 4;
+        let mut use_ff = self.tools.join("ffmpeg.exe").exists();
+        if !use_ff && !audio_only && self.hd.load(Relaxed) {
+            use_ff = self.ensure_ffmpeg(it).await?;
+        }
+        let mut res = self.run_ytdlp(it, &yt, use_ff, q).await;
+        let no_format = |r: &Result<()>| matches!(r, Err(e) if e.to_string().contains("Requested format is not available"));
+        // YouTube mostly offers picture and sound as two files now: that needs ffmpeg to join them
+        if no_format(&res) && !use_ff && !audio_only && self.ensure_ffmpeg(it).await? {
+            use_ff = true;
+            res = self.run_ytdlp(it, &yt, use_ff, q).await;
+        }
+        // still no luck: an old copy of the tool is the usual reason
+        if no_format(&res) {
+            self.update_ytdlp(it, &yt).await;
+            res = self.run_ytdlp(it, &yt, use_ff, q).await;
+        }
+        res
+    }
+
+    /// Image galleries (Flickr, DeviantArt, Pixiv, Imgur albums ...) through gallery-dl. The tool is fetched once into the
+    /// tools folder, like yt-dlp. Every picture goes into one folder; files that are already there are skipped, so
+    /// Pause / Resume (and a restart) continue where it stopped.
+    async fn run_gallery(&self, it: &Arc<Item>) -> Result<()> {
+        it.status.store(DOWNLOADING, Relaxed);
+        it.size.store(0, Relaxed);
+        it.done.store(0, Relaxed);
+        tokio::fs::create_dir_all(&self.tools).await?;
+        let gd = self.tools.join("gallery-dl.exe");
+        if !gd.exists() {
+            *it.name.lock().unwrap() = "Getting the gallery tool (one time)".to_string();
+            self.fetch_file("https://github.com/mikf/gallery-dl/releases/latest/download/gallery-dl.exe", &gd, it).await?;
+        }
+        let folder = gallery_folder(&it.url);
+        let dest = it.dir.join(&folder);
+        tokio::fs::create_dir_all(&dest).await?;
+        *it.name.lock().unwrap() = folder.clone();
+        let mut cmd = tokio::process::Command::new(&gd);
+        cmd.arg("-D").arg(&dest);
+        let cap = effective_limit_bps(it);
+        if cap > 0 {
+            cmd.arg("--limit-rate").arg(aria_rate(cap));
+        }
+        cmd.arg(&it.url);
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+        // both helpers are Python programs: ask them for UTF-8 instead of the Windows console code page
+        cmd.env("PYTHONIOENCODING", "utf-8:backslashreplace").env("PYTHONUTF8", "1");
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let mut child = cmd.spawn()?;
+        let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no output from the gallery tool"))?;
+        let mut stderr = child.stderr.take().ok_or_else(|| anyhow::anyhow!("no output from the gallery tool"))?;
+        let eh = tokio::spawn(async move {
+            let mut b = Vec::new();
+            let _ = stderr.read_to_end(&mut b).await;
+            decode_helper_bytes(&b)
+        });
+        let mut out_rd = tokio::io::BufReader::new(stdout);
+        let mut lbuf: Vec<u8> = Vec::new();
+        let mut files = 0u64;
+        loop {
+            if it.ctl.load(Relaxed) != RUN {
+                let _ = child.kill().await;
+                bail!("stopped");
+            }
+            match tokio::time::timeout(Duration::from_millis(400), next_line_lossy(&mut out_rd, &mut lbuf)).await {
+                Err(_) => continue,
+                Ok(Err(e)) => return Err(e.into()),
+                Ok(Ok(None)) => break,
+                Ok(Ok(Some(line))) => {
+                    // gallery-dl prints the path of every picture it saved (and "# path" for one that was already there)
+                    if !line.trim().is_empty() {
+                        files += 1;
+                        *it.name.lock().unwrap() = format!("{} ({} files)", folder, files);
+                        if files <= 5 || files % 10 == 0 {
+                            it.done.store(dir_size(&dest), Relaxed);
+                        }
+                    }
+                }
+            }
+        }
+        let status = child.wait().await?;
+        let err_text = eh.await.unwrap_or_default();
+        let total = dir_size(&dest);
+        if !status.success() && total == 0 {
+            let msg = err_text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the gallery tool failed").trim().trim_start_matches("[error] ").to_string();
+            bail!("{}", msg);
+        }
+        *it.name.lock().unwrap() = folder;
+        it.size.store(total, Relaxed);
+        it.done.store(total, Relaxed);
+        it.status.store(COMPLETED, Relaxed);
+        Ok(())
+    }
+
+    async fn run_ytdlp(&self, it: &Arc<Item>, yt: &Path, use_ff: bool, q: u8) -> Result<()> {
+        *it.name.lock().unwrap() = "Reading video info".to_string();
+        it.size.store(0, Relaxed);
+        it.done.store(0, Relaxed);
+        tokio::fs::create_dir_all(&it.dir).await?;
+        // unfinished .part / .ytdl files live in tmp/<id>: Pause keeps them (yt-dlp continues from them), Delete wipes them
+        let vtmp = self.item_tdir(it);
+        tokio::fs::create_dir_all(&vtmp).await?;
+        let height: Option<u32> = match q {
+            1 => Some(1080),
+            2 => Some(720),
+            3 => Some(480),
+            _ => None,
+        };
+        let mut cmd = tokio::process::Command::new(yt);
+        cmd.arg("--no-playlist").arg("--no-warnings").arg("--quiet").arg("--progress").arg("--newline").arg("--no-colors");
+        if q == 4 {
+            cmd.arg("-f").arg("ba[ext=m4a]/ba/b");
+            if use_ff {
+                // ffmpeg is already there: an audio stream that is not m4a (opus / webm) is converted, an m4a one is copied as it is
+                cmd.arg("-x").arg("--audio-format").arg("m4a").arg("--ffmpeg-location").arg(&self.tools);
+            }
+        } else if use_ff {
+            let f = match height {
+                Some(h) => format!("bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/b"),
+                None => "bv*+ba/b".to_string(),
+            };
+            cmd.arg("-f").arg(f).arg("-S").arg("res,ext:mp4:m4a").arg("--merge-output-format").arg("mp4");
+            cmd.arg("--ffmpeg-location").arg(&self.tools);
+        } else {
+            let f = match height {
+                Some(h) => format!("b[ext=mp4][height<={h}]/b[height<={h}]/b[ext=mp4]/b"),
+                None => "b[ext=mp4]/b".to_string(),
+            };
+            cmd.arg("-f").arg(f);
+        }
+        cmd.arg("-P").arg(format!("home:{}", it.dir.display()));
+        cmd.arg("-P").arg(format!("temp:{}", vtmp.display()));
+        cmd.arg("--continue");
+        cmd.arg("-o").arg("%(title).120B [%(id)s].%(ext)s");
+        // this download's speed cap (its own limit, or the global one when that is lower). yt-dlp applies it to the
+        // process it starts, so a limit set while the video is already downloading starts working on the next start.
+        let cap = effective_limit_bps(it);
+        if cap > 0 {
+            cmd.arg("--limit-rate").arg(aria_rate(cap));
+        }
+        cmd.arg("--progress-template").arg("download:SSP|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s");
+        cmd.arg("--print").arg("pre_process:SST|%(title)s");
+        cmd.arg("--print").arg("after_move:SSF|%(filepath)s");
+        if !it.referer.is_empty() {
+            cmd.arg("--referer").arg(&it.referer);
+        }
+        cmd.arg(&it.url);
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+        // yt-dlp is a Python program: ask it for UTF-8 instead of the Windows console code page
+        cmd.env("PYTHONIOENCODING", "utf-8:backslashreplace").env("PYTHONUTF8", "1");
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let mut child = cmd.spawn()?;
+        let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no output from the video tool"))?;
+        let mut stderr = child.stderr.take().ok_or_else(|| anyhow::anyhow!("no output from the video tool"))?;
+        let eh = tokio::spawn(async move {
+            let mut b = Vec::new();
+            let _ = stderr.read_to_end(&mut b).await;
+            decode_helper_bytes(&b)
+        });
+        let mut out_rd = tokio::io::BufReader::new(stdout);
+        let mut lbuf: Vec<u8> = Vec::new();
+        let mut final_path: Option<PathBuf> = None;
+        loop {
+            if it.ctl.load(Relaxed) != RUN {
+                let _ = child.kill().await;
+                bail!("stopped");
+            }
+            match tokio::time::timeout(Duration::from_millis(400), next_line_lossy(&mut out_rd, &mut lbuf)).await {
+                Err(_) => continue,
+                Ok(Err(e)) => return Err(e.into()),
+                Ok(Ok(None)) => break,
+                Ok(Ok(Some(line))) => {
+                    if let Some(t) = line.strip_prefix("SST|") {
+                        *it.name.lock().unwrap() = sanitize(t);
+                    } else if let Some(f) = line.strip_prefix("SSF|") {
+                        final_path = Some(PathBuf::from(f.trim()));
+                    } else if let Some(p) = line.strip_prefix("SSP|") {
+                        let v: Vec<f64> = p.split('|').map(|x| x.trim().parse::<f64>().unwrap_or(0.0)).collect();
+                        let done = v.first().copied().unwrap_or(0.0);
+                        let total = if v.get(1).copied().unwrap_or(0.0) > 0.0 { v[1] } else { v.get(2).copied().unwrap_or(0.0) };
+                        it.size.store(total as u64, Relaxed);
+                        it.done.store(done as u64, Relaxed);
+                    }
+                }
+            }
+        }
+        let status = child.wait().await?;
+        let err_text = eh.await.unwrap_or_default();
+        if !status.success() {
+            let msg = err_text
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("the video tool failed")
+                .trim()
+                .trim_start_matches("ERROR: ")
+                .to_string();
+            bail!("{}", msg);
+        }
+        let Some(mut p) = final_path else { bail!("the video tool produced no file") };
+        if !p.exists() {
+            // the printed name can be missing a fullwidth character the tool substituted for "|" and friends
+            let printed = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some(real) = find_real_file(&it.dir, &printed) {
+                dbg_log(&format!("ytdlp path fixed id={} printed={:?} real={:?}", it.id, printed, real.display().to_string()));
+                p = real;
+            }
+        }
+        let mut sz = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        dbg_log(&format!("ytdlp finished id={} printed_path={:?} exists={} stat_size={}", it.id, p.display().to_string(), p.exists(), sz));
+        if sz == 0 {
+            // the path the tool printed can differ from the real file (encoding of the title, the merge step):
+            // look for the same name in the download folder and in the work folder before reporting a 0 B file
+            if let Some(n) = p.file_name() {
+                for d in [it.dir.clone(), vtmp.clone()] {
+                    let alt = d.join(n);
+                    let l = fs::metadata(&alt).map(|m| m.len()).unwrap_or(0);
+                    if l > 0 {
+                        dbg_log(&format!("ytdlp size fallback id={} used {} -> {}", it.id, alt.display(), l));
+                        sz = l;
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(n) = p.file_name() {
+            *it.name.lock().unwrap() = n.to_string_lossy().into_owned();
+        }
+        it.size.store(sz, Relaxed);
+        it.done.store(sz, Relaxed);
+        it.status.store(COMPLETED, Relaxed);
+        if dbg_on() {
+            let listing: Vec<String> = fs::read_dir(&it.dir)
+                .map(|rd| rd.flatten().take(20).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            dbg_log(&format!("ytdlp final size={} dir={:?} has=[{}]", sz, it.dir.display().to_string(), listing.join(", ")));
+        }
+        let _ = tokio::fs::remove_dir_all(&vtmp).await;
+        Ok(())
+    }
+
+}
+
+// ---------------------------------------------------------------------------
+// Torrents: magnet links and .torrent files, through aria2 (downloaded once, driven over its local RPC)
+// ---------------------------------------------------------------------------
+pub fn is_torrent(u: &str) -> bool {
+    let l = u.to_ascii_lowercase();
+    l.starts_with("magnet:") || l.split(['?', '#']).next().unwrap_or("").ends_with(".torrent")
+}
+
+/// A readable name before the torrent tool has told us the real one.
+pub fn torrent_name(url: &str) -> String {
+    if let Some(q) = url.strip_prefix("magnet:?") {
+        for part in q.split('&') {
+            if let Some(v) = part.strip_prefix("dn=") {
+                let n = sanitize(&pct_decode(&v.replace('+', " ")));
+                if !n.is_empty() {
+                    return n;
+                }
+            }
+        }
+        return "Torrent".to_string();
+    }
+    if url.starts_with("http") {
+        return name_from_url(url);
+    }
+    let stem = Path::new(url).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = match stem.split_once('-') {
+        Some((a, rest)) if !a.is_empty() && a.chars().all(|c| c.is_ascii_digit()) => rest.to_string(),
+        _ => stem.clone(),
+    };
+    if stem.is_empty() { "Torrent".to_string() } else { stem }
+}
+
+fn b64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for ch in data.chunks(3) {
+        let b0 = ch[0] as u32;
+        let b1 = *ch.get(1).unwrap_or(&0) as u32;
+        let b2 = *ch.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if ch.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if ch.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+impl Drop for Manager {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl Manager {
+    async fn rpc_call(&self, port: u16, secret: &str, method: &str, mut params: Vec<serde_json::Value>) -> Result<serde_json::Value> {
+        params.insert(0, serde_json::Value::String(format!("token:{}", secret)));
+        let body = serde_json::json!({ "jsonrpc": "2.0", "id": "ss", "method": method, "params": params });
+        let resp = self
+            .rpc
+            .post(format!("http://127.0.0.1:{}/jsonrpc", port))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.to_string())
+            .send()
+            .await?;
+        let text = resp.text().await?;
+        let v: serde_json::Value = serde_json::from_str(&text)?;
+        if let Some(e) = v.get("error") {
+            bail!("{}", e.get("message").and_then(|m| m.as_str()).unwrap_or("the torrent tool refused the request"));
+        }
+        Ok(v.get("result").cloned().unwrap_or(serde_json::Value::Null))
+    }
+
+    /// Start the torrent helper (aria2) once and keep it running. Returns its local RPC port and secret.
+    async fn aria_ensure(&self, it: &Item) -> Result<(u16, String)> {
+        let mut g = self.aria_cfg.lock().await;
+        if let Some(c) = g.as_ref() {
+            return Ok(c.clone());
+        }
+        tokio::fs::create_dir_all(&self.tools).await?;
+        let exe = self.tools.join("aria2c.exe");
+        if !exe.exists() {
+            *it.name.lock().unwrap() = "Getting the torrent tool (one time)".to_string();
+            let zip = self.tools.join("aria2.zip");
+            self.fetch_file(
+                "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",
+                &zip,
+                it,
+            )
+            .await?;
+            let mut tar = tokio::process::Command::new("tar"); // built into Windows 10/11
+            tar.arg("-xf").arg(&zip).arg("-C").arg(&self.tools).arg("--strip-components=1").arg("*/aria2c.exe");
+            #[cfg(windows)]
+            tar.creation_flags(0x0800_0000);
+            let _ = tar.status().await;
+            let _ = fs::remove_file(&zip);
+            if !exe.exists() {
+                bail!("could not unpack the torrent tool");
+            }
+        }
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0")?;
+            l.local_addr()?.port()
+        };
+        let mut raw = [0u8; 12];
+        getrandom::getrandom(&mut raw).map_err(|e| anyhow::anyhow!("{}", e))?;
+        let secret: String = raw.iter().map(|b| format!("{:02x}", b)).collect();
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("--enable-rpc")
+            .arg(format!("--rpc-listen-port={}", port))
+            .arg(format!("--rpc-secret={}", secret))
+            .arg("--seed-time=0")
+            .arg("--file-allocation=none")
+            .arg("--continue=true")
+            .arg("--auto-save-interval=10") // control file (.aria2) saved often: a crash or a pause loses almost nothing
+            .arg("--check-integrity=false") // a full hash check of a big torrent freezes aria2 (disk 100%, no network); turned on per torrent only when needed
+            .arg("--disk-cache=128M")        // fewer small random writes
+            .arg("--peer-id-prefix=-qB4650-") // many peers / trackers refuse aria2's own peer id
+            .arg("--peer-agent=qBittorrent/4.6.5")
+            .arg("--max-concurrent-downloads=5")
+            .arg(format!("--bt-max-peers={}", BT_PEERS.load(Relaxed)))
+            .arg("--enable-dht=true")
+            .arg("--enable-peer-exchange=true")
+            .arg("--enable-dht6=true")
+            .arg("--bt-request-peer-speed-limit=20M") // below this total speed aria2 keeps looking for more / faster peers (default 50K: it gave up too early)
+            .arg("--bt-max-open-files=500")           // a game torrent has many files; the default 100 closes and reopens them all the time
+            .arg("--bt-min-crypto-level=arc4")        // encrypted connections: not throttled by the provider as plain BitTorrent often is
+            .arg("--bt-enable-lpd=true")
+            .arg("--follow-torrent=true")
+            .arg("--rpc-save-upload-metadata=false") // no "<hash>.torrent" copy next to the downloaded files
+            .arg("--quiet=true")
+            .arg(format!("--stop-with-process={}", std::process::id()))
+            .arg(format!("--dir={}", self.tools.display()))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        // the global speed limit (Settings) applies to the torrent tool from the start
+        let gcap = LIMIT.load(Relaxed);
+        if gcap > 0 {
+            cmd.arg(format!("--max-overall-download-limit={}", aria_rate(gcap)));
+        }
+        let child = cmd.spawn()?;
+        *self.aria.lock().unwrap() = Some(child);
+        let mut ready = false;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if self.rpc_call(port, &secret, "aria2.getVersion", Vec::new()).await.is_ok() {
+                ready = true;
+                break;
+            }
+        }
+        if !ready {
+            bail!("the torrent tool did not start");
+        }
+        *g = Some((port, secret.clone()));
+        Ok((port, secret))
+    }
+
+    /// Debug only (debug.txt next to the exe): log every job aria2 has right now.
+    async fn dbg_aria(&self, tag: &str) {
+        if !dbg_on() {
+            return;
+        }
+        let cfg = self.aria_cfg.lock().await.clone();
+        let Some((port, secret)) = cfg else {
+            dbg_log(&format!("{}: aria2 is not running", tag));
+            return;
+        };
+        let keys = serde_json::json!(["gid", "status", "totalLength", "completedLength", "dir", "files"]);
+        let calls: Vec<(&str, Vec<serde_json::Value>)> = vec![
+            ("aria2.tellActive", vec![keys.clone()]),
+            ("aria2.tellWaiting", vec![serde_json::json!(0), serde_json::json!(100), keys.clone()]),
+        ];
+        for (method, params) in calls {
+            match self.rpc_call(port, &secret, method, params).await {
+                Ok(v) => {
+                    let arr = v.as_array().cloned().unwrap_or_default();
+                    dbg_log(&format!("{}: {} -> {} job(s)", tag, method, arr.len()));
+                    for j in &arr {
+                        let g = |k: &str| j.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let (sel, tot) = j
+                            .get("files")
+                            .and_then(|f| f.as_array())
+                            .map(|a| (a.iter().filter(|f| f.get("selected").and_then(|x| x.as_str()) == Some("true")).count(), a.len()))
+                            .unwrap_or((0, 0));
+                        dbg_log(&format!(
+                            "  gid={} status={} total={} done={} dir={} files_selected={}/{}",
+                            g("gid"),
+                            g("status"),
+                            g("totalLength"),
+                            g("completedLength"),
+                            g("dir"),
+                            sel,
+                            tot
+                        ));
+                    }
+                }
+                Err(e) => dbg_log(&format!("{}: {} failed: {}", tag, method, e)),
+            }
+        }
+    }
+
+    /// Stop one torrent so that its data and .aria2 control file stay on disk (that is what makes Resume work).
+    /// It is paused first (aria2 then writes the control file and closes the files), then removed from aria2's list.
+    async fn aria_stop(&self, port: u16, secret: &str, gid: &str) {
+        let g = || vec![serde_json::json!(gid)];
+        let paused = self.rpc_call(port, secret, "aria2.forcePause", g()).await.is_ok();
+        for _ in 0..25 {
+            if !paused {
+                break; // the tool does not answer (busy with the disk): do not wait for it again and again
+            }
+            let st = self.rpc_call(port, secret, "aria2.tellStatus", vec![serde_json::json!(gid), serde_json::json!(["status"])]).await;
+            match st.ok().and_then(|v| v.get("status").and_then(|s| s.as_str()).map(|s| s.to_string())) {
+                Some(s) if s == "active" || s == "waiting" => tokio::time::sleep(Duration::from_millis(200)).await,
+                _ => break,
+            }
+        }
+        let _ = self.rpc_call(port, secret, "aria2.forceRemove", g()).await;
+        let _ = self.rpc_call(port, secret, "aria2.removeDownloadResult", g()).await;
+    }
+
+    /// True when the tool has exactly the chosen files selected (padding files are ignored). An answer that cannot be
+    /// read counts as "fine": a hiccup of the local tool must not block a download.
+    async fn bt_selection_ok(&self, port: u16, secret: &str, gid: &str, torrent: &[u8], sel: &str) -> bool {
+        let Some((_, files)) = torrent_files(torrent) else { return true };
+        let real: std::collections::HashSet<u32> = files.iter().map(|f| f.idx).collect();
+        let want: std::collections::HashSet<u32> = sel.split(',').filter_map(|x| x.trim().parse::<u32>().ok()).filter(|i| real.contains(i)).collect();
+        let Ok(fl) = self.rpc_call(port, secret, "aria2.getFiles", vec![serde_json::json!(gid)]).await else { return true };
+        let Some(arr) = fl.as_array() else { return true };
+        if arr.is_empty() {
+            return true;
+        }
+        let got: std::collections::HashSet<u32> = arr
+            .iter()
+            .filter(|f| f.get("selected").and_then(|x| x.as_str()) == Some("true"))
+            .filter_map(|f| f.get("index").and_then(|x| x.as_str()).and_then(|x| x.parse::<u32>().ok()))
+            .filter(|i| real.contains(i))
+            .collect();
+        got == want
+    }
+
+    async fn run_torrent(&self, it: &Arc<Item>) -> Result<()> {
+        self.bt_active.fetch_add(1, Relaxed);
+        let r = self.run_torrent_inner(it).await;
+        self.bt_active.fetch_sub(1, Relaxed);
+        self.bt_last.store(now_secs(), Relaxed);
+        it.bt_select.store(0, Relaxed);
+        r
+    }
+
+    async fn run_torrent_inner(&self, it: &Arc<Item>) -> Result<()> {
+        it.stalled.store(false, Relaxed);
+        it.gathering.store(true, Relaxed);
+        it.uploaded.store(0, Relaxed);
+        it.up_speed.store(0, Relaxed);
+        it.status.store(DOWNLOADING, Relaxed);
+        it.bt_select.store(0, Relaxed);
+        it.bt_files.lock().unwrap().clear();
+        it.size.store(0, Relaxed);
+        it.done.store(0, Relaxed);
+        it.seeds.store(0, Relaxed);
+        it.peers.store(0, Relaxed);
+        let (port, secret) = self.aria_ensure(it).await?;
+        if !it.bt_known.load(Relaxed) {
+            *it.name.lock().unwrap() = torrent_name(&it.url);
+        }
+        tokio::fs::create_dir_all(&it.dir).await?;
+        let mut opts = serde_json::Map::new();
+        opts.insert("dir".to_string(), serde_json::json!(it.dir.to_string_lossy()));
+        opts.insert("seed-time".to_string(), serde_json::json!("0"));
+        opts.insert("bt-max-peers".to_string(), serde_json::json!(BT_PEERS.load(Relaxed).to_string()));
+        // which files: "" or "*" = all, "1,3" = the chosen ones (kept for Resume). The choice was made BEFORE the
+        // torrent was added (bt_preview_*) and goes to aria2 right here, when the download is created: that is the
+        // reliable way. (Changing it later, on a download that already exists, was not honoured: everything came.)
+        let sel_now = it.bt_sel.lock().unwrap().clone();
+        if !sel_now.is_empty() && sel_now != "*" {
+            opts.insert("select-file".to_string(), serde_json::json!(sel_now));
+        }
+        // the torrent data: the info read while the files were chosen (no second search for it), or the .torrent file itself
+        let meta = tokio::fs::read(self.meta_dir().join(format!("{}.torrent", it.id))).await.ok();
+        let data: Option<Vec<u8>> = match meta {
+            Some(d) => Some(d),
+            None if it.url.starts_with("magnet:") || it.url.starts_with("http") => None,
+            None => Some(tokio::fs::read(&it.url).await?),
+        };
+        let partial = !sel_now.is_empty() && sel_now != "*";
+        // Files that were NOT chosen: aria2 still creates the ones that share a piece with a chosen file (a little data
+        // of them has to be fetched). Remember which of them already existed before this download, so that at the end
+        // only the ones this download made are cleaned up and nothing of yours is ever deleted.
+        // With a partial choice everything is fetched inside a hidden work folder and only the chosen files are moved
+        // into the real folder when they are finished: the unchosen files (even the empty placeholders the tool makes
+        // for pieces shared with a chosen file) never appear in your folder.
+        let stage: Option<PathBuf> = if partial && data.is_some() { Some(bt_stage(it)) } else { None };
+        if let Some(st) = &stage {
+            tokio::fs::create_dir_all(st).await?;
+            opts.insert("dir".to_string(), serde_json::json!(st.to_string_lossy()));
+        }
+        // The integrity check re-reads ALL data of the torrent and stalls the tool while it runs: only do it when the
+        // data is on disk but the tool's control file (.aria2) is gone (after a crash), never on a normal resume.
+        {
+            let wd = stage.clone().unwrap_or_else(|| it.dir.clone());
+            let recover = it.bt_known.load(Relaxed) && wd.join(it.name()).exists() && !wd.join(format!("{}.aria2", it.name())).exists();
+            opts.insert("check-integrity".to_string(), serde_json::json!(if recover { "true" } else { "false" }));
+        }
+        // more trackers = more peers (public torrents only: a private torrent must only use its own tracker)
+        if let Some(d) = &data {
+            if !d.windows(12).any(|w| w == b"7:privatei1e") {
+                let extra = it.bt_trackers.lock().unwrap().clone();
+                let trackers = if extra.is_empty() { PUBLIC_TRACKERS.to_string() } else { format!("{},{}", PUBLIC_TRACKERS, extra) };
+                opts.insert("bt-tracker".to_string(), serde_json::json!(trackers));
+            }
+        }
+        // Windows (NTFS) fills the gap with zeros when a file is written far from its end. A torrent writes its pieces
+        // in random order, so a big file made the disk write at 30 MB/s with no network traffic and froze the tool.
+        // The files are created first and marked SPARSE: then nothing is written for the gaps.
+        if let Some(d) = &data {
+            let wd = stage.clone().unwrap_or_else(|| it.dir.clone());
+            if let Some((_, files)) = torrent_files(d) {
+                let chosen: Option<std::collections::HashSet<u32>> =
+                    if partial { Some(sel_now.split(',').filter_map(|x| x.trim().parse::<u32>().ok()).collect()) } else { None };
+                for f in &files {
+                    if chosen.as_ref().map(|c| !c.contains(&f.idx)).unwrap_or(false) {
+                        continue;
+                    }
+                    if f.path.split('/').any(|c| c == ".." || c.is_empty()) {
+                        continue;
+                    }
+                    let pth = wd.join(&f.path);
+                    if pth.exists() {
+                        continue;
+                    }
+                    if let Some(par) = pth.parent() {
+                        let _ = std::fs::create_dir_all(par);
+                    }
+                    if let Ok(fh) = std::fs::OpenOptions::new().create_new(true).write(true).open(&pth) {
+                        make_sparse(&fh);
+                    }
+                }
+            }
+            // the files exist now (empty): the tool must be allowed to use them
+            opts.insert("allow-overwrite".to_string(), serde_json::json!("true"));
+        }
+        let unsel: Vec<PathBuf> = match (&data, partial, &stage) {
+            (Some(d), true, None) => unselected_paths(&it.dir, d, &sel_now),
+            _ => Vec::new(),
+        };
+        let pre_file = self.meta_dir().join(format!("{}.pre", it.id));
+        if !unsel.is_empty() && !pre_file.exists() {
+            let existing: Vec<String> = unsel.iter().filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned()).collect();
+            let _ = tokio::fs::create_dir_all(self.meta_dir()).await;
+            let _ = tokio::fs::write(&pre_file, existing.join("\n")).await;
+        }
+        // Like qBittorrent: with a partial choice the torrent is added PAUSED, the file choice is checked, and only then
+        // does it start. So not a single byte of an unchosen file is fetched even if the tool ignores the choice.
+        let hold = partial && data.is_some();
+        if hold {
+            opts.insert("pause".to_string(), serde_json::json!("true"));
+        }
+        dbg_log(&format!(
+            "run_torrent_inner id={} selection={:?} partial={} hold={} has_data={} options={}",
+            it.id,
+            sel_now,
+            partial,
+            hold,
+            data.is_some(),
+            serde_json::Value::Object(opts.clone())
+        ));
+        // this torrent's own speed cap (aria2 applies it live, and changeGlobalOption carries the global one)
+        let own_cap = item_limit_bps(it);
+        if own_cap > 0 {
+            opts.insert("max-download-limit".to_string(), serde_json::json!(aria_rate(own_cap)));
+        }
+        let first = match &data {
+            Some(d) => self.rpc_call(port, &secret, "aria2.addTorrent", vec![serde_json::json!(b64(d)), serde_json::json!([]), serde_json::Value::Object(opts.clone())]).await?,
+            None => self.rpc_call(port, &secret, "aria2.addUri", vec![serde_json::json!([it.url.clone()]), serde_json::Value::Object(opts.clone())]).await?,
+        };
+        let mut gid = first.as_str().unwrap_or("").to_string();
+        if gid.is_empty() {
+            bail!("the torrent tool gave no id");
+        }
+        dbg_log(&format!("run_torrent_inner id={} added to aria2 gid={}", it.id, gid));
+        self.dbg_aria("after-add").await;
+        if hold {
+            let d = data.as_deref().unwrap_or(&[]);
+            let mut ok = self.bt_selection_ok(port, &secret, &gid, d, &sel_now).await;
+            if !ok {
+                // the choice was not taken at add time: change it on the paused download and check again
+                let _ = self.rpc_call(port, &secret, "aria2.changeOption", vec![serde_json::json!(gid), serde_json::json!({ "select-file": sel_now.clone() })]).await;
+                ok = self.bt_selection_ok(port, &secret, &gid, d, &sel_now).await;
+            }
+            if !ok {
+                self.aria_stop(port, &secret, &gid).await;
+                bail!("the torrent tool did not apply the file choice, so nothing was downloaded. Try again or choose all files");
+            }
+            self.rpc_call(port, &secret, "aria2.unpause", vec![serde_json::json!(gid)]).await?;
+        }
+        let keys = serde_json::json!(["status", "totalLength", "completedLength", "followedBy", "errorMessage", "bittorrent", "numSeeders", "connections", "downloadSpeed", "uploadSpeed", "uploadLength", "files"]);
+        let mut applied_peers = BT_PEERS.load(Relaxed);
+        let mut applied_limit: Option<u64> = None; // this torrent's own cap as last sent to aria2
+        // unchosen files (and the empty placeholders made for them) are deleted from the work folder as soon as they appear
+        let stage_unsel: Vec<PathBuf> = match (&stage, &data) {
+            (Some(sd), Some(d)) => unselected_paths(sd, d, &sel_now),
+            _ => Vec::new(),
+        };
+        let mut tick = 0u32;
+        let mut rpc_errs = 0u32;
+        let mut last_done: u64 = 0;
+        let mut stall_since: Option<std::time::Instant> = None;
+        let start_t = std::time::Instant::now();
+        loop {
+            if it.ctl.load(Relaxed) != RUN {
+                self.aria_stop(port, &secret, &gid).await;
+                bail!("stopped");
+            }
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            // a tool that is busy writing to the disk may not answer for a while: that is not a failure
+            let st = match self.rpc_call(port, &secret, "aria2.tellStatus", vec![serde_json::json!(gid), keys.clone()]).await {
+                Ok(v) => {
+                    rpc_errs = 0;
+                    v
+                }
+                Err(e) => {
+                    rpc_errs += 1;
+                    if rpc_errs >= 10 {
+                        return Err(e);
+                    }
+                    continue;
+                }
+            };
+            tick += 1;
+            if tick % 3 == 1 {
+                for p in &stage_unsel {
+                    if p.is_file() {
+                        let _ = tokio::fs::remove_file(p).await; // best effort: a file the tool holds open is removed on a later tick
+                    }
+                }
+            }
+            let num = |k: &str| st.get(k).and_then(|x| x.as_str()).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+            if let Some(n) = st.get("bittorrent").and_then(|b| b.get("info")).and_then(|i| i.get("name")).and_then(|n| n.as_str()) {
+                let n = sanitize(n);
+                if !n.is_empty() {
+                    *it.name.lock().unwrap() = n;
+                    it.bt_known.store(true, Relaxed);
+                }
+            }
+            let mut total = num("totalLength");
+            let mut done = num("completedLength");
+            // with a partial choice the tool reports the size of the WHOLE torrent: count only the chosen files
+            if partial {
+                if let Some(fl) = st.get("files").and_then(|f| f.as_array()) {
+                    let n = |f: &serde_json::Value, k: &str| f.get(k).and_then(|x| x.as_str()).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+                    let (mut t2, mut d2) = (0u64, 0u64);
+                    for f in fl.iter().filter(|f| f.get("selected").and_then(|x| x.as_str()) == Some("true")) {
+                        t2 += n(f, "length");
+                        d2 += n(f, "completedLength");
+                    }
+                    if t2 > 0 {
+                        total = t2;
+                        done = d2.min(t2);
+                    }
+                }
+            }
+            if total > 0 {
+                it.size.store(total, Relaxed);
+            }
+            it.done.store(done, Relaxed);
+            let seeds = num("numSeeders") as u32;
+            let conns = num("connections") as u32;
+            it.seeds.store(seeds, Relaxed);
+            it.peers.store(conns.saturating_sub(seeds), Relaxed);
+            it.up_speed.store(num("uploadSpeed"), Relaxed);
+            it.uploaded.store(num("uploadLength"), Relaxed);
+            *it.bt_gid.lock().unwrap() = gid.clone();
+            // Gathering phase: the torrent just started and no data arrived yet. The row shows "Finding peers"
+            // for up to 2 minutes (the tool is announcing to trackers + DHT in the background); after that the
+            // stalled state below takes over.
+            let spd_now = num("downloadSpeed");
+            if it.gathering.load(Relaxed) && (done > 0 || spd_now > 0 || start_t.elapsed() >= Duration::from_secs(120)) {
+                it.gathering.store(false, Relaxed);
+            }
+            // Stalled state + watchdog: peers are connected but nothing arrives. After 30 s of zero progress the
+            // row shows "Stalled" (like qBittorrent); after 5 minutes the swarm gets a nudge: pause + unpause
+            // reconnects the peers and re-announces to the trackers (a "force reannounce", done for you). A
+            // really dead swarm just keeps stalling; a stuck one usually starts again after the first nudges.
+            if spd_now == 0 && done == last_done && !it.gathering.load(Relaxed) {
+                let since = stall_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= Duration::from_secs(30) {
+                    it.stalled.store(true, Relaxed);
+                }
+                if since.elapsed() >= Duration::from_secs(300) {
+                    dbg_log(&format!("torrent id={} stalled for 5 min ({} peers, {} seeders): pause+unpause nudge", it.id, conns, seeds));
+                    let _ = self.rpc_call(port, &secret, "aria2.pause", vec![serde_json::json!(gid)]).await;
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    let _ = self.rpc_call(port, &secret, "aria2.unpause", vec![serde_json::json!(gid)]).await;
+                    stall_since = Some(std::time::Instant::now());
+                }
+            } else {
+                stall_since = None;
+                it.stalled.store(false, Relaxed);
+            }
+            last_done = done;
+            // debug log only (needs debug.txt next to the exe): how the torrent is really doing, every ~7 s
+            if dbg_on() && tick % 10 == 2 {
+                let trk = st
+                    .get("bittorrent")
+                    .and_then(|b| b.get("announceList"))
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.iter().filter_map(|t| t.get(0)).filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default();
+                dbg_log(&format!(
+                    "torrent id={} state={} speed={}B/s up={}B/s seeders={} conns={} peers={} done={}/{} partial={} trackers=[{}]",
+                    it.id,
+                    st.get("status").and_then(|x| x.as_str()).unwrap_or(""),
+                    num("downloadSpeed"),
+                    num("uploadSpeed"),
+                    seeds,
+                    conns,
+                    conns.saturating_sub(seeds),
+                    done,
+                    total,
+                    partial,
+                    dbg_short(&trk)
+                ));
+            }
+            // this download's speed limit was changed while the torrent runs (its own cap, and the global one)
+            let want_limit = item_limit_bps(it);
+            if applied_limit != Some(want_limit) {
+                let _ = self
+                    .rpc_call(port, &secret, "aria2.changeOption", vec![serde_json::json!(gid), serde_json::json!({ "max-download-limit": aria_rate(want_limit) })])
+                    .await;
+                applied_limit = Some(want_limit);
+            }
+            let want_global = LIMIT.load(Relaxed);
+            if want_global != APPLIED_GLOBAL.load(Relaxed) {
+                let _ = self
+                    .rpc_call(port, &secret, "aria2.changeGlobalOption", vec![serde_json::json!({ "max-overall-download-limit": aria_rate(want_global) })])
+                    .await;
+                APPLIED_GLOBAL.store(want_global, Relaxed);
+            }
+            // the peers limit was changed in Settings while this torrent runs
+            let want = BT_PEERS.load(Relaxed);
+            if want != applied_peers {
+                let _ = self
+                    .rpc_call(port, &secret, "aria2.changeOption", vec![serde_json::json!(gid), serde_json::json!({ "bt-max-peers": want.to_string() })])
+                    .await;
+                applied_peers = want;
+            }
+            match st.get("status").and_then(|s| s.as_str()).unwrap_or("") {
+                "complete" => {
+                    // a magnet / .torrent link first downloads the torrent info, then continues as a new download
+                    if let Some(next) = st.get("followedBy").and_then(|f| f.get(0)).and_then(|g| g.as_str()) {
+                        gid = next.to_string();
+                        applied_peers = 0; // the new download gets the limit again
+                        it.size.store(0, Relaxed);
+                        it.done.store(0, Relaxed);
+                        continue;
+                    }
+                    // the real folder / file name the torrent tool made, so "Open folder" and "Delete" find it
+                    if let Ok(fl) = self.rpc_call(port, &secret, "aria2.getFiles", vec![serde_json::json!(gid)]).await {
+                        let work_dir = stage.clone().unwrap_or_else(|| it.dir.clone());
+                        let base = work_dir.to_string_lossy().replace('\\', "/");
+                        let base = base.trim_end_matches('/').to_string();
+                        if let Some(pth) = fl.get(0).and_then(|f| f.get("path")).and_then(|x| x.as_str()) {
+                            let pth = pth.replace('\\', "/");
+                            let rel = pth.strip_prefix(base.as_str()).unwrap_or(pth.as_str()).trim_start_matches('/').to_string();
+                            if let Some(top) = rel.split('/').next() {
+                                if !top.is_empty() && work_dir.join(top).exists() {
+                                    *it.name.lock().unwrap() = top.to_string();
+                                    it.bt_known.store(true, Relaxed);
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                "error" => {
+                    let m = st.get("errorMessage").and_then(|x| x.as_str()).unwrap_or("the torrent failed");
+                    bail!("{}", m);
+                }
+                "removed" => bail!("the torrent was removed"),
+                _ => {}
+            }
+        }
+        if !unsel.is_empty() {
+            if let Ok(t) = tokio::fs::read_to_string(&pre_file).await {
+                let before: std::collections::HashSet<&str> = t.lines().collect();
+                for p in &unsel {
+                    if !before.contains(p.to_string_lossy().as_ref()) {
+                        rm_any(p).await;
+                        let mut d = p.parent();
+                        while let Some(dd) = d {
+                            if dd == it.dir.as_path() || !dd.starts_with(&it.dir) || fs::remove_dir(dd).is_err() {
+                                break;
+                            }
+                            d = dd.parent();
+                        }
+                    }
+                }
+            }
+            let _ = tokio::fs::remove_file(&pre_file).await;
+        }
+        if let (Some(st), Some(d)) = (&stage, &data) {
+            let chosen: std::collections::HashSet<u32> = sel_now.split(',').filter_map(|x| x.trim().parse::<u32>().ok()).collect();
+            let mut all_ok = true;
+            if let Some((_, files)) = torrent_files(d) {
+                for f in files.iter().filter(|f| chosen.contains(&f.idx)) {
+                    if f.path.split('/').any(|c| c == ".." || c.is_empty()) {
+                        continue;
+                    }
+                    let src = st.join(&f.path);
+                    let dst = it.dir.join(&f.path);
+                    if let Some(par) = dst.parent() {
+                        let _ = tokio::fs::create_dir_all(par).await;
+                    }
+                    if tokio::fs::rename(&src, &dst).await.is_err() {
+                        match tokio::fs::copy(&src, &dst).await {
+                            Ok(_) => {
+                                let _ = tokio::fs::remove_file(&src).await;
+                            }
+                            Err(_) => all_ok = false,
+                        }
+                    }
+                }
+            }
+            if !all_ok {
+                bail!("could not move the downloaded files out of the work folder: {}", st.display());
+            }
+            rm_any(st).await;
+        }
+        let sz = it.size.load(Relaxed).max(it.done.load(Relaxed));
+        it.size.store(sz, Relaxed);
+        it.done.store(sz, Relaxed);
+        it.seeds.store(0, Relaxed);
+        it.peers.store(0, Relaxed);
+        it.status.store(COMPLETED, Relaxed);
+        Ok(())
+    }
+}
+
+fn ctx(mut r: reqwest::RequestBuilder, it: &Item) -> reqwest::RequestBuilder {
+    if let Ok(v) = header::HeaderValue::from_str(&it.referer) {
+        if !it.referer.is_empty() {
+            r = r.header(header::REFERER, v);
+        }
+    }
+    let cookie = it.cookie.lock().unwrap().clone();
+    if !cookie.is_empty() {
+        if let Ok(v) = header::HeaderValue::from_str(&cookie) {
+            r = r.header(header::COOKIE, v);
+        }
+    }
+    r
+}
+
+fn asm_lock() -> &'static tokio::sync::Mutex<()> {
+    static L: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    L.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn worker(
+    client: Client,
+    it: Arc<Item>,
+    blocks: Arc<Vec<(u64, u64)>>,
+    next: Arc<AtomicUsize>,
+    tdir: PathBuf,
+    ranged: bool,
+    abort: Arc<AtomicBool>,
+    slots: Arc<AtomicUsize>,
+    base: usize,
+) -> Result<()> {
+    loop {
+        let i = next.fetch_add(1, Relaxed);
+        if i >= blocks.len() {
+            return Ok(());
+        }
+        let (s, e) = blocks[i];
+        let part = tdir.join(format!("{i}.part"));
+        let blen = if ranged { e - s + 1 } else { 0 };
+        let mut tries = 0u64;
+        loop {
+            if it.ctl.load(Relaxed) != RUN || abort.load(Relaxed) {
+                return Ok(());
+            }
+            // wait for a connection slot (the share of this download changes when other downloads start or end)
+            let Some(rank) = acquire(&slots, base, &it, &abort).await else { return Ok(()) };
+            let res = fetch_block(&client, &it, s, e, &part, blen, ranged, &abort, rank, base).await;
+            slots.fetch_sub(1, Relaxed);
+            match res {
+                Ok(()) => {
+                    if !ranged {
+                        break;
+                    }
+                    let l = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+                    if l >= blen {
+                        break;
+                    }
+                    // not finished: this connection stepped aside for another download, it continues later
+                }
+                Err(err) => {
+                    tries += 1;
+                    if tries >= 6 || is_expired_err(&err) {
+                        abort.store(true, Relaxed);
+                        return Err(err);
+                    }
+                    for _ in 0..(tries * 10) {
+                        if it.ctl.load(Relaxed) != RUN || abort.load(Relaxed) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_block(
+    client: &Client,
+    it: &Item,
+    s: u64,
+    e: u64,
+    part: &Path,
+    blen: u64,
+    ranged: bool,
+    abort: &AtomicBool,
+    rank: usize,
+    base: usize,
+) -> Result<()> {
+    let have = if ranged { tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0) } else { 0 };
+    if ranged && have >= blen {
+        return Ok(());
+    }
+    let mut req = ctx(client.get(it.link()), it);
+    if ranged {
+        req = req.header(header::RANGE, format!("bytes={}-{}", s + have, e));
+    }
+    let resp = req.send().await?;
+    let st = resp.status();
+    if ranged && st != StatusCode::PARTIAL_CONTENT {
+        bail!("server ignored the range request (HTTP {})", st.as_u16());
+    }
+    if !st.is_success() {
+        bail!("HTTP {}", st.as_u16());
+    }
+    let file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(ranged)
+        .write(!ranged)
+        .truncate(!ranged)
+        .open(part)
+        .await?;
+    let mut w = tokio::io::BufWriter::with_capacity(64 << 10, file);
+    let mut stream = resp.bytes_stream();
+    let mut written = have;
+    loop {
+        // wait for data in short slices so Pause / Delete react at once even on a stalled connection
+        let idle = std::time::Instant::now();
+        let next = loop {
+            match tokio::time::timeout(Duration::from_millis(300), stream.next()).await {
+                Ok(v) => break v,
+                Err(_) => {
+                    if it.ctl.load(Relaxed) != RUN || abort.load(Relaxed) {
+                        w.flush().await?;
+                        return Ok(());
+                    }
+                    if idle.elapsed() > Duration::from_secs(30) {
+                        let _ = w.flush().await;
+                        bail!("connection timed out");
+                    }
+                }
+            }
+        };
+        let Some(chunk) = next else { break };
+        let chunk = match chunk {
+            Ok(c) => c,
+            Err(err) => {
+                let _ = w.flush().await;
+                return Err(err.into());
+            }
+        };
+        if ranged && written + chunk.len() as u64 > blen {
+            let take = (blen - written) as usize;
+            w.write_all(&chunk[..take]).await?;
+            it.done.fetch_add(take as u64, Relaxed);
+            written = blen;
+            break;
+        }
+        w.write_all(&chunk).await?;
+        written += chunk.len() as u64;
+        it.done.fetch_add(chunk.len() as u64, Relaxed);
+        throttle_item(it, chunk.len()).await;
+        if ranged && rank >= fair_conns(base) {
+            // other downloads are running too: step aside, the block is resumed from here later
+            w.flush().await?;
+            return Ok(());
+        }
+        if it.ctl.load(Relaxed) != RUN || abort.load(Relaxed) {
+            w.flush().await?;
+            return Ok(());
+        }
+    }
+    w.flush().await?;
+    if ranged && written < blen {
+        bail!("connection closed early");
+    }
+    Ok(())
+}
+
+/// Append the parts into the final file (written as *.shadowstep-tmp then renamed). Parts are deleted every 256 MB after an fsync.
+fn assemble(parts: Vec<(PathBuf, u64)>, out_path: &Path) -> std::io::Result<()> {
+    if parts.len() == 1 && parts[0].1 == u64::MAX && fs::rename(&parts[0].0, out_path).is_ok() {
+        return Ok(());
+    }
+    let tmp_out = out_path.with_extension("shadowstep-tmp");
+    let mut out = std::io::BufWriter::with_capacity(1 << 20, File::create(&tmp_out)?);
+    let mut buf = vec![0u8; 1 << 20];
+    let mut pend: Vec<PathBuf> = Vec::new();
+    let mut pend_bytes = 0u64;
+    for (p, len) in &parts {
+        let mut f = File::open(p)?.take(*len);
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+            pend_bytes += n as u64;
+        }
+        pend.push(p.clone());
+        if pend_bytes >= (256 << 20) {
+            out.flush()?;
+            out.get_ref().sync_data()?;
+            for q in pend.drain(..) {
+                let _ = fs::remove_file(q);
+            }
+            pend_bytes = 0;
+        }
+    }
+    let file = out.into_inner().map_err(|e| e.into_error())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp_out, out_path)?;
+    for q in pend {
+        let _ = fs::remove_file(q);
+    }
+    Ok(())
+}
+
+fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    if !p.exists() {
+        return p;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (name.to_string(), String::new()),
+    };
+    let mut i = 1;
+    loop {
+        let c = dir.join(format!("{stem} ({i}){ext}"));
+        if !c.exists() {
+            return c;
+        }
+        i += 1;
+    }
+}
+
+fn pct_decode(s: &str) -> String {
+    fn hex(c: u8) -> Option<u8> {
+        (c as char).to_digit(16).map(|d| d as u8)
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn sanitize(n: &str) -> String {
+    let cleaned: String = n
+        .chars()
+        .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim().to_string();
+    cleaned.chars().take(150).collect()
+}
+
+pub fn name_from_url(u: &str) -> String {
+    let p = u.split(['?', '#']).next().unwrap_or(u);
+    let last = p.rsplit('/').next().unwrap_or("");
+    let n = sanitize(&pct_decode(last));
+    if n.is_empty() {
+        "download".to_string()
+    } else {
+        n
+    }
+}
+
+fn parse_cd(v: &str) -> Option<String> {
+    let low = v.to_ascii_lowercase();
+    if let Some(i) = low.find("filename*=") {
+        let rest = v[i + 10..].split(';').next()?.trim();
+        let rest = rest.splitn(3, '\'').nth(2).unwrap_or(rest);
+        return Some(pct_decode(rest.trim_matches('"')));
+    }
+    if let Some(i) = low.find("filename=") {
+        let rest = v[i + 9..].split(';').next()?.trim().trim_matches('"');
+        if !rest.is_empty() {
+            return Some(rest.to_string());
+        }
+    }
+    None
+}
