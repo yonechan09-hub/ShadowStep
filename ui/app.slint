@@ -3,6 +3,12 @@ import "../assets/fonts/Manrope-Regular.ttf";
 import "../assets/fonts/Manrope-SemiBold.ttf";
 import "../assets/fonts/Manrope-Bold.ttf";
 import "../assets/fonts/Manrope-ExtraBold.ttf";
+import "../assets/fonts/Manrope-Medium.ttf";
+import "../assets/fonts/JetBrainsMono-Regular.ttf";
+import "../assets/fonts/JetBrainsMono-Medium.ttf";
+import "../assets/fonts/Cairo-Medium.ttf";
+import "../assets/fonts/Cairo-SemiBold.ttf";
+import "../assets/fonts/Cairo-Bold.ttf";
 // Slint's own attribution widget: the Royalty-free 2.0 licence asks for it in an About screen.
 import { AboutSlint } from "std-widgets.slint";
 
@@ -452,8 +458,8 @@ component NavItem inherits Rectangle {
     callback clicked();
     height: 33px;
     border-radius: 9px;
-    background: root.active ? Tokens.surf : (ta.has-hover ? Tokens.hover : transparent);
-    border-width: root.active ? 1px : 0px;
+    background: root.active ? Tokens.pill : (ta.has-hover ? Tokens.hover : transparent);
+    border-width: 0px;
     border-color: Tokens.brd;
     HorizontalLayout {
         padding-left: 9px;
@@ -467,7 +473,7 @@ component NavItem inherits Rectangle {
         Text {
             text: root.label;
             color: root.active ? Tokens.txt : Tokens.txt2;
-            font-size: 13.5px;
+            font-size: 13px;
             font-weight: root.active ? 600 : 400;
             vertical-alignment: center;
             horizontal-stretch: 1;
@@ -483,8 +489,9 @@ component NavItem inherits Rectangle {
                 cnt := Text {
                     text: root.count;
                     color: root.count-fg;
-                    font-size: 11.5px;
-                    font-weight: 600;
+                    font-family: "JetBrains Mono";
+                    font-size: 11px;
+                    font-weight: 500;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -871,24 +878,25 @@ component TopPill inherits Rectangle {
     in property <bool> has-icon: false;
     in property <bool> on: false;
     in property <bool> solid: false;
+    in property <bool> solid-soft: false;
     in property <bool> enabled: true;
     in property <length> h: 30px;
     callback clicked();
     height: root.h;
-    border-radius: 8px;
-    opacity: root.enabled ? 1.0 : 0.45;
-    background: root.solid ? Tokens.ind : (root.on && root.enabled ? Tokens.pill : (ta.has-hover && root.enabled ? Tokens.hover : transparent));
+    border-radius: 12px;
+    opacity: root.enabled ? 1.0 : 0.42;
+    background: root.solid ? Tokens.ind : (root.solid-soft ? (ta.has-hover ? Tokens.ind.transparentize(0.8) : Tokens.ind-soft) : (root.on && root.enabled ? Tokens.pill : (ta.has-hover && root.enabled ? Tokens.hover : transparent)));
     border-width: 1px;
-    border-color: root.solid ? Tokens.ind : (ta.has-hover && root.enabled ? Tokens.brd2 : Tokens.brd);
+    border-color: root.solid ? Tokens.ind : (root.solid-soft ? Tokens.ind.transparentize(0.7) : (ta.has-hover && root.enabled ? Tokens.brd2 : Tokens.brd));
     HorizontalLayout {
         padding-left: root.has-icon ? 9px : 11px;
         padding-right: root.has-icon ? 11px : 11px;
         spacing: 6px;
         alignment: center;
-        if root.has-icon : Ico { d: root.icon; sz: 14px; tint: root.solid ? white : Tokens.txt2; }
+        if root.has-icon : Ico { d: root.icon; sz: 14px; tint: root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt2); }
         Text {
             text: root.label;
-            color: root.solid ? white : Tokens.txt;
+            color: root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt);
             font-size: 13px;
             font-weight: 500;
             vertical-alignment: center;
@@ -904,7 +912,7 @@ component SegBtn inherits Rectangle {
     callback clicked();
     height: 26px;
     width: 54px;
-    border-radius: 6px;
+    border-radius: 9px;
     background: root.active ? Tokens.surf : transparent;
     border-width: 1px;
     border-color: root.active ? Tokens.brd : transparent;
@@ -1002,7 +1010,7 @@ component TRow inherits Rectangle {
                 text: root.r.name;
                 color: Tokens.txt;
                 font-size: 13px;
-                font-weight: 600;
+                font-weight: 500;
                 overflow: elide;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -1012,16 +1020,19 @@ component TRow inherits Rectangle {
 
         // Status / Progress
         HorizontalLayout {
-            width: 155px;
+            width: 205px;
             padding-left: 10px;
             spacing: 7px;
             if root.done : Text { text: root.ar ? "تم" : "Done"; color: Tokens.em-text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
-            if root.live : Rectangle {
-                width: 58px;
-                height: 6px;
-                border-radius: 3px;
-                background: Tokens.pill;
-                Rectangle { width: parent.width * Math.max(0.0, Math.min(1.0, root.r.pct / 100.0)); height: parent.height; border-radius: 3px; background: Tokens.ind; }
+            if root.live : VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 58px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Tokens.pill;
+                    Rectangle { width: parent.width * Math.max(0.0, Math.min(1.0, root.r.pct / 100.0)); height: parent.height; border-radius: 3px; background: Tokens.ind; }
+                }
             }
             if root.live : Text { text: root.r.pct-text; color: Tokens.ind; font-size: 12px; font-weight: 600; vertical-alignment: center; }
             if root.r.kind == 1 : Text { text: (root.ar ? "متوقف (" : "Paused (") + root.r.pct-text + ")"; color: Tokens.am-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
@@ -1031,11 +1042,12 @@ component TRow inherits Rectangle {
 
         // Speed
         HorizontalLayout {
-            width: 115px;
+            width: 153px;
             padding-left: 10px;
             Text {
                 text: root.live ? root.r.speed + " " + root.r.unit : "—";
                 color: root.live ? Tokens.ind : Tokens.muted;
+                font-family: "JetBrains Mono";
                 font-size: 12px;
                 font-weight: root.live ? 600 : 400;
                 vertical-alignment: center;
@@ -1047,7 +1059,7 @@ component TRow inherits Rectangle {
 
         // Size
         HorizontalLayout {
-            width: 110px;
+            width: 145px;
             padding-left: 10px;
             Text { text: root.r.sizes; color: Tokens.txt2; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
@@ -1055,7 +1067,7 @@ component TRow inherits Rectangle {
 
         // Peers / Quality
         HorizontalLayout {
-            width: 110px;
+            width: 146px;
             padding-left: 10px;
             Text { text: root.r.info; color: Tokens.txt2; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
@@ -1063,9 +1075,9 @@ component TRow inherits Rectangle {
 
         // ETA
         HorizontalLayout {
-            width: 115px;
+            width: 140px;
             padding-left: 10px;
-            Text { text: root.live && root.r.eta != "-" ? root.r.eta : ""; color: Tokens.txt2; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Text { text: root.live && root.r.eta != "-" ? root.r.eta : ""; color: Tokens.txt2; font-family: "JetBrains Mono"; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
         }
     }
 }
@@ -1611,7 +1623,24 @@ export component MainWindow inherits Window {
     }
 
     VerticalLayout {
-        // ======================= v2 TOP BAR =======================
+        // ======================= UPDATE STRIP (only when an update is found) =======================
+        if root.upd-show : Rectangle {
+            height: 36px;
+            background: Tokens.ind-soft;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 12px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 10px;
+                Text { text: root.upd-text; color: Tokens.txt; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                if !root.upd-busy : TopPill { label: root.ar ? "حمّل وثبّت" : "Download & install"; h: 26px; solid: true; clicked => { root.upd-install(); } }
+                if root.upd-busy : Text { text: root.ar ? "بيحمّل..." : "Downloading..."; color: Tokens.txt2; font-size: 12px; vertical-alignment: center; }
+                TopPill { label: root.ar ? "بعدين" : "Later"; h: 26px; clicked => { root.upd-later(); } }
+            }
+        }
+
+        // ======================= TOP BAR =======================
         Rectangle {
             height: 54px;
             background: Tokens.side;
@@ -1642,13 +1671,7 @@ export component MainWindow inherits Window {
                     padding-right: 4px;
                     VerticalLayout {
                         alignment: center;
-                        Rectangle {
-                            width: 28px;
-                            height: 28px;
-                            border-radius: 8px;
-                            background: #141416;
-                            Image { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/mark.png"); width: 22px; height: 22px; image-fit: contain; }
-                        }
+                        Image { source: @image-url("../assets/mark.png"); width: 28px; height: 28px; image-fit: contain; }
                     }
                     Text {
                         text: "Shadowstep";
@@ -1661,6 +1684,7 @@ export component MainWindow inherits Window {
                 }
 
                 TopPill { label: root.ar ? "الأدوات" : "Tools"; h: 30px; has-icon: true; icon: Icons.menu; clicked => { root.tools-open = true; } }
+                TopPill { label: root.ar ? "+ تحميل جديد" : "+ New download"; h: 30px; solid-soft: true; clicked => { root.dlg-open = true; } }
 
                 Rectangle { horizontal-stretch: 1; min-width: 0px; }
 
@@ -1674,19 +1698,24 @@ export component MainWindow inherits Window {
                     max-width: 180px;
                 }
 
-                // language: EN / عربي
+                // language
                 Rectangle {
-                    width: 84px;
                     height: 30px;
-                    border-radius: 8px;
-                    background: Tokens.pill;
+                    width: 58px;
+                    border-radius: 12px;
+                    background: lg.has-hover ? Tokens.hover : Tokens.surf;
                     border-width: 1px;
-                    border-color: Tokens.brd;
-                    HorizontalLayout {
-                        padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px;
-                        SegBtn { label: "EN"; active: !root.ar; clicked => { if (root.ar) { root.lang-changed(false); } } }
-                        SegBtn { label: "عربي"; active: root.ar; clicked => { if (!root.ar) { root.lang-changed(true); } } }
+                    border-color: lg.has-hover ? Tokens.brd2 : Tokens.brd;
+                    Text {
+                        text: root.ar ? "EN" : "عربي";
+                        color: Tokens.txt;
+                        font-family: "Cairo";
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
+                    lg := TouchArea { mouse-cursor: pointer; clicked => { root.lang-changed(!root.ar); } }
                 }
 
                 // speed limit: switch + inline number
@@ -1738,9 +1767,9 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // theme: Auto / Light / Dark
+                // theme: Light / Dark
                 Rectangle {
-                    width: 168px;
+                    width: 116px;
                     height: 30px;
                     border-radius: 8px;
                     background: Tokens.pill;
@@ -1748,9 +1777,8 @@ export component MainWindow inherits Window {
                     border-color: Tokens.brd;
                     HorizontalLayout {
                         padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px;
-                        SegBtn { label: root.ar ? "تلقائي" : "Auto"; active: root.theme-pref == 0; clicked => { root.theme-pref = 0; root.apply-theme(); } }
-                        SegBtn { label: root.ar ? "فاتح" : "Light"; active: root.theme-pref == 1; clicked => { root.theme-pref = 1; root.apply-theme(); } }
-                        SegBtn { label: root.ar ? "غامق" : "Dark"; active: root.theme-pref == 2; clicked => { root.theme-pref = 2; root.apply-theme(); } }
+                        SegBtn { label: root.ar ? "فاتح" : "Light"; width: 55px; active: !root.dark-mode; clicked => { root.theme-pref = 1; root.apply-theme(); } }
+                        SegBtn { label: root.ar ? "غامق" : "Dark"; width: 55px; active: root.dark-mode; clicked => { root.theme-pref = 2; root.apply-theme(); } }
                     }
                 }
 
@@ -1816,7 +1844,7 @@ export component MainWindow inherits Window {
                         Text { text: root.ar ? "المحرّكات" : "ENGINES"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: root.ar ? 0px : 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
                         NavItem { label: root.ar ? "كل التحميلات" : "All downloads"; icon: Icons.all; count: "\{root.count-all}"; active: root.filter == 0; clicked => { root.set-filter(0); } }
                         NavItem { label: root.ar ? "HTTP / ملفات" : "HTTP / Files"; icon: Icons.download; count: "\{root.count-programs}"; active: root.filter == 5; clicked => { root.set-filter(5); } }
-                        NavItem { label: root.ar ? "تورنت" : "Torrents"; icon: Icons.p2p; count: "aria2"; active: root.filter == 9; clicked => { root.set-filter(9); } }
+                        NavItem { label: root.ar ? "تورنت" : "Torrents"; icon: Icons.p2p; count: "aria2"; count-fg: Tokens.ind; count-bg: Tokens.ind-soft; active: root.filter == 9; clicked => { root.set-filter(9); } }
                         NavItem { label: root.ar ? "مواقع فيديو" : "Video sites"; icon: Icons.media; count: "yt-dlp"; active: root.filter == 7; clicked => { root.set-filter(7); } }
                         NavItem { label: root.ar ? "معارض صور" : "Image galleries"; icon: Icons.archive; count: "gallery-dl"; active: root.filter == 8; clicked => { root.set-filter(8); } }
                     }
@@ -1827,7 +1855,7 @@ export component MainWindow inherits Window {
                         Text { text: root.ar ? "الحالة" : "STATE"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: root.ar ? 0px : 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
                         NavItem { label: root.ar ? "نشط وفي الانتظار" : "Active & Queued"; count: "\{root.count-active}"; active: root.filter == 1; clicked => { root.set-filter(1); } }
                         NavItem { label: root.ar ? "مكتمل" : "Completed"; count: "\{root.count-done}"; active: root.filter == 2; clicked => { root.set-filter(2); } }
-                        NavItem { label: root.ar ? "متوقف" : "Paused"; count: "\{root.count-paused}"; active: root.filter == 3; clicked => { root.set-filter(3); } }
+
                     }
 
                     Rectangle { vertical-stretch: 1; min-height: 0px; }
@@ -1864,27 +1892,6 @@ export component MainWindow inherits Window {
                     padding-bottom: 14px;
                     spacing: 12px;
 
-                    // in-app update bar
-                    if root.upd-show : Rectangle {
-                        height: 44px;
-                        border-radius: 10px;
-                        background: Tokens.surf;
-                        border-width: 1px;
-                        border-color: Tokens.brd;
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 8px;
-                            padding-top: 7px;
-                            padding-bottom: 7px;
-                            spacing: 10px;
-                            Ico { d: Icons.bolt; sz: 15px; tint: Tokens.ind; }
-                            Text { text: root.upd-text; color: Tokens.txt; font-size: 12.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                            if root.upd-notes != "" : Text { text: root.upd-notes; color: Tokens.txt2; font-size: 11px; vertical-alignment: center; overflow: elide; max-width: 240px; }
-                            if !root.upd-busy : TopPill { label: root.ar ? "تثبيت" : "Install"; h: 26px; solid: true; clicked => { root.upd-install(); } }
-                            if root.upd-busy : Text { text: root.ar ? "بيحمّل..." : "Downloading..."; color: Tokens.txt2; font-size: 12px; vertical-alignment: center; }
-                            TopPill { label: root.ar ? "بعدين" : "Later"; h: 26px; clicked => { root.upd-later(); } }
-                        }
-                    }
 
                     // view header: title, count, search, status
                     HorizontalLayout {
@@ -1892,15 +1899,16 @@ export component MainWindow inherits Window {
                         Text {
                             text: root.heading;
                             color: Tokens.txt;
-                            font-size: 20px;
-                            font-weight: 600;
+                            font-size: 19px;
+                            font-weight: 700;
                             letter-spacing: -0.4px;
                             vertical-alignment: center;
                         }
                         Text {
                             text: "\{root.rows.length}";
                             color: Tokens.txt2;
-                            font-size: 13.5px;
+                            font-family: "JetBrains Mono";
+                            font-size: 12.5px;
                             vertical-alignment: center;
                         }
                         Rectangle { horizontal-stretch: 1; min-width: 0px; }
@@ -2038,7 +2046,7 @@ export component MainWindow inherits Window {
                     Rectangle {
                         vertical-stretch: 1;
                         min-height: 0px;
-                        border-radius: 12px;
+                        border-radius: 14px;
                         background: Tokens.surf;
                         border-width: 1px;
                         border-color: Tokens.brd;
@@ -2047,7 +2055,7 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             // header
                             Rectangle {
-                                height: 36px;
+                                height: 40px;
                                 background: Tokens.surf;
                                 Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Tokens.brd; }
                                 HorizontalLayout {
@@ -2057,37 +2065,37 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         horizontal-stretch: 1;
                                         min-width: 170px;
-                                        Text { text: root.ar ? "الاسم" : "Name"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "الاسم" : "Name"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
                                     }
                                     HorizontalLayout {
-                                        width: 155px;
+                                        width: 205px;
                                         padding-left: 10px;
-                                        Text { text: root.ar ? "الحالة / التقدم" : "Status / Progress"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "الحالة / التقدم" : "Status / Progress"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
                                     }
                                     HorizontalLayout {
-                                        width: 115px;
+                                        width: 153px;
                                         padding-left: 10px;
-                                        Text { text: root.ar ? "السرعة" : "Speed"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "السرعة" : "Speed"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
                                     }
                                     HorizontalLayout {
-                                        width: 110px;
+                                        width: 145px;
                                         padding-left: 10px;
-                                        Text { text: root.ar ? "الحجم" : "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "الحجم" : "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
                                     }
                                     HorizontalLayout {
-                                        width: 110px;
+                                        width: 146px;
                                         padding-left: 10px;
-                                        Text { text: root.ar ? "الأقران / الجودة" : "Peers / Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "الأقران / الجودة" : "Peers / Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.brd; }
                                     }
                                     HorizontalLayout {
-                                        width: 115px;
+                                        width: 140px;
                                         padding-left: 10px;
-                                        Text { text: root.ar ? "الوقت" : "ETA"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "الوقت" : "ETA"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
                                     }
                                 }
                             }
@@ -2137,9 +2145,9 @@ export component MainWindow inherits Window {
                     // paste dock
                     Rectangle {
                         height: 52px;
-                        border-radius: 14px;
+                        border-radius: 16px;
                         background: Tokens.surf;
-                        border-width: 1px;
+                        border-width: 1.5px;
                         border-color: omni.has-focus ? Tokens.ind : Tokens.txt;
                         HorizontalLayout {
                             padding-left: 12px;
