@@ -115,9 +115,11 @@ fn strip_md(s: &str) -> String {
             out.push(l.to_string());
         }
     }
+    // the bar is small: a handful of lines, the rest stays on the Releases page
+    out.truncate(6);
     let mut s = out.join("\n");
-    if s.chars().count() > 620 {
-        s = s.chars().take(620).collect::<String>();
+    if s.chars().count() > 400 {
+        s = s.chars().take(400).collect::<String>();
         if let Some(p) = s.rfind('\n') {
             s.truncate(p);
         }
