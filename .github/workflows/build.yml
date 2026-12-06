@@ -26,6 +26,16 @@ jobs:
           workspaces: ". -> target"
           key: windows-release
 
+      # the app's own version must match the tag, so the in-app updater can compare them
+      - name: Version from the run number
+        shell: pwsh
+        run: |
+          $v = $env:SS_VERSION
+          (Get-Content Cargo.toml -Raw) -replace '(?m)^version = "[^"]*"', "version = `"$v`"" | Set-Content Cargo.toml -NoNewline
+          (Get-Content Cargo.lock -Raw) -replace '(?s)(name = "shadowstep"?
+version = )"[^"]*"', "`${1}`"$v`"" | Set-Content Cargo.lock -NoNewline
+          Select-String -Path Cargo.toml -Pattern '^version' | Select-Object -First 1
+
       - name: Build (release)
         run: cargo build --release --locked
 

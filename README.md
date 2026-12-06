@@ -24,6 +24,15 @@ Both include the browser extension in an `extension` folder. The same files are 
 Actions run as artifacts. The repository is public: the Releases, the artifacts and the source are there
 for anyone to read or download.
 
+## Updates
+
+ShadowStep looks at the newest [Release](../../releases) when it starts and every few hours, and shows a bar in
+the window when there is a newer version. **Download & install** fetches the installer, checks its SHA-256
+against the digest GitHub publishes for that file, and runs it silently over the old copy; settings and the
+download list live in `%APPDATA%\ShadowStep` and are not touched. A portable copy is not replaced under itself:
+it downloads the new zip and opens its folder. **Never** turns the check off. The check is one unauthenticated
+request to the public GitHub API, so the app needs to be able to reach `api.github.com`.
+
 ## Features
 
 ### Downloads

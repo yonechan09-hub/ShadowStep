@@ -2,6 +2,7 @@
 
 mod api;
 mod engine;
+mod update;
 
 use engine::*;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -273,7 +274,14 @@ fn save_settings(dir: &Path, u: &MainWindow) {
         "sched_start": u.get_sched_start().trim().to_string(),
         "sched_stop": u.get_sched_stop().trim().to_string(),
     });
-    let _ = std::fs::write(dir.join("settings.json"), j.to_string());
+    // the update-check switch is written by the update bar, not by this window: keep whatever it says
+    let p = dir.join("settings.json");
+    let prev: serde_json::Value = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
+    let mut j = j;
+    if let Some(v) = prev.get("upd") {
+        j["upd"] = v.clone();
+    }
+    let _ = std::fs::write(p, j.to_string());
 }
 
 /// Remember the interface language right away (the other settings are saved with the Save button).
@@ -1096,6 +1104,7 @@ struct Ctx {
     ar: Rc<Cell<bool>>,
     done_on: Rc<Cell<bool>>,
     toast_on: Rc<Cell<bool>>,
+    upd: Arc<update::State>, // in-app update: the newest release found on GitHub, if any
 }
 
 type UiSlot = Rc<RefCell<Option<(MainWindow, Rc<VecModel<Row>>)>>>;
@@ -1142,6 +1151,37 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         ui.on_search(move |t: SharedString| *s.borrow_mut() = t.trim().to_lowercase());
     }
     refresh_queues(&ui, &mgr, qsel.get(), ar.get());
+    // ---- in-app update bar
+    {
+        let st = ctx.upd.clone();
+        let d = ctx.appdata.clone();
+        let w = ui.as_weak();
+        ui.on_upd_install(move || {
+            if let Some(u) = w.upgrade() {
+                u.set_upd_busy(true);
+            }
+            let (d, s) = (d.clone(), st.clone());
+            std::thread::spawn(move || update::install(d, s));
+        });
+        let st = ctx.upd.clone();
+        let w = ui.as_weak();
+        ui.on_upd_later(move || {
+            st.dismissed.store(true, Relaxed);
+            if let Some(u) = w.upgrade() {
+                u.set_upd_show(false);
+            }
+        });
+        let st = ctx.upd.clone();
+        let d = ctx.appdata.clone();
+        let w = ui.as_weak();
+        ui.on_upd_never(move || {
+            update::set_enabled(&d, false);
+            st.dismissed.store(true, Relaxed);
+            if let Some(u) = w.upgrade() {
+                u.set_upd_show(false);
+            }
+        });
+    }
 
     // ---- UI callbacks
     {
@@ -1963,8 +2003,12 @@ fn main() -> anyhow::Result<()> {
     let mgr = Manager::new(rt.handle().clone(), appdata.clone(), default_dir.clone(), proxy, tmp_root)?;
     let api_ok = api::start(mgr.clone(), token.clone()).is_ok();
 
+    // in-app update: one unauthenticated GET on the public releases API, then every six hours
+    let upd_state: Arc<update::State> = Arc::new(update::State::default());
+    update::spawn(appdata.clone(), upd_state.clone());
     let ctx = Ctx {
         accent: Rc::new(Cell::new(settings.accent)),
+        upd: upd_state,
         mgr: mgr.clone(),
         appdata: appdata.clone(),
         home: home.clone(),
@@ -2056,6 +2100,23 @@ fn main() -> anyhow::Result<()> {
             }
             if m.take_show() {
                 open_window(&ctx, &slot);
+            }
+            // the update check can land after the window opened: show the bar when it does
+            if !ctx.upd.dismissed.load(Relaxed) {
+                if let Some((w, _)) = slot.borrow().as_ref() {
+                    let pending = ctx.upd.info.lock().ok().and_then(|g| g.clone());
+                    if let Some(i) = pending {
+                        if !w.get_upd_show() {
+                            let txt = if ar {
+                                format!("الإصدار {} متاح — اللي عندك {}", i.version, env!("CARGO_PKG_VERSION"))
+                            } else {
+                                format!("Version {} is available — you have {}", i.version, env!("CARGO_PKG_VERSION"))
+                            };
+                            w.set_upd_text(txt.into());
+                            w.set_upd_show(true);
+                        }
+                    }
+                }
             }
             // tray events
             while let Ok(ev) = MenuEvent::receiver().try_recv() {

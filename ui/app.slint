@@ -1167,6 +1167,13 @@ export component MainWindow inherits Window {
     in-out property <int> filter: 0;
     in-out property <bool> settings-open: false;
     in-out property <bool> about-open: false;
+    // in-app update: a newer release was found on GitHub
+    in-out property <bool> upd-show: false;
+    in-out property <string> upd-text;
+    in-out property <bool> upd-busy: false;
+    callback upd-install();
+    callback upd-later();
+    callback upd-never();
     in property <string> app-version: "1.0.0";
     in-out property <bool> grab-open: false;
     in-out property <string> grab-text;
@@ -1344,6 +1351,28 @@ export component MainWindow inherits Window {
                 }
                 VerticalLayout { alignment: center; Pill { label: root.ar ? "جمع الروابط" : "Grab Link"; width: root.narrow ? 92px : 112px; clicked => { root.grab-open = true; } } }
                 VerticalLayout { alignment: center; Pill { label: root.ar ? "الأدوات" : "Tools"; width: root.narrow ? 70px : 86px; clicked => { root.tools-open = !root.tools-open; } } }
+            }
+        }
+
+        // in-app update bar: shown only when GitHub has a newer release
+        if root.upd-show : Rectangle {
+            height: 52px;
+            border-radius: 12px;
+            background: Tokens.field;
+            border-width: 1px;
+            border-color: Tokens.brd2;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: root.upd-text; color: Tokens.txt; font-size: 13px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout { alignment: center; Pill { label: root.upd-busy ? (root.ar ? "بيتحمّل…" : "Downloading…") : (root.ar ? "حمّل وثبّت" : "Download & install"); width: root.ar ? 128px : 152px; hot: true; clicked => { root.upd-install(); } } }
+                VerticalLayout { alignment: center; Pill { label: root.ar ? "بعدين" : "Later"; width: 74px; clicked => { root.upd-later(); } } }
+                VerticalLayout { alignment: center; Pill { label: root.ar ? "مش عايز" : "Never"; width: 80px; clicked => { root.upd-never(); } } }
             }
         }
 
