@@ -883,9 +883,10 @@ component TopPill inherits Rectangle {
     in property <bool> solid-soft: false;
     in property <bool> enabled: true;
     in property <length> h: 30px;
+    in property <color> icon-tint: transparent;
     callback clicked();
     height: root.h;
-    border-radius: 12px;
+    border-radius: 11px;
     opacity: root.enabled ? 1.0 : 0.42;
     background: root.solid ? Tokens.ind : (root.solid-soft ? (ta.has-hover ? Tokens.ind.transparentize(0.8) : Tokens.ind-soft) : (root.on && root.enabled ? Tokens.pill : (ta.has-hover && root.enabled ? Tokens.hover : transparent)));
     border-width: 1px;
@@ -895,12 +896,12 @@ component TopPill inherits Rectangle {
         padding-right: root.has-icon ? 11px : 11px;
         spacing: 6px;
         alignment: center;
-        if root.has-icon : Ico { d: root.icon; sz: 14px; tint: root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt2); }
+        if root.has-icon : Ico { d: root.icon; sz: 12px; tint: root.icon-tint == transparent ? (root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt2)) : root.icon-tint; }
         Text {
             text: root.label;
             color: root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt);
-            font-size: 13px;
-            font-weight: 500;
+            font-size: 12.5px;
+            font-weight: 600;
             vertical-alignment: center;
         }
     }
@@ -1671,15 +1672,15 @@ export component MainWindow inherits Window {
 
         // ======================= TOP BAR =======================
         Rectangle {
-            height: 54px;
+            height: 52px;
             background: Tokens.side;
             Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Tokens.brd; }
 
             HorizontalLayout {
                 padding-left: 12px;
                 padding-right: 12px;
-                padding-top: 12px;
-                padding-bottom: 12px;
+                padding-top: 11px;
+                padding-bottom: 11px;
                 spacing: 8px;
 
                 // hamburger: brings the sidebar back when it is collapsed
@@ -1695,7 +1696,7 @@ export component MainWindow inherits Window {
                 // brand
                 HorizontalLayout {
                     width: 158px;
-                    spacing: 9px;
+                    spacing: 10px;
                     padding-left: 2px;
                     padding-right: 4px;
                     VerticalLayout {
@@ -1706,26 +1707,16 @@ export component MainWindow inherits Window {
                         text: "Shadowstep";
                         color: Tokens.txt;
                         font-size: 15.5px;
-                        font-weight: 700;
-                        letter-spacing: -0.4px;
+                        font-weight: 800;
+                        letter-spacing: -0.46px;
                         vertical-alignment: center;
                     }
                 }
 
-                TopPill { label: root.ar ? "الأدوات" : "Tools"; h: 30px; has-icon: true; icon: Icons.menu; clicked => { root.tools-open = true; } }
-                TopPill { label: root.ar ? "+ تحميل جديد" : "+ New download"; h: 30px; solid-soft: true; clicked => { root.dlg-open = true; } }
+                TopPill { label: root.ar ? "الأدوات" : "Tools"; h: 30px; has-icon: true; icon: Icons.down; clicked => { root.tools-open = true; } }
+                TopPill { label: root.ar ? "تحميل جديد" : "New download"; h: 30px; has-icon: true; icon: Icons.plus; icon-tint: Tokens.ind; clicked => { root.dlg-open = true; } }
 
                 Rectangle { horizontal-stretch: 1; min-width: 0px; }
-
-                // where we are, like the concept's breadcrumb
-                if !root.narrow : Text {
-                    text: root.heading;
-                    color: Tokens.txt2;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    max-width: 180px;
-                }
 
                 // language
                 Rectangle {
@@ -1760,7 +1751,7 @@ export component MainWindow inherits Window {
                         padding-right: 9px;
                         spacing: 7px;
                         alignment: center;
-                        Ico { d: Icons.limit; sz: 15px; tint: Tokens.txt2; }
+                        Ico { d: Icons.limit; sz: 14px; tint: Tokens.txt2; }
                         Text { text: root.ar ? "الحد" : "Limit"; color: Tokens.txt; font-size: 13px; vertical-alignment: center; }
                         Switch {
                             on <=> root.limit-on;
@@ -1819,7 +1810,7 @@ export component MainWindow inherits Window {
                     background: pb.has-hover ? Tokens.hover : Tokens.surf;
                     border-width: 1px;
                     border-color: Tokens.brd;
-                    Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.tune; sz: 16px; tint: Tokens.txt; }
+                    Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.tune; sz: 15px; tint: Tokens.txt; }
                     pb := TouchArea { mouse-cursor: pointer; clicked => { root.settings-open = true; } }
                 }
             }
@@ -1951,10 +1942,9 @@ export component MainWindow inherits Window {
                             border-width: 1px;
                             border-color: sbx.has-focus ? Tokens.ind : Tokens.brd;
                             HorizontalLayout {
-                                padding-left: 9px;
-                                padding-right: 9px;
-                                spacing: 6px;
-                                alignment: center;
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 7px;
                                 Ico { d: Icons.search2; sz: 14px; tint: Tokens.txt2; }
                                 sbx := TextInput {
                                     horizontal-stretch: 1;
@@ -1970,9 +1960,9 @@ export component MainWindow inherits Window {
                                 y: 0px;
                                 height: parent.height;
                                 width: parent.width - 38px;
-                                text: root.ar ? "بحث" : "Search";
+                                text: root.ar ? "ابحث في التحميلات..." : "Search downloads...";
                                 color: Tokens.muted;
-                                font-size: 13px;
+                                font-size: 12.5px;
                                 vertical-alignment: center;
                                 overflow: elide;
                                 visible: sbx.text == "";
@@ -1990,7 +1980,7 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px;
                                 SegBtn { label: root.ar ? "الكل" : "All"; active: root.status-filter == 0; clicked => { root.set-status(0); } }
-                                SegBtn { label: root.ar ? "غير مكتمل" : "Not done"; active: root.status-filter == 1; clicked => { root.set-status(1); } }
+                                SegBtn { label: root.ar ? "نشط" : "Active"; active: root.status-filter == 1; clicked => { root.set-status(1); } }
                                 SegBtn { label: root.ar ? "مكتمل" : "Done"; active: root.status-filter == 2; clicked => { root.set-status(2); } }
                             }
                         }
@@ -2088,14 +2078,14 @@ export component MainWindow inherits Window {
                                 background: transparent;
                                 clip: true;
                                 Rectangle {
-                                    x: 1px;
-                                    y: 1px;
-                                    width: parent.width - 2px;
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
                                     height: 54px;
-                                    border-radius: 13px;
+                                    border-radius: 14px;
                                     background: Tokens.thead;
                                 }
-                                Rectangle { x: 1px; y: parent.height - 1px; width: parent.width - 2px; height: 1px; background: Tokens.line; }
+                                Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Tokens.line; }
                                 HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
@@ -2178,7 +2168,19 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
-                    }
+                    
+                        // the frame is redrawn on top so the header tint cannot cover it
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            border-radius: 14px;
+                            border-width: 1px;
+                            border-color: Tokens.brd;
+                            background: transparent;
+                        }
+}
 
                     // paste dock
                     Rectangle {
