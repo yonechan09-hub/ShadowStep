@@ -11,7 +11,9 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      SS_VERSION: 1.0.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -27,21 +29,45 @@ jobs:
       - name: Build (release)
         run: cargo build --release --locked
 
-      - name: Package exe + extension
+      - name: Portable zip
         shell: pwsh
         run: |
-          $out = "ShadowStep-windows-x64"
+          $out = "portable/ShadowStep"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item "target/release/shadowstep.exe" "$out/shadowstep.exe"
-          Copy-Item "README.md" "$out/README.md"
+          Copy-Item "README.md", "THIRD_PARTY_NOTICES.md" $out
           Copy-Item -Recurse "extension" "$out/extension"
-          Compress-Archive -Path "$out/*" -DestinationPath "ShadowStep-windows-x64.zip" -Force
-          Get-Item "ShadowStep-windows-x64.zip" | Select-Object Name, Length
+          Copy-Item -Recurse "licenses" "$out/licenses"
+          Compress-Archive -Path "portable/ShadowStep/*" -DestinationPath "ShadowStep-portable-win64.zip" -Force
 
-      - name: Upload artifact
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: Installer (setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+          & $iscc "/DAppVer=$env:SS_VERSION" "installer\shadowstep.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+
+      - name: Show what was built
+        shell: pwsh
+        run: Get-ChildItem -Path . -Filter "ShadowStep-*" | Select-Object Name, Length
+
+      - name: Upload portable
         uses: actions/upload-artifact@v4
         with:
-          name: ShadowStep-windows-x64
-          path: ShadowStep-windows-x64.zip
+          name: ShadowStep-portable-win64
+          path: ShadowStep-portable-win64.zip
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShadowStep-setup-win64
+          path: installer/Output/ShadowStep-setup-win64.exe
           if-no-files-found: error
           retention-days: 90
