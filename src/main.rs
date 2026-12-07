@@ -580,14 +580,10 @@ fn copy_to_clipboard(text: &str) {
 /// Names of the queues in the sidebar panel and in the right-click menu, and where new downloads go.
 fn refresh_queues(u: &MainWindow, m: &Arc<Manager>, sel: i64) {
     let qs = m.queues();
-    let all = ("All queues").to_string();
-    let name = if sel == 0 {
-        all
-    } else {
-        qs.iter().find(|q| q.id == sel).map(|q| qname(q.id, &q.name)).unwrap_or(all)
-    };
-    u.set_queue_name(name.into());
-    let rows: Vec<QueueRow> = qs.iter().map(|q| QueueRow { id: q.id as i32, name: qname(q.id, &q.name).into() }).collect();
+    let rows: Vec<QueueRow> = qs
+        .iter()
+        .map(|q| QueueRow { id: q.id as i32, name: qname(q.id, &q.name).into(), parallel: q.parallel as i32 })
+        .collect();
     u.set_queues(ModelRc::new(VecModel::from(rows)));
     m.set_cur_queue(if sel == 0 { 1 } else { sel });
 }
@@ -1857,23 +1853,9 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     // ---- queues
     {
         let m = mgr.clone();
-        let w = ui.as_weak();
-        let sel = qsel.clone();
-        ui.on_queue_next(move || {
-            let ids: Vec<i64> = std::iter::once(0).chain(m.queues().iter().map(|q| q.id)).collect();
-            let pos = ids.iter().position(|x| *x == sel.get()).unwrap_or(0);
-            let next = ids[(pos + 1) % ids.len()];
-            sel.set(next);
-            if let Some(u) = w.upgrade() {
-                refresh_queues(&u, &m, next);
-            }
-        });
-    }
-    {
-        let m = mgr.clone();
-        let sel = qsel.clone();
-        ui.on_queue_start(move || {
-            let s = sel.get();
+        ui.on_queue_start(move |id: i32| {
+            // the queue the dialog has selected; 0 (a queue that does not exist yet) matches nothing
+            let s = id as i64;
             for it in m.snapshot() {
                 if !it.trashed.load(Relaxed) && (s == 0 || it.queue.load(Relaxed) == s) && matches!(it.status(), PAUSED | FAILED) {
                     m.start(&it);
@@ -1883,9 +1865,8 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     }
     {
         let m = mgr.clone();
-        let sel = qsel.clone();
-        ui.on_queue_stop(move || {
-            let s = sel.get();
+        ui.on_queue_stop(move |id: i32| {
+            let s = id as i64;
             for it in m.snapshot() {
                 if (s == 0 || it.queue.load(Relaxed) == s) && matches!(it.status(), QUEUED | DOWNLOADING) {
                     m.pause(&it);
@@ -1909,18 +1890,19 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let w = ui.as_weak();
-        let sel = qsel.clone();
         ui.on_queue_edit(move || {
-            let target = if sel.get() == 0 { 1 } else { sel.get() };
-            if let Some(q) = m.queues().into_iter().find(|q| q.id == target) {
-                if let Some(u) = w.upgrade() {
-                    u.set_qs_new(false);
-                    u.set_qs_id(q.id as i32);
-                    u.set_qs_name(q.name.into());
-                    u.set_qs_parallel(q.parallel as i32);
-                    u.set_qs_can_delete(q.id != 1);
-                    u.set_qs_open(true);
-                }
+            let Some(u) = w.upgrade() else { return };
+            let qs = m.queues();
+            // the queue the dialog was last on, if it still exists, otherwise the first one
+            let want = u.get_qs_id();
+            let q = qs.iter().find(|q| q.id as i32 == want).or_else(|| qs.first());
+            if let Some(q) = q {
+                u.set_qs_new(false);
+                u.set_qs_id(q.id as i32);
+                u.set_qs_name(q.name.clone().into());
+                u.set_qs_parallel(q.parallel as i32);
+                u.set_qs_can_delete(q.id != 1);
+                u.set_qs_open(true);
             }
         });
     }
@@ -1935,6 +1917,9 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 if u.get_qs_new() {
                     let id = m.add_queue(&name, par);
                     sel.set(id);
+                    u.set_qs_new(false);
+                    u.set_qs_id(id as i32);
+                    u.set_qs_can_delete(id != 1);
                 } else {
                     m.update_queue(u.get_qs_id() as i64, &name, par);
                 }

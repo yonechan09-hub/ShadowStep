@@ -49,6 +49,7 @@ export struct FileRow {
 export struct QueueRow {
     id: int,
     name: string,
+    parallel: int,   // how many downloads of this queue may run at once
 }
 
 // The whole palette. `dark` is the theme switch and `accent` recolours the indigo family
@@ -216,13 +217,14 @@ component GhostBtn inherits Rectangle {
     in property <bool> has-icon: false;
     in property <bool> danger: false;
     in property <length> h: 32px;
+    in property <bool> enabled: true;
     callback clicked();
     height: root.h;
     width: Math.max(96px, tx.preferred-width + (root.has-icon ? 54px : 32px));
     border-radius: Tokens.r-pill;
-    background: ta.has-hover ? Tokens.hover : Tokens.surf;
+    background: !root.enabled ? Tokens.pill : (ta.has-hover ? Tokens.hover : Tokens.surf);
     border-width: 1px;
-    border-color: ta.has-hover ? Tokens.brd2 : Tokens.brd;
+    border-color: !root.enabled ? Tokens.brd : (ta.has-hover ? Tokens.brd2 : Tokens.brd);
     HorizontalLayout {
         spacing: 6px;
         padding-left: 16px;
@@ -231,7 +233,7 @@ component GhostBtn inherits Rectangle {
         if root.has-icon : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: root.danger ? Tokens.rs : Tokens.txt2; } }
         tx := Text {
             text: root.label;
-            color: root.danger ? Tokens.rs : Tokens.txt;
+            color: !root.enabled ? Tokens.muted : (root.danger ? Tokens.rs : Tokens.txt);
             font-size: 13px;
             font-weight: 500;
             horizontal-alignment: center;
@@ -240,7 +242,7 @@ component GhostBtn inherits Rectangle {
             overflow: elide;
         }
     }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 component SolidBtn inherits Rectangle {
@@ -1803,7 +1805,6 @@ export component MainWindow inherits Window {
         }
     }
     in property <[QueueRow]> queues;
-    in property <string> queue-name: "All queues";
     in-out property <string> toast;
     in-out property <bool> drop-hover: false;
     in-out property <bool> cm-open: false;
@@ -1842,9 +1843,8 @@ export component MainWindow inherits Window {
     in-out property <int> qs-parallel: 1;
     callback menu-action(int, string);
     callback move-to-queue(int, int);
-    callback queue-next();
-    callback queue-start();
-    callback queue-stop();
+    callback queue-start(int);
+    callback queue-stop(int);
     callback queue-new();
     callback queue-edit();
     callback queue-save();
@@ -3415,7 +3415,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    // ---------- queue settings ----------
+    // ---------- queues: the list, the editor, and start / stop ----------
     Rectangle {
         x: 0px;
         y: 0px;
@@ -3425,8 +3425,8 @@ export component MainWindow inherits Window {
         background: Tokens.scrim;
         TouchArea { }
         Rectangle {
-            width: 460px;
-            height: 300px;
+            width: 520px;
+            height: 452px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: Tokens.r-dialog;
@@ -3435,10 +3435,70 @@ export component MainWindow inherits Window {
             border-color: Tokens.brd;
             VerticalLayout {
                 padding: 18px;
-                spacing: 9px;
-                Text { text: (root.qs-new ? "New queue" : "Edit queue"); color: Tokens.txt; font-size: 15px; font-weight: 700; }
-                Text { text: "Name"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
-                Field { text <=> root.qs-name; placeholder: "For example: Night downloads"; }
+                spacing: 8px;
+                Text { text: "Queues"; color: Tokens.txt; font-size: 15px; font-weight: 700; }
+                Text { text: "Pick a queue to edit it, or start and stop it from here."; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
+                // the queues themselves
+                Rectangle {
+                    height: 140px;
+                    border-radius: 10px;
+                    background: Tokens.field;
+                    border-width: 1px;
+                    border-color: Tokens.brd;
+                    Flickable {
+                        width: parent.width - 2px;
+                        height: parent.height - 2px;
+                        x: 1px;
+                        y: 1px;
+                        viewport-width: self.width;
+                        viewport-height: qlist.preferred-height + 8px;
+                        interactive: true;
+                        qlist := VerticalLayout {
+                            padding: 4px;
+                            spacing: 1px;
+                            for q in root.queues : Rectangle {
+                                height: 30px;
+                                border-radius: 7px;
+                                background: (q.id == root.qs-id && !root.qs-new) ? Tokens.ind-soft : (qh.has-hover ? Tokens.pill : transparent);
+                                // the tint alone is 16% indigo and reads as nothing; the bar marks the row
+                                if q.id == root.qs-id && !root.qs-new : Rectangle {
+                                    x: 0px;
+                                    y: 7px;
+                                    width: 3px;
+                                    height: parent.height - 14px;
+                                    border-radius: 2px;
+                                    background: Tokens.ind;
+                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    Text { text: q.name; color: (q.id == root.qs-id && !root.qs-new) ? Tokens.ind-text : Tokens.txt; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                    Text { text: "\{q.parallel} at a time"; color: Tokens.txt2; font-size: 11px; font-weight: 500; vertical-alignment: center; }
+                                }
+                                qh := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.qs-new = false;
+                                        root.qs-id = q.id;
+                                        root.qs-name = q.name;
+                                        root.qs-parallel = q.parallel;
+                                        root.qs-can-delete = q.id != 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    GhostBtn { label: "New queue"; h: 30px; clicked => { root.queue-new(); } }
+                    GhostBtn { label: "Start"; h: 30px; has-icon: true; icon: Icons.play; enabled: !root.qs-new && root.qs-id > 0; clicked => { root.queue-start(root.qs-id); } }
+                    GhostBtn { label: "Stop"; h: 30px; has-icon: true; icon: Icons.pause; enabled: !root.qs-new && root.qs-id > 0; clicked => { root.queue-stop(root.qs-id); } }
+                }
+                Rectangle { height: 1px; background: Tokens.line; }
+                Text { text: (root.qs-new ? "New queue" : "This queue"); color: Tokens.txt2; font-size: 12px; font-weight: 600; }
+                Field { text <=> root.qs-name; placeholder: "For example: Night downloads"; enabled: root.qs-id > 0 || root.qs-new; }
                 Text { text: "Downloads running at the same time"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                 HorizontalLayout {
                     alignment: start;
@@ -3455,7 +3515,7 @@ export component MainWindow inherits Window {
                     GhostBtn { label: "Delete queue"; danger: true; visible: root.qs-can-delete; clicked => { root.queue-delete(); root.qs-open = false; } }
                     Rectangle { horizontal-stretch: 1; }
                     GhostBtn { label: "Cancel"; clicked => { root.qs-open = false; } }
-                    SolidBtn { label: "Save"; clicked => { root.queue-save(); root.qs-open = false; } }
+                    SolidBtn { label: "Save"; enabled: root.qs-id > 0 || root.qs-new; clicked => { root.queue-save(); root.qs-open = false; } }
                 }
             }
         }
