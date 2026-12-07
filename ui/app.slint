@@ -3238,7 +3238,7 @@ export component MainWindow inherits Window {
                     Pill { label: "3"; hot: root.qs-parallel == 3; clicked => { root.qs-parallel = 3; } }
                     Pill { label: "5"; hot: root.qs-parallel == 5; clicked => { root.qs-parallel = 5; } }
                 }
-                Text { text: "Downloads in this queue run one at a time, in order, and Priority + / - on a download changes that order."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
+                Text { text: "Downloads in this queue run in order; set 1 to run them one at a time, and use Priority + / - to change the order."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 8px;
