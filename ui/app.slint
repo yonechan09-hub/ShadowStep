@@ -55,7 +55,7 @@ export struct QueueRow {
 }
 
 // The whole palette. `dark` is the theme switch and `accent` recolours the indigo family
-// (Settings > Accent): 0 red, 1 indigo (default), 2 purple, 3 amber, 4 pink, 5 slate.
+// (Settings > Accent): 0 emerald, 1 indigo (default), 2 amber, 3 rose, 4 cyan, 5 slate.
 global Tokens {
     in-out property <bool> dark: false;
     in-out property <int> accent: 1;
@@ -82,12 +82,20 @@ global Tokens {
     out property <color> pri-hi: Tokens.dark ? #FFFFFF : #2E2E34;
     out property <color> on-pri: Tokens.dark ? #121214 : #FFFFFF;
     // accent (indigo by default)
-    out property <color> ind: Tokens.accent == 0 ? (Tokens.dark ? #34D399 : #059669) : (Tokens.accent == 2 ? (Tokens.dark ? #FBBF24 : #D97706) : (Tokens.accent == 3 ? (Tokens.dark ? #FB7185 : #E11D48) : (Tokens.accent == 4 ? (Tokens.dark ? #38BDF8 : #0284C7) : (Tokens.accent == 5 ? (Tokens.dark ? #F4F4F5 : #18181B) : (Tokens.dark ? #6366F1 : #4F46E5)))));
+    out property <color> ind: Tokens.accent == 0 ? (Tokens.dark ? #34D399 : #059669) : (Tokens.accent == 2 ? (Tokens.dark ? #FBBF24 : #D97706) : (Tokens.accent == 3 ? (Tokens.dark ? #FB7185 : #E11D48) : (Tokens.accent == 4 ? (Tokens.dark ? #38BDF8 : #0284C7) : (Tokens.accent == 5 ? (Tokens.dark ? #F4F4F5 : #18181B) : (Tokens.dark ? #5D5FF0 : #4F46E5)))));
     out property <color> ind-soft: Tokens.ind.transparentize(Tokens.dark ? 0.84 : 0.9);
     // the accent as text: a lighter step in dark mode so it clears 4.5:1 on dark surfaces
-    out property <color> ind-text: !Tokens.dark ? Tokens.ind : (Tokens.accent == 0 ? #6EE7B7 : (Tokens.accent == 2 ? #FCD34D : (Tokens.accent == 3 ? #FDA4AF : (Tokens.accent == 4 ? #7DD3FC : (Tokens.accent == 5 ? #F4F4F5 : #A5B4FC)))));
+    out property <color> ind-text: !Tokens.dark
+        ? (Tokens.accent == 0 ? #047857 : (Tokens.accent == 2 ? #92400E : (Tokens.accent == 3 ? #BE123C : (Tokens.accent == 4 ? #0369A1 : Tokens.ind))))
+        : (Tokens.accent == 0 ? #6EE7B7 : (Tokens.accent == 2 ? #FCD34D : (Tokens.accent == 3 ? #FDA4AF : (Tokens.accent == 4 ? #7DD3FC : (Tokens.accent == 5 ? #F4F4F5 : #A5B4FC)))));
     // text on top of the accent: dark when the accent is light (slate in dark mode), white otherwise
-    out property <color> on-ind: (Tokens.accent == 5 && Tokens.dark) ? #121214 : #FFFFFF;
+    out property <color> on-ind:
+        (Tokens.accent == 0 ? #0B0B0D
+         : Tokens.accent == 1 ? #FFFFFF
+         : Tokens.accent == 2 ? #0B0B0D
+         : Tokens.accent == 3 ? (Tokens.dark ? #0B0B0D : #FFFFFF)
+         : Tokens.accent == 4 ? #0B0B0D
+         : (Tokens.dark ? #0B0B0D : #FFFFFF));
     // emerald (done, live numbers), amber (paused, archives), rose (failed, media)
     out property <color> em: Tokens.dark ? #22C55E : #16A34A;
     out property <color> em-text: Tokens.dark ? #22C55E : #15803D;
@@ -1739,7 +1747,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                TopPill { label: root.ar ? "تحميل جديد" : "New download"; h: 30px; has-icon: true; icon: Icons.plus; icon-tint: Tokens.ind; clicked => { root.dlg-open = true; } }
+                TopPill { label: root.ar ? "تحميل جديد" : "New download"; h: 30px; has-icon: true; icon: Icons.plus; icon-tint: Tokens.ind-text; clicked => { root.dlg-open = true; } }
 
                 Rectangle { horizontal-stretch: 1; min-width: 0px; }
 
@@ -2124,37 +2132,37 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         horizontal-stretch: 1;
                                         min-width: root.narrow ? 110px : 170px;
-                                        Text { text: root.ar ? "الاسم" : "Name"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "الاسم" : "Name"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     HorizontalLayout {
                                         width: 200px;
                                         padding-left: 12px;
-                                        Text { text: root.ar ? "الحالة / التقدم" : "Status / Progress"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "الحالة / التقدم" : "Status / Progress"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     HorizontalLayout {
                                         width: 150px;
                                         padding-left: 12px;
-                                        Text { text: root.ar ? "السرعة" : "Speed"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "السرعة" : "Speed"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     HorizontalLayout {
                                         width: 142px;
                                         padding-left: 12px;
-                                        Text { text: root.ar ? "الحجم" : "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "الحجم" : "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     if !root.narrow : HorizontalLayout {
                                         width: 143px;
                                         padding-left: 12px;
-                                        Text { text: root.ar ? "الأقران / الجودة" : "Peers / Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "الأقران / الجودة" : "Peers / Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     if !root.narrow : HorizontalLayout {
                                         width: 150px;
                                         padding-left: 12px;
-                                        Text { text: root.ar ? "الوقت" : "ETA"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: root.ar ? "الوقت" : "ETA"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                     }
                                 }
                             }
@@ -2428,7 +2436,7 @@ export component MainWindow inherits Window {
                 spacing: 12px;
                 HorizontalLayout {
                     spacing: 10px;
-                    Text { text: root.ar ? "الإعدادات" : "Shadowstep Engine"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: root.ar ? "الإعدادات" : "Settings"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                     GhostBtn { label: root.ar ? "عن البرنامج" : "About"; h: 26px; clicked => { root.about-open = true; } }
                     IconBtn { d: Icons.close; clicked => { root.accent-kind = root.accent-saved; root.settings-open = false; } }
                 }
@@ -2517,16 +2525,16 @@ export component MainWindow inherits Window {
                                 clicked => { root.dark-mode = true; root.theme-changed(1); }
                             }
                             Rectangle { width: 10px; }
-                            AccentPill { swatch: #E5484D; label: root.ar ? "أحمر" : "Red"; hot: root.accent-kind == 0; clicked => { root.accent-kind = 0; } }
-                            AccentPill { swatch: #4F46E5; label: root.ar ? "أنديجو" : "Indigo"; hot: root.accent-kind == 1; clicked => { root.accent-kind = 1; } }
-                            AccentPill { swatch: #7C3AED; label: root.ar ? "بنفسجي" : "Purple"; hot: root.accent-kind == 2; clicked => { root.accent-kind = 2; } }
+                            AccentPill { swatch: Tokens.dark ? #34D399 : #059669; label: root.ar ? "زمردي" : "Emerald"; hot: root.accent-kind == 0; clicked => { root.accent-kind = 0; } }
+                            AccentPill { swatch: Tokens.dark ? #5D5FF0 : #4F46E5; label: root.ar ? "أنديجو" : "Indigo"; hot: root.accent-kind == 1; clicked => { root.accent-kind = 1; } }
+                            AccentPill { swatch: Tokens.dark ? #FBBF24 : #D97706; label: root.ar ? "عسلي" : "Amber"; hot: root.accent-kind == 2; clicked => { root.accent-kind = 2; } }
                         }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
-                            AccentPill { swatch: #D97706; label: root.ar ? "عسلي" : "Amber"; hot: root.accent-kind == 3; clicked => { root.accent-kind = 3; } }
-                            AccentPill { swatch: #DB2777; label: root.ar ? "وردي" : "Pink"; hot: root.accent-kind == 4; clicked => { root.accent-kind = 4; } }
-                            AccentPill { swatch: #52525B; label: root.ar ? "رمادي" : "Slate"; hot: root.accent-kind == 5; clicked => { root.accent-kind = 5; } }
+                            AccentPill { swatch: Tokens.dark ? #FB7185 : #E11D48; label: root.ar ? "وردي" : "Rose"; hot: root.accent-kind == 3; clicked => { root.accent-kind = 3; } }
+                            AccentPill { swatch: Tokens.dark ? #38BDF8 : #0284C7; label: root.ar ? "سماوي" : "Cyan"; hot: root.accent-kind == 4; clicked => { root.accent-kind = 4; } }
+                            AccentPill { swatch: Tokens.dark ? #F4F4F5 : #18181B; label: root.ar ? "رمادي" : "Slate"; hot: root.accent-kind == 5; clicked => { root.accent-kind = 5; } }
                             Rectangle { width: 10px; }
                             Pill { label: "English"; hot: !root.ar; clicked => { root.ar = false; root.lang-changed(false); } }
                             Pill { label: "العربية"; family: "Cairo"; hot: root.ar; clicked => { root.ar = true; root.lang-changed(true); } }
