@@ -137,26 +137,26 @@
       );
     btn = document.createElement("div");
     btn.style.cssText =
-      "position:fixed;z-index:2147483647;display:none;border-radius:8px;background:#e11d2e;color:#fff;white-space:nowrap;" +
-      "font:700 12px 'Segoe UI',Arial,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.5);user-select:none";
+      "position:fixed;z-index:2147483647;display:none;border-radius:10px;background:#141416;color:#fff;white-space:nowrap;" +
+      "font:600 12px Manrope,system-ui,sans-serif;border:1px solid rgba(255,255,255,.14);box-shadow:0 6px 20px rgba(0,0,0,.45);user-select:none";
     lab = document.createElement("span");
     lab.textContent = LABEL;
-    lab.style.cssText = "display:inline-block;padding:6px 8px 6px 10px;cursor:pointer";
+    lab.style.cssText = "display:inline-block;padding:7px 9px 7px 11px;cursor:pointer;letter-spacing:.1px";
     press(lab, () => sendVideo(undefined));
     const arrow = document.createElement("span");
     arrow.textContent = "\u25BE";
     arrow.title = "Choose the quality for this download";
-    arrow.style.cssText = "display:inline-block;padding:6px 9px;cursor:pointer;border-left:1px solid rgba(255,255,255,.35)";
+    arrow.style.cssText = "display:inline-block;padding:7px 10px;cursor:pointer;color:rgba(255,255,255,.75);border-left:1px solid rgba(255,255,255,.14)";
     press(arrow, () => { menu.style.display = menu.style.display === "block" ? "none" : "block"; });
     menu = document.createElement("div");
     menu.style.cssText =
-      "display:none;position:absolute;right:0;top:100%;margin-top:4px;min-width:120px;padding:4px;border-radius:8px;" +
-      "background:#121212;border:1px solid #2a2a2a;box-shadow:0 4px 14px rgba(0,0,0,.6)";
+      "display:none;position:absolute;right:0;top:100%;margin-top:6px;min-width:128px;padding:5px;border-radius:12px;" +
+      "background:#222227;border:1px solid #2E2E35;box-shadow:0 14px 34px rgba(0,0,0,.5)";
     for (const [name, vq] of QUALITIES) {
       const it = document.createElement("div");
       it.textContent = name;
-      it.style.cssText = "padding:6px 10px;border-radius:6px;cursor:pointer;color:#f3f3f3;font-weight:600";
-      it.addEventListener("mouseenter", () => { it.style.background = "#e11d2e"; });
+      it.style.cssText = "padding:7px 11px;border-radius:8px;cursor:pointer;color:#F3F3F5;font:600 12px Manrope,system-ui,sans-serif";
+      it.addEventListener("mouseenter", () => { it.style.background = "#5D5FF0"; });
       it.addEventListener("mouseleave", () => { it.style.background = "transparent"; });
       press(it, () => sendVideo(vq));
       menu.appendChild(it);
@@ -264,14 +264,14 @@
     zone.textContent = "\u2193 Drop here to download with ShadowStep";
     zone.style.cssText =
       "position:fixed;right:16px;top:16px;z-index:2147483647;display:none;width:260px;padding:22px 14px;border-radius:14px;" +
-      "border:2px dashed #fff;background:#e11d2e;color:#fff;font:700 14px 'Segoe UI',Arial,sans-serif;text-align:center;" +
-      "box-shadow:0 6px 24px rgba(0,0,0,.6)";
+      "border:2px dashed #5D5FF0;background:rgba(20,20,22,.92);color:#F3F3F5;font:600 13px Manrope,system-ui,sans-serif;text-align:center;" +
+      "box-shadow:0 14px 34px rgba(0,0,0,.5)";
     zone.addEventListener("dragover", (e) => {
       e.preventDefault();
       try { e.dataTransfer.dropEffect = "copy"; } catch (err) {}
-      zone.style.background = "#ff3b4d";
+      zone.style.background = "rgba(93,95,240,.22)";
     });
-    zone.addEventListener("dragleave", () => { zone.style.background = "#e11d2e"; });
+    zone.addEventListener("dragleave", () => { zone.style.background = "rgba(20,20,22,.92)"; });
     zone.addEventListener(
       "drop",
       (e) => {
@@ -295,7 +295,7 @@
       if (a) {
         const z = ensureZone();
         z.style.display = "block";
-        z.style.background = "#e11d2e";
+        z.style.background = "rgba(20,20,22,.92)";
       }
     },
     true

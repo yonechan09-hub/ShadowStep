@@ -214,7 +214,7 @@ function badge(text) {
   try {
     const act = api.action ?? api.browserAction;
     act.setBadgeText({ text });
-    act.setBadgeBackgroundColor({ color: "#e11d2e" });
+    act.setBadgeBackgroundColor({ color: "#4F46E5" });
     setTimeout(() => act.setBadgeText({ text: "" }), 2500);
   } catch (e) {}
 }

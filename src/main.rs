@@ -160,6 +160,7 @@ struct Settings {
     vq: i32,
     lang_ar: bool,
     accent: i32,
+    theme: i32,
     bt_peers: i32,
     done_win: bool,
     toast: bool,
@@ -200,6 +201,7 @@ fn load_settings(dir: &Path) -> Settings {
         vq: n("vq", 0).clamp(0, 4) as i32,
         lang_ar: false,
         accent: n("accent", 0).clamp(0, 5) as i32,
+        theme: n("theme", 1).clamp(1, 2) as i32,
         bt_peers: n("bt_peers", 150).clamp(10, 500) as i32,
         done_win: v.get("done_win").and_then(|x| x.as_bool()).unwrap_or(true),
         toast: v.get("toast").and_then(|x| x.as_bool()).unwrap_or(true),
@@ -227,6 +229,8 @@ fn push_settings(u: &MainWindow, s: &Settings, default_dir: &Path, tmp_default: 
     u.set_opt_vq(s.vq);
     u.set_accent_kind(s.accent);
     u.set_accent_saved(s.accent);
+    u.set_theme_pref(s.theme);
+    u.set_dark_mode(s.theme == 2);
     u.set_bt_peers(s.bt_peers);
     u.set_opt_donewin(s.done_win);
     u.set_opt_toast(s.toast);
@@ -259,6 +263,20 @@ fn apply_settings(m: &Arc<Manager>, u: &MainWindow) {
     m.set_schedule(parse_hhmm(u.get_sched_start().as_str()), parse_hhmm(u.get_sched_stop().as_str()));
 }
 
+/// The type a download belongs to: 1 HTTP/file, 2 torrent, 3 video, 4 image gallery.
+/// The sidebar counters and the type filters both call this, so they cannot disagree.
+fn ttype_of(torrent: bool, gallery: bool, media: bool) -> i32 {
+    if torrent {
+        2
+    } else if gallery {
+        4
+    } else if media {
+        3
+    } else {
+        1
+    }
+}
+
 fn save_settings(dir: &Path, u: &MainWindow) {
     let j = serde_json::json!({
         "dir": u.get_folder_text().to_string(),
@@ -279,6 +297,7 @@ fn save_settings(dir: &Path, u: &MainWindow) {
         "vq": u.get_opt_vq(),
         "lang": "en",
         "accent": u.get_accent_kind(),
+        "theme": u.get_theme_pref(),
         "bt_peers": u.get_bt_peers(),
         "done_win": u.get_opt_donewin(),
         "toast": u.get_opt_toast(),
@@ -1110,74 +1129,6 @@ struct Ctx {
 
 type UiSlot = Rc<RefCell<Option<(MainWindow, Rc<VecModel<Row>>)>>>;
 
-thread_local! {
-    /// The What's new window, kept alive while it is on screen: (version, window).
-    static UPD_WIN: RefCell<Option<(String, WhatsNewWindow)>> = RefCell::new(None);
-}
-
-/// Open the What's new window for the version the update check found: the whole release body, scrollable,
-/// with Download & install / Later / Don't show this again.
-fn show_whatsnew(dir: &Path, st: &Arc<update::State>, ar: bool, accent: i32) {
-    let Some(info) = st.info.lock().ok().and_then(|g| g.clone()) else { return };
-    let mut back = false;
-    UPD_WIN.with(|s| {
-        if let Some((v, w)) = s.borrow().as_ref() {
-            if *v == info.version {
-                let _ = w.show();
-                back = true;
-            }
-        }
-    });
-    if back {
-        return;
-    }
-    let Ok(w) = WhatsNewWindow::new() else { return };
-    w.set_accent_kind(accent);
-    w.set_heading(if ar {
-        format!("What is new in {}", info.version)
-    } else {
-        format!("What's new in v{}", info.version)
-    }
-    .into());
-    w.set_win_title("Update available".into());
-    w.set_notes(info.notes_full.clone().into());
-    {
-        let (d, s) = (dir.to_path_buf(), st.clone());
-        let ww = w.as_weak();
-        w.on_install(move || {
-            if let Some(u) = ww.upgrade() {
-                let _ = u.hide();
-            }
-            let (d, s) = (d.clone(), s.clone());
-            std::thread::spawn(move || update::install(d, s));
-        });
-    }
-    {
-        let ww = w.as_weak();
-        w.on_later(move || {
-            if let Some(u) = ww.upgrade() {
-                let _ = u.hide();
-            }
-        });
-    }
-    {
-        let d = dir.to_path_buf();
-        let ww = w.as_weak();
-        w.on_never(move || {
-            update::set_show_window(&d, false);
-            if let Some(u) = ww.upgrade() {
-                let _ = u.hide();
-            }
-        });
-    }
-    UPD_WIN.with(|s| *s.borrow_mut() = Some((info.version.clone(), w)));
-    UPD_WIN.with(|s| {
-        if let Some((_, w)) = s.borrow().as_ref() {
-            let _ = w.show();
-        }
-    });
-}
-
 /// Ids of the downloads whose check box is ticked.
 fn selected_ids(md: &VecModel<Row>) -> Vec<i64> {
     (0..md.row_count()).filter_map(|i| md.row_data(i)).filter(|r| r.sel).map(|r| r.id as i64).collect()
@@ -1240,6 +1191,13 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 u.set_upd_show(false);
             }
         });
+        let d = ctx.appdata.clone();
+        let w = ui.as_weak();
+        ui.on_theme_changed(move |_| {
+            if let Some(u) = w.upgrade() {
+                save_settings(&d, &u);
+            }
+        });
         let st = ctx.upd.clone();
         let d = ctx.appdata.clone();
         let w = ui.as_weak();
@@ -1249,12 +1207,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             if let Some(u) = w.upgrade() {
                 u.set_upd_show(false);
             }
-        });
-        let d = ctx.appdata.clone();
-        let st = ctx.upd.clone();
-        let (ar, acc) = (ctx.ar.clone(), ctx.accent.clone());
-        ui.on_upd_open(move || {
-            show_whatsnew(&d, &st, ar.get(), acc.get());
         });
     }
 
@@ -1618,6 +1570,8 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let ar = ar.clone();
+        let accent = accent_cell.clone();
+        let wins = wins.clone();
         let w = ui.as_weak();
         ui.on_menu_action(move |id, action: SharedString| {
             let Some(it) = m.get(id as i64) else { return };
@@ -1686,6 +1640,8 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                     toast(("Restored").to_string());
                 }
                 "delete-files" => m.remove_files(id as i64),
+                // the toolbar's Progress button: the per-download progress window
+                "progress" => open_progress(&m, &wins, id as i64, a, accent.get()),
                 "remove" => m.remove(id as i64),
                 _ => {}
             }
@@ -2166,17 +2122,10 @@ fn main() -> anyhow::Result<()> {
                     let pending = ctx.upd.info.lock().ok().and_then(|g| g.clone());
                     if let Some(i) = pending {
                         if !w.get_upd_show() {
-                            let txt = if ar {
-                                format!("Version {} is available - you have {}", i.version, env!("CARGO_PKG_VERSION"))
-                            } else {
-                                format!("Version {} is available — you have {}", i.version, env!("CARGO_PKG_VERSION"))
-                            };
+                            let txt = format!("Update {}", i.version);
                             w.set_upd_text(txt.into());
                             w.set_upd_notes(i.notes.clone().into());
                             w.set_upd_show(true);
-                        }
-                        if update::show_window(&ctx.appdata) && !ctx.upd.win_shown.swap(true, Relaxed) {
-                            show_whatsnew(&ctx.appdata, &ctx.upd, ar, accent.get());
                         }
                     }
                 }
@@ -2291,6 +2240,7 @@ fn main() -> anyhow::Result<()> {
             let mut active = 0;
             let (mut n_all, mut n_busy, mut n_done, mut n_paused, mut n_paused_only) = (0, 0, 0, 0, 0);
             let mut n_trash = 0;
+            let (mut n_http, mut n_torrent, mut n_video, mut n_gallery) = (0, 0, 0, 0);
             let mut new_done = false;
             let mut new_done_ids: Vec<i64> = Vec::new();
             let mut new_done_names: Vec<String> = Vec::new();
@@ -2410,6 +2360,15 @@ fn main() -> anyhow::Result<()> {
                 if !render_ui {
                     continue;
                 }
+                // the sidebar counts every live download, whatever filter is on
+                if !trashed {
+                    match ttype_of(it.torrent, it.gallery, it.media) {
+                        2 => n_torrent += 1,
+                        4 => n_gallery += 1,
+                        3 => n_video += 1,
+                        _ => n_http += 1,
+                    }
+                }
                 let show = (if trashed {
                     fsel == 4
                 } else {
@@ -2418,6 +2377,11 @@ fn main() -> anyhow::Result<()> {
                             1 => matches!(st, QUEUED | DOWNLOADING | ASSEMBLING),
                             2 => st == COMPLETED,
                             3 => matches!(st, PAUSED | FAILED),
+                            // the type filters, through the same classification the counters use
+                            5 => ttype_of(it.torrent, it.gallery, it.media) == 1,
+                            7 => ttype_of(it.torrent, it.gallery, it.media) == 3,
+                            8 => ttype_of(it.torrent, it.gallery, it.media) == 4,
+                            9 => ttype_of(it.torrent, it.gallery, it.media) == 2,
                             _ => true,
                         }
                 }) && (qsel_v == 0 || it.queue.load(Relaxed) == qsel_v)
@@ -2625,6 +2589,7 @@ fn main() -> anyhow::Result<()> {
                     ("Idle").to_string()
                 };
                 u.set_footer(format!("{}\n{}", line, ext).into());
+                u.set_bridge_ok(api_ok);
                 let (spd_num, spd_unit) = speed_parts(total_speed);
                 u.set_speed_text(spd_num.into());
                 u.set_speed_unit(spd_unit.into());
@@ -2634,6 +2599,10 @@ fn main() -> anyhow::Result<()> {
                 u.set_active_count(active);
                 u.set_card_n(card_n);
                 u.set_count_all(n_all);
+                u.set_count_http(n_http);
+                u.set_count_torrents(n_torrent);
+                u.set_count_video(n_video);
+                u.set_count_gallery(n_gallery);
                 u.set_count_active(n_busy);
                 u.set_count_done(n_done);
                 u.set_count_paused(n_paused);

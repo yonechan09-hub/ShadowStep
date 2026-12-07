@@ -33,7 +33,7 @@ async function loadMedia() {
   if (/^https?:\/\/([a-z0-9-]+\.)*(youtube\.com|youtu\.be)\//i.test(tab.url || "")) {
     const vb = $("vid");
     vb.style.display = "block";
-    $("vqrow").style.display = "flex";
+    $("vqcard").style.display = "flex";
     vb.onclick = async () => {
       vb.disabled = true;
       let r = null;
