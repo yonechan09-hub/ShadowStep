@@ -6,7 +6,9 @@
 
 **A small, fast download manager for Windows.** HTTP downloads, torrents, video sites and image galleries in one quiet window, with a browser extension that takes over the browser's downloads.
 
-<img src="docs/screenshots/main.png" width="860" alt="ShadowStep main window">
+<img src="docs/screenshots/main.png" width="860" alt="ShadowStep main window, light theme">
+
+<img src="docs/screenshots/main-dark.png" width="860" alt="ShadowStep main window, dark theme">
 
 </div>
 
@@ -38,16 +40,12 @@ request to the public GitHub API, so the app needs to be able to reach `api.gith
 ### Downloads
 HTTP/HTTPS downloads with resume, several connections per file, queues, a global or per-download speed limit, and start/stop schedules.
 
-<img src="docs/screenshots/new-download.png" width="820" alt="New download window">
+<img src="docs/screenshots/new-download.png" width="800" alt="New download window">
 
 ### Torrents
 Magnet links and `.torrent` files through aria2. Pick the files before the download starts, watch seeds, peers, upload speed, total uploaded and ratio, and add your own tracker URLs to a torrent.
 
-<img src="docs/screenshots/torrent-files.png" width="700" alt="Choosing the files of a torrent">
-
 A torrent that finds no peers first shows **Finding peers**, then **Stalled** when nothing is flowing. A stalled torrent keeps re-announcing in the background, gives its download slot to others, and returns to **Downloading** by itself when data arrives.
-
-<img src="docs/screenshots/progress.png" width="700" alt="Progress window of a torrent">
 
 ### Video sites
 YouTube and other yt-dlp sites, at the quality saved in Settings or picked for one download (Best, 1080p, 720p, 480p, audio only). The extension puts a small button over videos, and the right-click menu has "Download this page's video".
@@ -60,22 +58,16 @@ Chrome, Brave, Edge and Firefox. Browser downloads go to ShadowStep instead of t
 
 On Firefox the extension stops the request before Firefox starts a download of its own, so nothing appears in Firefox's download panel: the file goes straight to ShadowStep. If ShadowStep isn't running, nothing is stopped and Firefox downloads the file as usual.
 
-<img src="docs/screenshots/extension-overlay.png" width="820" alt="The ShadowStep button over a video, with the quality picker open">
-
 ### Look and feel
-Material You styling, six accent presets including a monochrome Onyx, and a full Arabic interface with right-to-left layout. Everything follows the accent colour you pick.
+Material You styling and six accent presets, including a monochrome Slate. Everything follows the accent colour you pick, in a light and a dark theme.
 
-<img src="docs/screenshots/settings.png" width="720" alt="Settings with the accent presets">
-
-<img src="docs/screenshots/main-onyx.png" width="860" alt="Onyx accent">
+<img src="docs/screenshots/settings-dark.png" width="760" alt="Settings, dark theme, with the accent presets">
 
 ### Small things that matter
 - Right-click any download for pause, speed limit, schedule and "delete with files".
 - A progress window per download, and a completed window when a file finishes.
 - Lives in the tray: with no window open it keeps downloading and uses a few MB of memory.
 - Portable mode, "start with Windows", and `shadowstep.exe <url or magnet>` from the command line.
-
-<img src="docs/screenshots/context-menu.png" width="860" alt="Right-click menu">
 
 ## Browser extension
 
@@ -88,8 +80,6 @@ Material You styling, six accent presets including a monochrome Onyx, and a full
 1. Open `about:debugging#/runtime/this-firefox`.
 2. "Load Temporary Add-on" and choose `extension/firefox/manifest.json`.
 3. Paste the token the same way.
-
-<img src="docs/screenshots/extension-popup.png" width="300" alt="The extension popup">
 
 Over a video the extension puts a small **↓ ShadowStep** button on the player. Click the label to send the video with the quality saved in Settings, or click the arrow to pick a quality for that one download (Best, 1080p, 720p, 480p, audio only); the label turns into **Sent ✓** when ShadowStep has taken it. Drag the button anywhere on the video and it stays there on every video and every visit; "Reset the button position" in the popup puts it back. The button only appears on YouTube, and the "Show the ↓ ShadowStep button over videos" switch turns it off.
 
@@ -115,7 +105,7 @@ An installed copy never writes into its own program folder.
 
 ## About the screenshots
 
-The images in `docs/screenshots` are rendered from the app's own Slint interface by a headless render harness, so they show the real layout, fonts and colours, but they are not screenshots of a Windows desktop. The two `extension-*.png` images are renders as well: the extension's own overlay script and popup running in a headless Chrome against a demo page, not captures from an installed Chrome with a real video site open.
+The images in `docs/screenshots` are rendered from the app's own Slint interface by a headless render harness, so they show the real layout, fonts and colours, but they are not screenshots of a Windows desktop.
 
 ## Licence
 
@@ -126,4 +116,3 @@ and the Rust crates) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.
 built with Slint under its Royalty-free Desktop, Mobile and Web Applications License 2.0; the
 attribution that licence asks for is the About dialog in the app (**Tools -> About ShadowStep**).
 
-<img src="docs/screenshots/about.png" width="460" alt="About ShadowStep, with the Slint attribution">
