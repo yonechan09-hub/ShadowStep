@@ -1211,6 +1211,19 @@ fn selected_ids(md: &VecModel<Row>) -> Vec<i64> {
     (0..md.row_count()).filter_map(|i| md.row_data(i)).filter(|r| r.sel).map(|r| r.id as i64).collect()
 }
 
+/// The rows a bulk action applies to: the ticked ones, or the row that was clicked when nothing is
+/// ticked, so Pause / Resume / Progress / Remove work without a check box.
+fn bulk_ids(md: &VecModel<Row>, clicked: i32) -> Vec<i64> {
+    let ticked = selected_ids(md);
+    if !ticked.is_empty() {
+        return ticked;
+    }
+    if clicked != 0 {
+        return vec![clicked as i64];
+    }
+    Vec::new()
+}
+
 fn sel_count_refresh(w: &slint::Weak<MainWindow>, md: &VecModel<Row>) {
     let n = selected_ids(md).len();
     if let Some(u) = w.upgrade() {
@@ -1757,7 +1770,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             match action.as_str() {
                 "sel-remove" | "sel-delete-files" => {
                     let files = action.as_str() == "sel-delete-files";
-                    for sid in selected_ids(&md) {
+                    for sid in bulk_ids(&md, id) {
                         if files {
                             m.remove_files(sid);
                         } else {
@@ -1820,8 +1833,10 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let md = model.clone();
+        let w = ui.as_weak();
         ui.on_sel_pause(move || {
-            for sid in selected_ids(&md) {
+            let clicked = w.upgrade().map(|u| u.get_sel_id()).unwrap_or(0);
+            for sid in bulk_ids(&md, clicked) {
                 if let Some(it) = m.get(sid) {
                     if matches!(it.status(), DOWNLOADING | QUEUED) {
                         m.pause(&it);
@@ -1837,9 +1852,11 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let ar = ar.clone();
         let accent = accent_cell.clone();
         let dark = dark_cell.clone();
+        let w = ui.as_weak();
         ui.on_sel_progress(move || {
             let a = ar.get();
-            for sid in selected_ids(&md) {
+            let clicked = w.upgrade().map(|u| u.get_sel_id()).unwrap_or(0);
+            for sid in bulk_ids(&md, clicked) {
                 open_progress(&m, &wins, sid, a, accent.get(), dark.get());
             }
         });
@@ -1847,8 +1864,10 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let md = model.clone();
+        let w = ui.as_weak();
         ui.on_sel_resume(move || {
-            for sid in selected_ids(&md) {
+            let clicked = w.upgrade().map(|u| u.get_sel_id()).unwrap_or(0);
+            for sid in bulk_ids(&md, clicked) {
                 if let Some(it) = m.get(sid) {
                     if matches!(it.status(), PAUSED | FAILED) && !it.trashed.load(Relaxed) {
                         m.start(&it);

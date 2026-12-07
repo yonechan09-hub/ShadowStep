@@ -2261,33 +2261,35 @@ export component MainWindow inherits Window {
                             label: "Resume";
                             has-icon: true;
                             icon: Icons.play2;
-                            enabled: root.sel-count > 0;
+                            enabled: root.sel-count > 0 || root.sel-id != 0;
                             clicked => { root.sel-resume(); }
                         }
                         TopPill {
                             label: "Pause";
                             has-icon: true;
                             icon: Icons.stop;
-                            enabled: root.sel-count > 0;
+                            enabled: root.sel-count > 0 || root.sel-id != 0;
                             clicked => { root.sel-pause(); }
                         }
                         TopPill {
                             label: "Progress";
                             has-icon: true;
                             icon: Icons.limit;
-                            enabled: root.sel-count > 0;
+                            enabled: root.sel-count > 0 || root.sel-id != 0;
                             clicked => { root.sel-progress(); }
                         }
                         TopPill {
                             label: "Remove";
                             has-icon: true;
                             icon: Icons.x2;
-                            enabled: root.sel-count > 0;
+                            enabled: root.sel-count > 0 || root.sel-id != 0;
                             clicked => {
-                                if (root.sel-count > 0) {
-                                    root.ask-confirm("DELETE SELECTED", "What to do with \{root.sel-count} items? \"Remove from list only\" keeps the files on your disk. \"Delete with files\" also deletes them from your disk (no undo).", "Delete with files", "sel-delete-files", 0);
-                                    root.cf-label2 = "Remove from list only";
-                                    root.cf-action2 = "sel-remove";
+                                if (root.sel-count > 0 || root.sel-id != 0) {
+                                    // the safe choice is the solid one: a bulk delete never defaults to
+                                    // wiping files off the disk
+                                    root.ask-confirm("DELETE SELECTED", "What to do with \{root.sel-count} items? \"Remove from list only\" keeps the files on your disk. \"Delete with files\" also deletes them from your disk (no undo).", "Remove from list only", "sel-remove", 0);
+                                    root.cf-label2 = "Delete with files";
+                                    root.cf-action2 = "sel-delete-files";
                                 }
                             }
                         }
