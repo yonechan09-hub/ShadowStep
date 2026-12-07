@@ -1280,7 +1280,12 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         ui.on_theme_changed(move |dark: i32| {
             dk.set(dark == 1); // the open detached windows pick it up on the next tick
             if let Some(u) = w.upgrade() {
-                save_settings(&d, &u);
+                // while Settings is open the change is only a preview: Cancel and the X take it
+                // back, and the file is written by Save. Elsewhere the theme change is the
+                // whole edit, so it still goes to disk straight away.
+                if !u.get_settings_open() {
+                    save_settings(&d, &u);
+                }
             }
         });
         let st = ctx.upd.clone();
@@ -1409,6 +1414,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 apply_settings(&m, &u);
                 save_settings(&data, &u);
                 u.set_accent_saved(u.get_accent_kind());
+                u.set_theme_saved(u.get_theme_pref());
                 accent_save.set(u.get_accent_kind());
                 set_startup(u.get_opt_startup());
                 set_magnet_handler(u.get_opt_magnet());

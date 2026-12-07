@@ -1630,6 +1630,9 @@ export component MainWindow inherits Window {
     // v2: the three-way theme switch (Auto follows the OS), the collapsible sidebar,
     // the status half of the filter, the inline speed cap and the "More" menu.
     in-out property <int> theme-pref: 1;
+    // what is on disk: Cancel and the X put the theme back to this, the same way they
+    // already put the accent back to accent-saved
+    in-out property <int> theme-saved: 1;
     in-out property <bool> system-dark: false;
     in-out property <bool> side-open: true;
     in-out property <bool> more-open: false;
@@ -2848,7 +2851,7 @@ export component MainWindow inherits Window {
                     padding-bottom: 12px;
                     Text { text: "Settings"; color: Tokens.txt; font-size: 15px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                     GhostBtn { label: "About"; h: 26px; clicked => { root.about-open = true; } }
-                    IconBtn { d: Icons.close; clicked => { root.accent-kind = root.accent-saved; root.settings-open = false; } }
+                    IconBtn { d: Icons.close; clicked => { root.accent-kind = root.accent-saved; root.theme-pref = root.theme-saved; root.apply-theme(); root.settings-open = false; } }
                 }
                 Rectangle { height: 1px; background: Tokens.brd; }
                 // 2. content: takes every pixel the header and footer leave, nothing sits under the footer
@@ -2948,8 +2951,8 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
-                            Pill { label: "Light"; hot: !root.dark-mode; clicked => { root.theme-pref = 1; root.dark-mode = false; root.theme-changed(0); } }
-                            Pill { label: "Dark"; hot: root.dark-mode; clicked => { root.theme-pref = 2; root.dark-mode = true; root.theme-changed(1); } }
+                            Pill { label: "Light"; hot: !root.dark-mode; clicked => { root.theme-pref = 1; root.apply-theme(); } }
+                            Pill { label: "Dark"; hot: root.dark-mode; clicked => { root.theme-pref = 2; root.apply-theme(); } }
                         }
                         HorizontalLayout {
                             alignment: start;
@@ -2988,8 +2991,8 @@ export component MainWindow inherits Window {
                     spacing: 8px;
                     padding: 16px;
                     Rectangle { horizontal-stretch: 1; }
-                    GhostBtn { label: "Cancel"; clicked => { root.accent-kind = root.accent-saved; root.settings-open = false; } }
-                    SolidBtn { label: "Save"; clicked => { root.save-settings(); root.settings-open = false; } }
+                    GhostBtn { label: "Cancel"; clicked => { root.accent-kind = root.accent-saved; root.theme-pref = root.theme-saved; root.apply-theme(); root.settings-open = false; } }
+                    SolidBtn { label: "Save"; clicked => { root.theme-saved = root.theme-pref; root.save-settings(); root.settings-open = false; } }
                 }
             }
             Rectangle {
@@ -3282,7 +3285,7 @@ export component MainWindow inherits Window {
             pcol := VerticalLayout {
                 padding: 6px;
                 spacing: 1px;
-                MenuRow { label: "Settings"; clicked => { root.prefs-open = false; root.settings-open = true; } }
+                MenuRow { label: "Settings"; clicked => { root.prefs-open = false; root.theme-saved = root.theme-pref; root.settings-open = true; } }
                 MenuRow { label: "About ShadowStep (Slint)"; clicked => { root.prefs-open = false; root.about-open = true; } }
             }
         }
