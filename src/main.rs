@@ -149,6 +149,7 @@ struct Settings {
     magnet: bool,
     popup: bool,
     vq: i32,
+    ui_enhance: bool,
     accent: i32,
     theme: i32,
     bt_peers: i32,
@@ -191,6 +192,7 @@ fn load_settings(dir: &Path) -> Settings {
         magnet: b("magnet"),
         popup: v.get("popup").and_then(|x| x.as_bool()).unwrap_or(true),
         vq: n("vq", 0).clamp(0, 4) as i32,
+        ui_enhance: v.get("ui_enhance").and_then(|x| x.as_bool()).unwrap_or(true),
         accent: n("accent", 0).clamp(0, 5) as i32,
         theme: n("theme", 1).clamp(1, 2) as i32,
         bt_peers: n("bt_peers", 150).clamp(10, 500) as i32,
@@ -227,6 +229,7 @@ fn push_settings(u: &MainWindow, s: &Settings, default_dir: &Path, tmp_default: 
     u.set_opt_donewin(s.done_win);
     u.set_opt_toast(s.toast);
     u.set_opt_btask(s.bt_ask);
+    u.set_opt_enhance(s.ui_enhance);
     u.set_sched_start(s.sched_start.clone().into());
     u.set_sched_stop(s.sched_stop.clone().into());
     apply_cols(u, &s.cols);
@@ -338,6 +341,7 @@ fn save_settings(dir: &Path, u: &MainWindow) {
         "magnet": u.get_opt_magnet(),
         "popup": u.get_opt_popup(),
         "vq": u.get_opt_vq(),
+        "ui_enhance": u.get_opt_enhance(),
         "lang": "en",
         "accent": u.get_accent_kind(),
         "theme": u.get_theme_pref(),
@@ -2097,6 +2101,16 @@ fn main() -> anyhow::Result<()> {
     let first_run = !appdata.join("settings.json").exists();
     let tray_start = std::env::args().any(|a| a == "--tray");
     let settings = load_settings(&appdata);
+    // The renderer is chosen once, before the first window exists: the GPU path when UI enhance is on,
+    // the software renderer otherwise. Asking for femtovg is not a promise that it exists: the winit
+    // backend creates the window through try_create_window_with_fallback_renderer, which falls back to
+    // the software renderer when the GPU one cannot start, so a machine without a usable GPU still runs.
+    if settings.ui_enhance {
+        let _ = slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .renderer_name("femtovg".into())
+            .select();
+    }
     let default_dir = settings.dir.clone().unwrap_or_else(|| home.join("Downloads").join("ShadowStep"));
     let proxy = if settings.proxy.trim().is_empty() { None } else { Some(settings.proxy.trim().to_string()) };
 
