@@ -1584,7 +1584,7 @@ export component MainWindow inherits Window {
     background: Tokens.bg;
     min-width: 1000px;
     min-height: 720px;
-    preferred-width: 1180px;
+    preferred-width: 1400px;
     preferred-height: 780px;
 
     // light / dark, driven straight from the setting (two-way with the palette)
@@ -1708,7 +1708,9 @@ export component MainWindow inherits Window {
     in-out property <bool> limit-pop-open: false;
     in-out property <string> limit-edit-num: "";
     in-out property <bool> limit-edit-mb: true;
-    property <bool> narrow: root.width < 1100px;
+    // the wide table needs 1368px of window (1087 of columns against 281 for the sidebar and padding),
+    // so anything under that must use the narrow layout instead of a wide one with clipped columns
+    property <bool> narrow: root.width < 1370px;
     // the download table's columns: the user drags the line between two headers to resize them.
     // cw-name is the floor of the Name column, which takes whatever width is left over.
     in-out property <length> cw-name: 170px;
