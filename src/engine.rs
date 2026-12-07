@@ -2040,7 +2040,7 @@ pub fn epoch_at(min: i32) -> i64 {
 /// the clock itself, so the minute shown is exactly the minute that was set (no rounding through "minutes from now").
 /// The day and the time a download finished, as the list's Completed column shows it: "07 Dec 2:24 PM".
 /// The time half is clock_text, so it reads exactly like a scheduled start or stop does.
-pub fn done_text(epoch: i64, ar: bool) -> String {
+pub fn done_text(epoch: i64) -> String {
     if epoch <= 0 {
         return String::new();
     }
@@ -2049,9 +2049,8 @@ pub fn done_text(epoch: i64, ar: bool) -> String {
     let offset = local_secs - (now % 86400) as i64;
     let (_, mo, d) = civil_from_days((epoch + offset).div_euclid(86400));
     let mon_en = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let mon_ar = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
-    let m = if ar { mon_ar[(mo - 1) as usize] } else { mon_en[(mo - 1) as usize] };
-    format!("{:02} {} {}", d, m, clock_text(epoch, ar))
+    let m = mon_en[(mo - 1) as usize];
+    format!("{:02} {} {}", d, m, clock_text(epoch))
 }
 
 /// Days since 1970-01-01 to (year, month, day), Howard Hinnant's civil_from_days.
@@ -2068,7 +2067,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-pub fn clock_text(epoch: i64, _ar: bool) -> String {
+pub fn clock_text(epoch: i64) -> String {
     let now = now_secs();
     let local_secs = (local_minute() as i64) * 60 + (now % 60) as i64; // seconds since local midnight
     let offset = local_secs - (now % 86400) as i64; // local offset in seconds
