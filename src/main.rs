@@ -2440,13 +2440,11 @@ fn main() -> anyhow::Result<()> {
                 // torrent has uploaded. It used to reuse the speed/eta string, which is why an HTTP
                 // row showed its own speed and progress in that column. Any other row leaves it blank.
                 let info = if it.torrent {
-                    format!(
-                        "{}S / {}P  ·  {} {}",
-                        it.seeds.load(Relaxed),
-                        it.peers.load(Relaxed),
-                        ("up").to_string(),
-                        fmt_size(it.uploaded.load(Relaxed) as f64)
-                    )
+                    // Compact on purpose: the wide layout's Peers cell is 143px and this must never
+                    // elide at that width, so no double spaces, no spaces around the slash, and a
+                    // whole number drops its ".0" (240.0 MB -> 240 MB).
+                    let up = fmt_size(it.uploaded.load(Relaxed) as f64).replace(".0 ", " ");
+                    format!("{}S/{}P · {} {}", it.seeds.load(Relaxed), it.peers.load(Relaxed), ("up").to_string(), up)
                 } else {
                     String::new()
                 };
