@@ -60,7 +60,7 @@ On Firefox the extension stops the request before Firefox starts a download of i
 
 
 ### Look and feel
-One flat, quiet design in light and dark: Manrope for text, JetBrains Mono for the numbers, hairline borders, and six accent presets including a monochrome Onyx. Everything follows the accent colour you pick.
+One flat, quiet design in light and dark: Manrope for text, JetBrains Mono for the numbers, hairline borders, and six accent presets (Emerald, Indigo, Amber, Rose, Cyan and Slate), the last one monochrome. Everything follows the accent colour you pick.
 
 <img src="docs/screenshots/settings.png" width="720" alt="Settings in dark mode with the accent presets">
 
