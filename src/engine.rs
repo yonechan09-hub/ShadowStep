@@ -84,6 +84,7 @@ pub struct Item {
     pub tmp_root: Mutex<PathBuf>, // temp folder it keeps its parts in (empty = the one in Settings)
     pub start_at: Mutex<i64>, // epoch secs to start it at (0 = none): set from the new-download window or the row menu
     pub stop_at: Mutex<i64>,  // epoch secs to pause it at (0 = none)
+    pub done_at: Mutex<i64>,  // epoch secs when it reached COMPLETED (0 = never): the list's "Completed" column
     pace: std::sync::Mutex<std::time::Instant>, // its own rate bucket, so one download's cap never paces another
     removed: AtomicBool,      // taken out of the list: must never start again
     slot: AtomicBool,    // holds a running slot right now
@@ -141,6 +142,7 @@ impl Item {
             tmp_root: Mutex::new(PathBuf::new()),
             start_at: Mutex::new(0),
             stop_at: Mutex::new(0),
+            done_at: Mutex::new(0),
             pace: std::sync::Mutex::new(std::time::Instant::now()),
             removed: AtomicBool::new(false),
             slot: AtomicBool::new(false),
@@ -156,6 +158,15 @@ impl Item {
     }
     pub fn status(&self) -> u8 {
         self.status.load(Relaxed)
+    }
+    /// Reached the end: stamp the finish time before the status, so a row that paints as completed
+    /// always has the moment it finished behind it (and the stamp is what the database keeps).
+    pub fn mark_completed(&self) {
+        *self.done_at.lock().unwrap() = now_secs() as i64;
+        self.status.store(COMPLETED, Relaxed);
+    }
+    pub fn done_at(&self) -> i64 {
+        *self.done_at.lock().unwrap()
     }
     pub fn error(&self) -> String {
         self.error.lock().unwrap().clone()
@@ -384,6 +395,7 @@ impl Manager {
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN tmpdir TEXT NOT NULL DEFAULT ''", []); // temp folder it was started with
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN startat INTEGER NOT NULL DEFAULT 0", []); // per-download schedule
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN stopat INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN doneat INTEGER NOT NULL DEFAULT 0", []); // when it finished
         conn.execute("CREATE TABLE IF NOT EXISTS queues(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, parallel INTEGER NOT NULL DEFAULT 1)", [])?;
         let _ = conn.execute("INSERT OR IGNORE INTO queues(id,name,parallel) VALUES(1,'Main queue',5)", []);
         let mut queues: Vec<QueueInfo> = Vec::new();
@@ -398,7 +410,7 @@ impl Manager {
         }
         let mut items = Vec::new();
         {
-            let mut st = conn.prepare("SELECT id,url,dir,name,size,done,status,referer,media,queue,prio,trashed,btname,btsel,srcfile,vq,limkb,tmpdir,startat,stopat,bttrack FROM downloads ORDER BY id")?;
+            let mut st = conn.prepare("SELECT id,url,dir,name,size,done,status,referer,media,queue,prio,trashed,btname,btsel,srcfile,vq,limkb,tmpdir,startat,stopat,bttrack,doneat FROM downloads ORDER BY id")?;
             let rows = st.query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -422,10 +434,11 @@ impl Manager {
                     r.get::<_, i64>(18)?,
                     r.get::<_, i64>(19)?,
                     r.get::<_, String>(20)?,
+                    r.get::<_, i64>(21)?,
                 ))
             })?;
             for row in rows {
-                let (id, url, dir, name, size, done, status, referer, media, queue, prio, trashed, btname, btsel, srcfile, vq, limkb, tmpdir, startat, stopat, bttrack) = row?;
+                let (id, url, dir, name, size, done, status, referer, media, queue, prio, trashed, btname, btsel, srcfile, vq, limkb, tmpdir, startat, stopat, bttrack, doneat) = row?;
                 let status = status as u8;
                 // anything that was running when the app closed comes back paused
                 let status = if status == COMPLETED || status == FAILED { status } else { PAUSED };
@@ -448,6 +461,8 @@ impl Manager {
                 *it.start_at.lock().unwrap() = startat.max(0);
                 let stp = stopat.max(0);
                 *it.stop_at.lock().unwrap() = if stp > 0 && stp <= now_secs() as i64 { 0 } else { stp };
+                // when it finished, so the list shows the same day and time after a restart
+                *it.done_at.lock().unwrap() = doneat.max(0);
                 items.push(it);
             }
         }
@@ -1654,8 +1669,8 @@ impl Manager {
     pub fn save(&self, it: &Item) {
         if let Ok(db) = self.db.lock() {
             let _ = db.execute(
-                "UPDATE downloads SET name=?1,size=?2,done=?3,status=?4,queue=?5,prio=?6,trashed=?7,btname=?8,btsel=?9,limkb=?10,tmpdir=?11,startat=?12,stopat=?13,bttrack=?14 WHERE id=?15",
-                params![it.name(), it.size.load(Relaxed) as i64, it.done.load(Relaxed) as i64, it.status() as i64, it.queue.load(Relaxed), it.prio.load(Relaxed) as i64, it.trashed.load(Relaxed) as i64, it.bt_known.load(Relaxed) as i64, it.bt_sel.lock().unwrap().clone(), it.limit_kb.load(Relaxed) as i64, it.tmp_root.lock().unwrap().to_string_lossy().to_string(), *it.start_at.lock().unwrap(), *it.stop_at.lock().unwrap(), it.bt_trackers.lock().unwrap().clone(), it.id],
+                "UPDATE downloads SET name=?1,size=?2,done=?3,status=?4,queue=?5,prio=?6,trashed=?7,btname=?8,btsel=?9,limkb=?10,tmpdir=?11,startat=?12,stopat=?13,bttrack=?14,doneat=?16 WHERE id=?15",
+                params![it.name(), it.size.load(Relaxed) as i64, it.done.load(Relaxed) as i64, it.status() as i64, it.queue.load(Relaxed), it.prio.load(Relaxed) as i64, it.trashed.load(Relaxed) as i64, it.bt_known.load(Relaxed) as i64, it.bt_sel.lock().unwrap().clone(), it.limit_kb.load(Relaxed) as i64, it.tmp_root.lock().unwrap().to_string_lossy().to_string(), *it.start_at.lock().unwrap(), *it.stop_at.lock().unwrap(), it.bt_trackers.lock().unwrap().clone(), it.id, *it.done_at.lock().unwrap()],
             );
         }
     }
@@ -1692,6 +1707,8 @@ impl Manager {
             return Ok(());
         }
         it.status.store(DOWNLOADING, Relaxed);
+        // running again: the old finish time no longer describes this transfer
+        *it.done_at.lock().unwrap() = 0;
         it.error.lock().unwrap().clear();
 
         let (total, ranged, fname, mtime) = match tokio::time::timeout(Duration::from_secs(30), self.probe(it)).await {
@@ -1827,7 +1844,7 @@ impl Manager {
         let sz = fs::metadata(&final_path).map(|m| m.len()).unwrap_or(total);
         it.size.store(sz, Relaxed);
         it.done.store(sz, Relaxed);
-        it.status.store(COMPLETED, Relaxed);
+        it.mark_completed();
         let _ = tokio::fs::remove_dir_all(&tdir).await;
         Ok(())
     }
@@ -2021,6 +2038,36 @@ pub fn epoch_at(min: i32) -> i64 {
 
 /// An epoch time as the local clock reads it, 12-hour: "9:30 PM". The local offset is taken from
 /// the clock itself, so the minute shown is exactly the minute that was set (no rounding through "minutes from now").
+/// The day and the time a download finished, as the list's Completed column shows it: "07 Dec 2:24 PM".
+/// The time half is clock_text, so it reads exactly like a scheduled start or stop does.
+pub fn done_text(epoch: i64, ar: bool) -> String {
+    if epoch <= 0 {
+        return String::new();
+    }
+    let now = now_secs() as i64;
+    let local_secs = (local_minute() as i64) * 60 + (now % 60) as i64;
+    let offset = local_secs - (now % 86400) as i64;
+    let (_, mo, d) = civil_from_days((epoch + offset).div_euclid(86400));
+    let mon_en = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mon_ar = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
+    let m = if ar { mon_ar[(mo - 1) as usize] } else { mon_en[(mo - 1) as usize] };
+    format!("{:02} {} {}", d, m, clock_text(epoch, ar))
+}
+
+/// Days since 1970-01-01 to (year, month, day), Howard Hinnant's civil_from_days.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as i64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 pub fn clock_text(epoch: i64, _ar: bool) -> String {
     let now = now_secs();
     let local_secs = (local_minute() as i64) * 60 + (now % 60) as i64; // seconds since local midnight
@@ -2712,7 +2759,7 @@ impl Manager {
         *it.name.lock().unwrap() = folder;
         it.size.store(total, Relaxed);
         it.done.store(total, Relaxed);
-        it.status.store(COMPLETED, Relaxed);
+        it.mark_completed();
         Ok(())
     }
 
@@ -2853,7 +2900,7 @@ impl Manager {
         }
         it.size.store(sz, Relaxed);
         it.done.store(sz, Relaxed);
-        it.status.store(COMPLETED, Relaxed);
+        it.mark_completed();
         if dbg_on() {
             let listing: Vec<String> = fs::read_dir(&it.dir)
                 .map(|rd| rd.flatten().take(20).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
@@ -3505,7 +3552,7 @@ impl Manager {
         it.done.store(sz, Relaxed);
         it.seeds.store(0, Relaxed);
         it.peers.store(0, Relaxed);
-        it.status.store(COMPLETED, Relaxed);
+        it.mark_completed();
         Ok(())
     }
 }

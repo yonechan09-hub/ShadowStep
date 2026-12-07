@@ -35,6 +35,7 @@ export struct Row {
     limit-kb: int,      // this download's own speed cap, 0 = use the global limit
     limit-text: string, // that cap as words: "Global", "2 MB/s", "350 KB/s"
     sched: string,      // per-download schedule as words: "starts 21:30", "stops 23:00", both, or empty
+    finished: string,   // when it completed, "07 Dec 2:24 PM"; empty for every other state
     host: string,       // the server the file comes from, e.g. "releases.ubuntu.com"
 }
 
@@ -152,6 +153,8 @@ global Icons {
     out property <image> list: @image-url("../assets/icons/lucide/list.svg");
     out property <image> clock: @image-url("../assets/icons/lucide/clock.svg");
     out property <image> bolt: @image-url("../assets/icons/lucide/bolt.svg");
+    // the STATE row icon: a pulse, so it is not the same glyph as an engine row
+    out property <image> pulse: @image-url("../assets/icons/lucide/activity.svg");
     out property <image> open: @image-url("../assets/icons/lucide/open.svg");
     out property <image> plus: @image-url("../assets/icons/lucide/plus.svg");
     out property <image> grid: @image-url("../assets/icons/lucide/grid.svg");
@@ -1062,12 +1065,13 @@ component TRow inherits Rectangle {
     in property <length> cw-speed: 150px;
     in property <length> cw-size: 142px;
     in property <length> cw-peers: 143px;
+    in property <length> cw-done: 132px;
     in property <length> cw-eta: 150px;
     in property <bool> selected: false;
     callback pick();
     callback toggle();
     callback menu(length, length);
-    height: 41px;
+    height: 44px;
     background: root.selected ? Tokens.sel : (ta.has-hover ? Tokens.hover : transparent);
     border-width: root.selected ? 1px : 0px;
     border-color: Tokens.sel-brd;
@@ -1168,7 +1172,7 @@ component TRow inherits Rectangle {
                 color: root.live ? Tokens.ind : Tokens.muted;
                 font-family: "JetBrains Mono";
                 font-size: 12.5px;
-                font-weight: root.live ? 700 : 400;
+                font-weight: root.live ? 600 : 400;
                 vertical-alignment: center;
                 overflow: elide;
                 horizontal-stretch: 1;
@@ -1190,6 +1194,15 @@ component TRow inherits Rectangle {
             visible: !root.narrow;
             padding-left: 12px;
             Text { text: root.r.info; color: Tokens.txt2; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
+        }
+
+        // Completed: the day and time it finished, blank on every row that is not finished
+        HorizontalLayout {
+            width: root.narrow ? 0px : root.cw-done;
+            visible: !root.narrow;
+            padding-left: 12px;
+            Text { text: root.r.finished; color: Tokens.txt2; font-family: "JetBrains Mono"; font-size: 11.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
         }
 
@@ -1703,6 +1716,7 @@ export component MainWindow inherits Window {
     in-out property <length> cw-speed: 150px;
     in-out property <length> cw-size: 142px;
     in-out property <length> cw-peers: 143px;
+    in-out property <length> cw-done: 132px;
     in-out property <length> cw-eta: 150px;
     property <int> drag-i: -1;   // which divider is being dragged, -1 for none
     property <length> drag-x: 0px;  // pointer x of the last move, so a drag is a sum of small deltas
@@ -1737,9 +1751,14 @@ export component MainWindow inherits Window {
             root.cw-size = root.drag-tmp;
         }
         if (i == 4) {
-            root.drag-tmp = root.clamp-len(root.cw-peers + d, 110px, root.cw-peers + root.cw-eta - 110px);
-            root.cw-eta = root.cw-eta - (root.drag-tmp - root.cw-peers);
+            root.drag-tmp = root.clamp-len(root.cw-peers + d, 110px, root.cw-peers + root.cw-done - 110px);
+            root.cw-done = root.cw-done - (root.drag-tmp - root.cw-peers);
             root.cw-peers = root.drag-tmp;
+        }
+        if (i == 5) {
+            root.drag-tmp = root.clamp-len(root.cw-done + d, 110px, root.cw-done + root.cw-eta - 110px);
+            root.cw-eta = root.cw-eta - (root.drag-tmp - root.cw-done);
+            root.cw-done = root.drag-tmp;
         }
     }
     in property <[QueueRow]> queues;
@@ -1878,7 +1897,14 @@ export component MainWindow inherits Window {
                     padding-right: 4px;
                     VerticalLayout {
                         alignment: center;
-                        Image { source: @image-url("../assets/mark.png"); width: 28px; height: 28px; image-fit: contain; }
+                        // the mark's accent half, tinted from the one accent token at draw time:
+                        // no per-accent asset, nothing kept between frames
+                        Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            Image { x: 0px; y: 0px; width: 28px; height: 28px; image-fit: contain; source: @image-url("../assets/mark.png"); }
+                            Image { x: 0px; y: 0px; width: 28px; height: 28px; image-fit: contain; source: @image-url("../assets/mark-accent.png"); colorize: Tokens.ind; }
+                        }
                     }
                     Text {
                         text: "Shadowstep";
@@ -1891,6 +1917,24 @@ export component MainWindow inherits Window {
                 }
 
                 Rectangle { horizontal-stretch: 1; min-width: 0px; }
+
+                // batch download: the Grab links panel, back in the bar where it used to live
+                Rectangle {
+                    width: 118px;
+                    height: 32px;
+                    border-radius: 11px;
+                    background: gb.has-hover ? Tokens.hover : Tokens.surf;
+                    border-width: 1px;
+                    border-color: root.grab-open ? Tokens.ind : (gb.has-hover ? Tokens.brd2 : Tokens.brd);
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Ico { d: Icons.link; sz: 14px; tint: root.grab-open ? Tokens.ind : Tokens.txt2; } }
+                        Text { text: "Grab links"; color: Tokens.txt; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                    }
+                    gb := TouchArea { mouse-cursor: pointer; clicked => { root.grab-open = !root.grab-open; } }
+                }
 
                 // speed limit: a switch plus a label that opens the value editor
                 Rectangle {
@@ -2080,12 +2124,12 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         spacing: 1px;
                         Text { text: "STATE"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
-                        NavItem { label: "Active & Queued"; count: "\{root.count-active}"; active: root.filter == 1; clicked => { root.set-filter(1); } }
-                        NavItem { label: "Completed"; count: "\{root.count-done}"; active: root.filter == 2; clicked => { root.set-filter(2); } }
+                        NavItem { label: "Active & Queued"; icon: Icons.pulse; count: "\{root.count-active}"; active: root.filter == 1; clicked => { root.set-filter(1); } }
+                        NavItem { label: "Completed"; icon: Icons.check; count: "\{root.count-done}"; active: root.filter == 2; clicked => { root.set-filter(2); } }
                         // the paused and trash views existed in the filter and the heading but had no way in,
                         // so "Move to Trash" hid a download with no route back to it
-                        NavItem { label: "Paused"; count: "\{root.count-paused}"; active: root.filter == 3; clicked => { root.set-filter(3); } }
-                        NavItem { label: "Trash"; count: "\{root.count-trash}"; active: root.filter == 4; clicked => { root.set-filter(4); } }
+                        NavItem { label: "Paused"; icon: Icons.pause; count: "\{root.count-paused}"; active: root.filter == 3; clicked => { root.set-filter(3); } }
+                        NavItem { label: "Trash"; icon: Icons.trash; count: "\{root.count-trash}"; active: root.filter == 4; clicked => { root.set-filter(4); } }
 
                     }
 
@@ -2346,6 +2390,13 @@ export component MainWindow inherits Window {
                                         Text { text: "Peers / Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
+                                    hdone := HorizontalLayout {
+                                        width: root.narrow ? 0px : root.cw-done;
+                                        visible: !root.narrow;
+                                        padding-left: 12px;
+                                        Text { text: "Completed"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
+                                        Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
+                                    }
                                     heta := HorizontalLayout {
                                         width: root.narrow ? 0px : root.cw-eta;
                                         visible: !root.narrow;
@@ -2411,6 +2462,17 @@ export component MainWindow inherits Window {
                                     }
                                     finish => { if (root.drag-i == 4) { root.drag-i = -1; root.cols-changed(); } }
                                 }
+                                if !root.narrow : ColGrip {
+                                    x: hdone.x + hdone.width - 5px;
+                                    y: 0px;
+                                    height: parent.height;
+                                    active: root.drag-i == 5;
+                                    start(abs) => { root.drag-i = 5; root.drag-x = abs; }
+                                    move-to(abs) => {
+                                        if (root.drag-i == 5) { root.drag-cols(5, abs - root.drag-x); root.drag-x = abs; }
+                                    }
+                                    finish => { if (root.drag-i == 5) { root.drag-i = -1; root.cols-changed(); } }
+                                }
                             }
 
                             // rows
@@ -2433,7 +2495,7 @@ export component MainWindow inherits Window {
                                     alignment: start;
                                     spacing: 0px;
                                     for r[i] in root.rows : Rectangle {
-                                        height: 41px;
+                                        height: 44px;
                                         Rectangle {
                                             x: 0px;
                                             y: parent.height - 1px;
@@ -2449,6 +2511,7 @@ export component MainWindow inherits Window {
                                             cw-speed: root.cw-speed;
                                             cw-size: root.cw-size;
                                             cw-peers: root.cw-peers;
+                                            cw-done: root.cw-done;
                                             cw-eta: root.cw-eta;
                                             selected: root.sel-id == r.id;
                                             pick => { root.sel-id = r.id; root.sel-index = i; }
@@ -2503,7 +2566,10 @@ export component MainWindow inherits Window {
                                 height: 34px;
                                 border-radius: 9px;
                                 background: Tokens.txt;
-                                Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.add; sz: 16px; tint: Tokens.subtle; }
+                                // the address bar's add button is a download arrow, not a plus: the Lucide
+                                // download glyph is symmetric in its 24x24 box, so centring the box is
+                                // centring the ink, and the shaft stays on whole pixels
+                                Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.download; sz: 16px; tint: Tokens.subtle; }
                                 TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => {
@@ -2575,7 +2641,7 @@ export component MainWindow inherits Window {
                 padding: 16px;
                 spacing: 10px;
                 HorizontalLayout {
-                    Text { text: "Batch URL queue"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: "Grab links"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                     IconBtn { d: Icons.close; clicked => { root.grab-open = false; } }
                 }
                 Text { text: "Paste multiple direct links (one per line) to queue them at once, or scan a page for its file links."; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
@@ -2596,6 +2662,17 @@ export component MainWindow inherits Window {
                         font-size: 12.5px;
                         single-line: false;
                         wrap: word-wrap;
+                    }
+                    // the empty state says what the box is for, instead of showing a blank panel
+                    Text {
+                        x: 12px;
+                        y: 10px;
+                        width: parent.width - 24px;
+                        text: "One link per line, for example:\nhttps://example.com/files/part01.rar\nhttps://example.com/files/part02.rar";
+                        color: Tokens.muted;
+                        font-size: 12.5px;
+                        wrap: word-wrap;
+                        visible: root.grab-text == "";
                     }
                 }
                 Text { text: root.grab-status; color: Tokens.ind-text; font-size: 12px; }
@@ -2639,7 +2716,12 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 14px;
                     alignment: start;
-                    Image { source: @image-url("../assets/logo.png"); width: 44px; height: 44px; }
+                    Rectangle {
+                        width: 44px;
+                        height: 44px;
+                        Image { x: 0px; y: 0px; width: 44px; height: 44px; source: @image-url("../assets/logo.png"); }
+                        Image { x: 0px; y: 0px; width: 44px; height: 44px; source: @image-url("../assets/logo-accent.png"); colorize: Tokens.ind; }
+                    }
                     VerticalLayout {
                         alignment: center;
                         Text { text: "ShadowStep"; color: Tokens.txt; font-size: 18px; font-weight: 700; }
