@@ -1639,16 +1639,11 @@ export component MainWindow inherits Window {
     in-out property <length> more-x: 260px;
     in-out property <length> more-y: 118px;
     in-out property <bool> limit-on: false;
-    in-out property <int> status-filter: 0;
+
     in property <int> count-torrents: 0;
-    callback status-changed(int);
     function apply-theme() {
         root.dark-mode = root.theme-pref == 0 ? root.system-dark : root.theme-pref == 2;
         root.theme-changed(root.dark-mode ? 1 : 0);
-    }
-    function set-status(i: int) {
-        root.status-filter = i;
-        root.status-changed(i);
     }
 
     in property <[Row]> rows;
@@ -2310,9 +2305,9 @@ export component MainWindow inherits Window {
                             border-color: Tokens.brd;
                             HorizontalLayout {
                                 padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px;
-                                SegBtn { label: "All"; active: root.status-filter == 0; clicked => { root.set-status(0); } }
-                                SegBtn { label: "Active"; active: root.status-filter == 1; clicked => { root.set-status(1); } }
-                                SegBtn { label: "Done"; active: root.status-filter == 2; clicked => { root.set-status(2); } }
+                                SegBtn { label: "All"; active: root.filter == 0; clicked => { root.set-filter(0); } }
+                                SegBtn { label: "Active"; active: root.filter == 1; clicked => { root.set-filter(1); } }
+                                SegBtn { label: "Done"; active: root.filter == 2; clicked => { root.set-filter(2); } }
                             }
                         }
                     }

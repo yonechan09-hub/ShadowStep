@@ -1253,11 +1253,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let s = search.clone();
         ui.on_search(move |t: SharedString| *s.borrow_mut() = t.trim().to_lowercase());
     }
-    {
-        // All / Active / Done in the bar: the same filter the sidebar sets, so the two always agree
-        let f = filter.clone();
-        ui.on_status_changed(move |i| f.set(i));
-    }
     refresh_queues(&ui, &mgr, qsel.get());
     // ---- in-app update bar
     {
