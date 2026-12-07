@@ -2368,6 +2368,7 @@ fn main() -> anyhow::Result<()> {
             let mut remaining = 0.0f64;
             let mut active = 0;
             let (mut n_all, mut n_busy, mut n_done, mut n_paused, mut n_paused_only) = (0, 0, 0, 0, 0);
+            let mut n_failed = 0;
             let mut n_trash = 0;
             let (mut n_http, mut n_torrent, mut n_video, mut n_gallery) = (0, 0, 0, 0);
             let mut new_done = false;
@@ -2426,7 +2427,7 @@ fn main() -> anyhow::Result<()> {
                         n_paused += 1;
                         n_paused_only += 1;
                     }
-                    FAILED => n_paused += 1,
+                    FAILED => n_failed += 1,
                     _ => n_busy += 1,
                 }
                 }
@@ -2494,7 +2495,10 @@ fn main() -> anyhow::Result<()> {
                         && match fsel {
                             1 => matches!(st, QUEUED | DOWNLOADING | ASSEMBLING),
                             2 => st == COMPLETED,
-                            3 => matches!(st, PAUSED | FAILED),
+                            3 => st == PAUSED,
+                            // failed downloads keep their own view, so the Paused count and heading
+                            // never cover something that broke
+                            10 => st == FAILED,
                             // the type filters, through the same classification the counters use
                             5 => ttype_of(it.torrent, it.gallery, it.media) == 1,
                             7 => ttype_of(it.torrent, it.gallery, it.media) == 3,
@@ -2734,6 +2738,7 @@ fn main() -> anyhow::Result<()> {
                 u.set_count_active(n_busy);
                 u.set_count_done(n_done);
                 u.set_count_paused(n_paused);
+                u.set_count_failed(n_failed);
                 u.set_count_trash(n_trash);
                 let tt = u.get_toast().to_string();
                 if !tt.is_empty() {

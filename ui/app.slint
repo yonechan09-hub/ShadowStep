@@ -1655,6 +1655,8 @@ export component MainWindow inherits Window {
     in property <int> count-active;
     in property <int> count-done;
     in property <int> count-paused;
+    // a failed download is not a paused one: it has its own count and its own view
+    in property <int> count-failed;
     in property <int> count-trash;
     // per-category counts (the sidebar's type filters)
     in property <int> count-http;
@@ -1891,7 +1893,7 @@ export component MainWindow inherits Window {
     in-out property <int> sel-index: -1;
     property <Row> cur: root.rows[Math.max(0, Math.min(root.sel-index, root.rows.length - 1))];
     property <bool> cur-ok: root.sel-id != 0 && root.sel-index >= 0 && root.rows.length > 0 && root.cur.id == root.sel-id;
-    out property <string> heading: (root.filter == 0 ? "All downloads" : (root.filter == 1 ? "Active transfers" : (root.filter == 2 ? "Completed files" : (root.filter == 3 ? "Paused transfers" : (root.filter == 4 ? "Trash" : (root.filter == 5 ? "HTTP / Files" : (root.filter == 6 ? "Compressed archives" : (root.filter == 7 ? "Video sites" : (root.filter == 8 ? "Image gallery" : "Torrents")))))))));
+    out property <string> heading: (root.filter == 0 ? "All downloads" : (root.filter == 1 ? "Active transfers" : (root.filter == 2 ? "Completed files" : (root.filter == 3 ? "Paused transfers" : (root.filter == 4 ? "Trash" : (root.filter == 5 ? "HTTP / Files" : (root.filter == 6 ? "Compressed archives" : (root.filter == 7 ? "Video sites" : (root.filter == 8 ? "Image gallery" : (root.filter == 9 ? "Torrents" : (root.filter == 10 ? "Failed transfers" : "Downloads")))))))))));
 
     function set-filter(i: int) {
         root.filter = i;
@@ -2174,6 +2176,9 @@ export component MainWindow inherits Window {
                         // the paused and trash views existed in the filter and the heading but had no way in,
                         // so "Move to Trash" hid a download with no route back to it
                         NavItem { label: "Paused"; icon: Icons.pause; count: "\{root.count-paused}"; active: root.filter == 3; clicked => { root.set-filter(3); } }
+                        // failed downloads used to be counted and listed under Paused, so a broken
+                        // link read as something the user had stopped on purpose
+                        NavItem { label: "Failed"; icon: Icons.checkx; count: "\{root.count-failed}"; active: root.filter == 10; clicked => { root.set-filter(10); } }
                         NavItem { label: "Trash"; icon: Icons.trash; count: "\{root.count-trash}"; active: root.filter == 4; clicked => { root.set-filter(4); } }
 
                     }
