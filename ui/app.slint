@@ -113,7 +113,8 @@ global Tokens {
     out property <color> am-soft: Tokens.am.transparentize(Tokens.dark ? 0.84 : 0.9);
     out property <color> rs: Tokens.dark ? #FB7185 : #F43F5E;
     out property <color> rs-soft: Tokens.rs.transparentize(Tokens.dark ? 0.84 : 0.9);
-    out property <color> scrim: Tokens.dark ? #99000000 : #59000000;
+    // the backdrop behind a dialog: the API, not an 8-digit literal, so the byte order cannot bite
+    out property <color> scrim: Tokens.dark ? #000000.transparentize(0.4) : #000000.transparentize(0.65);
 
     // older role names kept so every window keeps working from the same palette
     out property <color> raised: Tokens.surf;
@@ -2963,7 +2964,7 @@ export component MainWindow inherits Window {
             border-width: 1px;
             border-color: Tokens.brd;
             drop-shadow-blur: 44px;
-            drop-shadow-color: #40000000;
+            drop-shadow-color: #000000.transparentize(0.75);
             drop-shadow-offset-y: 18px;
             height: inner.preferred-height;
             inner := VerticalLayout {
