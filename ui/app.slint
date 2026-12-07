@@ -1107,14 +1107,17 @@ component TRow inherits Rectangle {
             padding-left: 12px;
             spacing: 8px;
             if root.done : Text { text: "Completed"; color: Tokens.em-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            // the bar fills whatever the column has left after the percentage, so a wider
+            // Status column gives a longer bar instead of a gap
             if root.live && !root.stalled : Rectangle {
-                width: 66px;
+                horizontal-stretch: 1;
+                min-width: 44px;
                 height: parent.height;
                 background: transparent;
                 Rectangle {
                     x: 0px;
                     y: (parent.height - 6px) / 2;
-                    width: 66px;
+                    width: parent.width;
                     height: 6px;
                     border-radius: 2px;
                     background: Tokens.hover;
