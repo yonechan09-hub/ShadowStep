@@ -28,12 +28,7 @@ for anyone to read or download.
 
 ## Updates
 
-ShadowStep looks at the newest [Release](../../releases) when it starts and every few hours, and shows a bar in
-the window when there is a newer version. **Download & install** fetches the installer, checks its SHA-256
-against the digest GitHub publishes for that file, and runs it silently over the old copy; settings and the
-download list live in `%APPDATA%\ShadowStep` and are not touched. A portable copy is not replaced under itself:
-it downloads the new zip and opens its folder. **Never** turns the check off. The check is one unauthenticated
-request to the public GitHub API, so the app needs to be able to reach `api.github.com`.
+ShadowStep looks at the newest [Release](../../releases) when it starts and every few hours, and puts an **Update** badge in the top bar when there is a newer version. There is no separate update window. Clicking the badge changes it to **Downloading...** while it fetches the installer, checks its SHA-256 against the digest GitHub publishes for that file, and runs it silently over the old copy; settings and the download list live in `%APPDATA%\ShadowStep` and are not touched. A portable copy is not replaced under itself: it downloads the new zip and opens its folder. The update check is always on. It is one unauthenticated request to the public GitHub API, so the app needs to be able to reach `api.github.com`.
 
 ## Features
 
@@ -124,5 +119,5 @@ ShadowStep is proprietary software: © 2026 yonechan09-hub, all rights reserved.
 Third-party components and their licences (Slint, the Manrope font, aria2, yt-dlp, ffmpeg, gallery-dl
 and the Rust crates) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The interface is
 built with Slint under its Royalty-free Desktop, Mobile and Web Applications License 2.0; the
-attribution that licence asks for is the About dialog in the app (**Tools -> About ShadowStep**).
+attribution that licence asks for is the About dialog in the app (**the gear at the top right -> About ShadowStep (Slint)**, or the **About** button in Settings).
 
