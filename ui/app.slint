@@ -75,8 +75,8 @@ global Tokens {
     out property <color> brd2: Tokens.dark ? #3E3E47 : #C8C4BB;
     out property <color> txt: Tokens.dark ? #F3F3F5 : #141416;
     out property <color> txt2: Tokens.dark ? #A1A1AA : #5C5B57;
-    out property <color> muted: Tokens.dark ? #8E8E97 : #6B6963;
-    out property <color> dim: Tokens.dark ? #6B6B74 : #8A8781;
+    out property <color> muted: Tokens.dark ? #9A9AA3 : #64625C;
+    out property <color> dim: Tokens.dark ? #8F8F98 : #6F6D67;
     // the primary action: obsidian in light, alabaster in dark
     out property <color> pri: Tokens.dark ? #F3F3F5 : #141416;
     out property <color> pri-hi: Tokens.dark ? #FFFFFF : #2E2E34;
@@ -84,6 +84,8 @@ global Tokens {
     // accent (indigo by default)
     out property <color> ind: Tokens.accent == 0 ? (Tokens.dark ? #34D399 : #059669) : (Tokens.accent == 2 ? (Tokens.dark ? #FBBF24 : #D97706) : (Tokens.accent == 3 ? (Tokens.dark ? #FB7185 : #E11D48) : (Tokens.accent == 4 ? (Tokens.dark ? #38BDF8 : #0284C7) : (Tokens.accent == 5 ? (Tokens.dark ? #F4F4F5 : #18181B) : (Tokens.dark ? #6366F1 : #4F46E5)))));
     out property <color> ind-soft: Tokens.ind.transparentize(Tokens.dark ? 0.84 : 0.9);
+    // the accent as text: a lighter step in dark mode so it clears 4.5:1 on dark surfaces
+    out property <color> ind-text: !Tokens.dark ? Tokens.ind : (Tokens.accent == 0 ? #6EE7B7 : (Tokens.accent == 2 ? #FCD34D : (Tokens.accent == 3 ? #FDA4AF : (Tokens.accent == 4 ? #7DD3FC : (Tokens.accent == 5 ? #F4F4F5 : #A5B4FC)))));
     // text on top of the accent: dark when the accent is light (slate in dark mode), white otherwise
     out property <color> on-ind: (Tokens.accent == 5 && Tokens.dark) ? #121214 : #FFFFFF;
     // emerald (done, live numbers), amber (paused, archives), rose (failed, media)
@@ -458,7 +460,7 @@ component NavItem inherits Rectangle {
     in property <color> count-fg: Tokens.txt2;
     in property <color> count-bg: transparent;
     in property <bool> dot: false;
-    in property <color> dot-color: Tokens.ind;
+    in property <color> dot-color: Tokens.ind-text;
     callback clicked();
     height: 33px;
     border-radius: 9px;
@@ -746,7 +748,7 @@ component Inspector inherits Rectangle {
                 background: Tokens.ind-soft;
                 segt := Text {
                     text: (root.segs) + (root.ar ? " مسار متوازي" : "-Thread Stream");
-                    color: Tokens.ind;
+                    color: Tokens.ind-text;
                     font-size: 11px;
                     font-weight: 700;
                     horizontal-alignment: center;
@@ -996,6 +998,7 @@ component TypeTag inherits Text {
 // a table row: type tag, name, status / progress, speed, size, peers, time left
 component TRow inherits Rectangle {
     in property <Row> r;
+    in property <bool> narrow: false;
     in property <bool> selected: false;
     in property <bool> ar: false;
     callback pick();
@@ -1081,7 +1084,7 @@ component TRow inherits Rectangle {
                 }
             }
             if root.stalled : Text { text: (root.ar ? "واقف (" : "Stalled (") + root.r.pct-text + ")"; color: Tokens.am-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
-            if root.live && !root.stalled : Text { text: root.r.pct-text; color: Tokens.ind; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+            if root.live && !root.stalled : Text { text: root.r.pct-text; color: Tokens.ind-text; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 600; vertical-alignment: center; }
             if root.r.kind == 1 : Text { text: (root.ar ? "متوقف (" : "Paused (") + root.r.pct-text + ")"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             if root.r.kind == 3 : Text { text: root.ar ? "فشل" : "Failed"; color: Tokens.rs; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
@@ -1114,7 +1117,8 @@ component TRow inherits Rectangle {
 
         // Peers / Quality
         HorizontalLayout {
-            width: 143px;
+            width: root.narrow ? 0px : 143px;
+            visible: !root.narrow;
             padding-left: 12px;
             Text { text: root.r.info; color: Tokens.txt2; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
@@ -1122,7 +1126,8 @@ component TRow inherits Rectangle {
 
         // ETA
         HorizontalLayout {
-            width: 150px;
+            width: root.narrow ? 0px : 150px;
+            visible: !root.narrow;
             padding-left: 12px;
             Text { text: root.live && root.r.eta != "-" ? root.r.eta : "—"; color: Tokens.txt2; font-family: "JetBrains Mono"; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
         }
@@ -1275,7 +1280,7 @@ export component DoneWindow inherits Window {
                 alignment: center;
                 spacing: 2px;
                 Text { text: root.ar ? "اكتمل التحميل" : "Download complete"; color: Tokens.txt; font-size: 15px; font-weight: 700; }
-                Text { text: root.more > 0 ? ("+\{root.more} " + (root.ar ? "تحميلات كمان خلصت" : "more finished")) : ""; color: Tokens.ind; font-size: 11px; }
+                Text { text: root.more > 0 ? ("+\{root.more} " + (root.ar ? "تحميلات كمان خلصت" : "more finished")) : ""; color: Tokens.ind-text; font-size: 11px; }
             }
         }
         Text { text: root.name; color: Tokens.txt; font-size: 13.5px; font-weight: 600; overflow: elide; }
@@ -2078,12 +2083,12 @@ export component MainWindow inherits Window {
 
                         if root.sel-count > 0 : Text {
                             text: root.ar ? "\{root.sel-count} محدد" : "\{root.sel-count} selected";
-                            color: Tokens.ind;
+                            color: Tokens.ind-text;
                             font-size: 12px;
                             font-weight: 600;
                             vertical-alignment: center;
                         }
-                        if root.rows.length > 0 : TopPill { label: root.ar ? "تحديد الكل" : "Select all"; h: 28px; clicked => { root.select-all(); } }
+                        if root.rows.length > 0 && !root.narrow : TopPill { label: root.ar ? "تحديد الكل" : "Select all"; h: 28px; clicked => { root.select-all(); } }
                         if root.sel-count > 0 : TopPill { label: root.ar ? "إلغاء التحديد" : "Clear"; h: 28px; clicked => { root.select-none(); } }
                     }
 
@@ -2118,7 +2123,7 @@ export component MainWindow inherits Window {
                                     spacing: 0px;
                                     HorizontalLayout {
                                         horizontal-stretch: 1;
-                                        min-width: 170px;
+                                        min-width: root.narrow ? 110px : 170px;
                                         Text { text: root.ar ? "الاسم" : "Name"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
@@ -2140,13 +2145,13 @@ export component MainWindow inherits Window {
                                         Text { text: root.ar ? "الحجم" : "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
-                                    HorizontalLayout {
+                                    if !root.narrow : HorizontalLayout {
                                         width: 143px;
                                         padding-left: 12px;
                                         Text { text: root.ar ? "الأقران / الجودة" : "Peers / Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
-                                    HorizontalLayout {
+                                    if !root.narrow : HorizontalLayout {
                                         width: 150px;
                                         padding-left: 12px;
                                         Text { text: root.ar ? "الوقت" : "ETA"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: 1; }
@@ -2185,6 +2190,7 @@ export component MainWindow inherits Window {
                                         TRow {
                                             r: r;
                                             ar: root.ar;
+                                            narrow: root.narrow;
                                             selected: root.sel-id == r.id;
                                             pick => { root.sel-id = r.id; root.sel-index = i; }
                                             toggle => { root.toggle(r.id); }
@@ -2334,7 +2340,7 @@ export component MainWindow inherits Window {
                         wrap: word-wrap;
                     }
                 }
-                Text { text: root.grab-status; color: Tokens.ind; font-size: 12px; }
+                Text { text: root.grab-status; color: Tokens.ind-text; font-size: 12px; }
                 HorizontalLayout {
                     spacing: 6px;
                     GhostBtn { label: root.ar ? "لصق" : "Paste"; h: 28px; clicked => { root.grab-paste(); } }
@@ -2616,7 +2622,7 @@ export component MainWindow inherits Window {
                     Text { text: root.ar ? "الحجم" : "Size"; color: Tokens.txt2; font-size: 12.5px; width: 50px; vertical-alignment: center; }
                     Text { text: root.dlg-size; color: Tokens.txt; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                 }
-                Text { text: root.dlg-more > 0 ? (root.ar ? "\{root.dlg-more} كمان مستنيين بعد ده" : "\{root.dlg-more} more waiting after this one") : ""; color: Tokens.ind; font-size: 12px; }
+                Text { text: root.dlg-more > 0 ? (root.ar ? "\{root.dlg-more} كمان مستنيين بعد ده" : "\{root.dlg-more} more waiting after this one") : ""; color: Tokens.ind-text; font-size: 12px; }
                 HorizontalLayout {
                     spacing: 8px;
                     Pill { label: root.ar ? "جدولة التحميل" : "Schedule download"; hot: root.dlg-sched-on; clicked => { root.dlg-sched-on = !root.dlg-sched-on; } }
@@ -2963,8 +2969,8 @@ export component MainWindow inherits Window {
         visible: root.drop-hover;
         background: Tokens.surf;
         border-width: 2px;
-        border-color: Tokens.ind;
-        Text { text: root.ar ? "سيبه هنا" : "Drop it here"; color: Tokens.ind; font-size: 20px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        border-color: Tokens.ind-text;
+        Text { text: root.ar ? "سيبه هنا" : "Drop it here"; color: Tokens.ind-text; font-size: 20px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
     }
 
     // ---------- toast ----------
