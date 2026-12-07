@@ -246,8 +246,10 @@ fn push_settings(u: &MainWindow, s: &Settings, default_dir: &Path, tmp_default: 
 /// The column widths of the download table. Stored as "name,status,speed,size,peers,eta" in
 /// logical pixels; anything missing or out of range falls back to the default for that column.
 fn apply_cols(u: &MainWindow, spec: &str) {
-    let mut w = [170.0f32, 200.0, 150.0, 142.0, 143.0, 150.0];
-    for (i, part) in spec.split(',').take(6).enumerate() {
+    // the last value is the Completed column: it was added after the others, so an older six-value
+    // spec still means exactly what it meant and the new column keeps its default
+    let mut w = [170.0f32, 200.0, 150.0, 142.0, 143.0, 150.0, 132.0];
+    for (i, part) in spec.split(',').take(7).enumerate() {
         if let Ok(v) = part.trim().parse::<f32>() {
             if (110.0..=900.0).contains(&v) {
                 w[i] = v;
@@ -260,17 +262,19 @@ fn apply_cols(u: &MainWindow, spec: &str) {
     u.set_cw_size(w[3]);
     u.set_cw_peers(w[4]);
     u.set_cw_eta(w[5]);
+    u.set_cw_done(w[6]);
 }
 
 fn cols_spec(u: &MainWindow) -> String {
     format!(
-        "{},{},{},{},{},{}",
+        "{},{},{},{},{},{},{}",
         u.get_cw_name().round() as i32,
         u.get_cw_status().round() as i32,
         u.get_cw_speed().round() as i32,
         u.get_cw_size().round() as i32,
         u.get_cw_peers().round() as i32,
-        u.get_cw_eta().round() as i32
+        u.get_cw_eta().round() as i32,
+        u.get_cw_done().round() as i32
     )
 }
 
@@ -1564,7 +1568,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             m.scan_page(page, move |res| {
                 let _ = w2.upgrade_in_event_loop(move |u| match res {
                     Ok(v) if !v.is_empty() => {
-                        u.set_grab_status(format!("{} {}", v.len(), ("links found. Remove the ones you don't want, then press Download all").to_string()).into());
+                        u.set_grab_status(format!("{} {}", v.len(), ("links found. Remove the ones you don't want, then press Queue all").to_string()).into());
                         u.set_grab_text(v.join("\n").into());
                     }
                     Ok(_) => u.set_grab_status(("No download links found on that page").to_string().into()),
@@ -2485,6 +2489,8 @@ fn main() -> anyhow::Result<()> {
                 // values for the cards (active downloads); the list rows keep using `info`
                 let c_eta = if st == DOWNLOADING && spd > 1.0 && size > done { fmt_clock((size - done) / spd) } else { "-".to_string() };
                 let c_rem = if size > 0.0 { fmt_size((size - done).max(0.0)) } else { "?".to_string() };
+                // the Completed column: the stored finish time, and nothing at all for any other state
+                let c_fin = if st == COMPLETED { engine::done_text(it.done_at(), ar) } else { String::new() };
                 rows.push(Row {
                     id: it.id as i32,
                     name: it.name().into(),
@@ -2509,6 +2515,7 @@ fn main() -> anyhow::Result<()> {
                     limit_kb: it.limit_kb.load(Relaxed) as i32,
                     limit_text: limit_label(it.limit_kb.load(Relaxed), ar).into(),
                     sched: sched_text(&it, ar).into(),
+                    finished: c_fin.into(),
                     host: host_of(&it.url).into(),
                 });
             }
