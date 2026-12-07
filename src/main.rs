@@ -782,7 +782,21 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, start: b
         u.set_toast(("Write the time as HH:MM, for example 21:30").to_string().into());
         return;
     }
-    if let Some((url, mut opts)) = cur.borrow_mut().take() {
+    // the sidebar's Add URL / Torrent button opens this window with nothing queued, so the typed
+    // address has to be the one that is added; the omni bar queues an entry and takes this branch
+    let pending = cur.borrow_mut().take();
+    let (url, mut opts) = match pending {
+        Some(p) => p,
+        None => {
+            let t = u.get_dlg_url().trim().to_string();
+            if !(t.starts_with("http://") || t.starts_with("https://") || t.starts_with("magnet:")) {
+                u.set_toast(("Paste a link or a magnet address first").to_string().into());
+                return;
+            }
+            (t, AddOpts::default())
+        }
+    };
+    {
         let name = u.get_dlg_name().trim().to_string();
         if !name.is_empty() && !is_media_site(&url) && !is_gallery_site(&url) && !opts.gallery && !opts.force_media && !is_torrent(&url) {
             opts.filename = name;
