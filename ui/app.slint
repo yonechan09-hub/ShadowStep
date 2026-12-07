@@ -71,6 +71,9 @@ global Tokens {
     out property <color> thead: Tokens.dark ? #1B1B1F : #F7F6F3;
     out property <color> brd: Tokens.dark ? #2E2E35 : #DCD9D2;
     out property <color> brd2: Tokens.dark ? #3E3E47 : #C8C4BB;
+    // the outline of an empty check box: one step above brd2 in dark, where a 1px brd2 line
+    // on a row surface all but disappears at 1x, and still quieter than the filled box
+    out property <color> box-brd: Tokens.dark ? #55555F : #C8C4BB;
     out property <color> txt: Tokens.dark ? #F3F3F5 : #141416;
     out property <color> txt2: Tokens.dark ? #A1A1AA : #5C5B57;
     out property <color> muted: Tokens.dark ? #9A9AA3 : #64625C;
@@ -145,6 +148,9 @@ global Tokens {
 global Icons {
     out property <image> download: @image-url("../assets/icons/lucide/arrow-down.svg");
     out property <image> check: @image-url("../assets/icons/lucide/check2.svg");
+    // the same Lucide check path at a heavier stroke, so the tick in a check box is a 2px
+    // mark at the 10px the box draws it, instead of a sub-pixel scratch
+    out property <image> check-bold: @image-url("../assets/icons/lucide/check-bold.svg");
     out property <image> pause: @image-url("../assets/icons/lucide/pause.svg");
     out property <image> play: @image-url("../assets/icons/lucide/play.svg");
     out property <image> trash: @image-url("../assets/icons/lucide/trash.svg");
@@ -440,12 +446,12 @@ component Check inherits Rectangle {
     height: 16px;
     border-radius: 5px;
     border-width: 1px;
-    border-color: root.checked ? Tokens.ind : Tokens.brd2;
+    border-color: root.checked ? Tokens.ind : Tokens.box-brd;
     background: root.checked ? Tokens.ind : transparent;
     Ico {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        d: Icons.check;
+        d: Icons.check-bold;
         sz: 10px;
         tint: Tokens.knob;
         visible: root.checked;
