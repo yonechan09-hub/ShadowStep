@@ -82,6 +82,9 @@ jobs:
           retention-days: 90
 
       - name: Publish release
+        # only a push to main publishes: a manual run on any other branch (a type-check run) must not
+        # create a release or a tag
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.SS_VERSION }}
