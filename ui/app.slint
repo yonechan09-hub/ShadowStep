@@ -7,7 +7,6 @@ import "../assets/fonts/Manrope-Medium.ttf";
 import "../assets/fonts/JetBrainsMono-Regular.ttf";
 import "../assets/fonts/JetBrainsMono-Medium.ttf";
 // Slint's own attribution widget: the Royalty-free 2.0 licence asks for it in an About screen.
-import { AboutSlint } from "std-widgets.slint";
 
 // ShadowStep UI: the "warm alabaster / obsidian slate" concept, light and dark.
 // Rectangles only (works with the software renderer): hierarchy comes from hairlines and surface tints, no shadows.
@@ -113,7 +112,7 @@ global Tokens {
     out property <color> am-soft: Tokens.am.transparentize(Tokens.dark ? 0.84 : 0.9);
     out property <color> rs: Tokens.dark ? #FB7185 : #F43F5E;
     out property <color> rs-soft: Tokens.rs.transparentize(Tokens.dark ? 0.84 : 0.9);
-    out property <color> scrim: Tokens.dark ? #00000099 : #00000059;
+    out property <color> scrim: Tokens.dark ? #99000000 : #59000000;
 
     // older role names kept so every window keeps working from the same palette
     out property <color> raised: Tokens.surf;
@@ -1922,7 +1921,7 @@ export component MainWindow inherits Window {
                         Text { text: "ENGINES"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
                         NavItem { label: "All downloads"; icon: Icons.all; count: "\{root.count-all}"; active: root.filter == 0; clicked => { root.set-filter(0); } }
                         NavItem { label: "HTTP / Files"; icon: Icons.download; count: "\{root.count-programs}"; active: root.filter == 5; clicked => { root.set-filter(5); } }
-                        NavItem { label: "Torrents"; icon: Icons.p2p; count: "aria2"; count-fg: Tokens.ind; count-bg: Tokens.ind-soft; active: root.filter == 9; clicked => { root.set-filter(9); } }
+                        NavItem { label: "Torrents"; icon: Icons.p2p; count: "aria2"; active: root.filter == 9; clicked => { root.set-filter(9); } }
                         NavItem { label: "Video sites"; icon: Icons.play2; count: "yt-dlp"; active: root.filter == 7; clicked => { root.set-filter(7); } }
                         NavItem { label: "Image gallery"; icon: Icons.media; count: "gallery-dl"; active: root.filter == 8; clicked => { root.set-filter(8); } }
                     }
@@ -2428,12 +2427,7 @@ export component MainWindow inherits Window {
                 Text { text: "A light download manager for Windows: direct links, torrents, video and image galleries."; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
                 Text { text: "© 2026 yonechan09-hub. All rights reserved."; color: Tokens.muted; font-size: 12px; }
                 Rectangle { height: 1px; background: Tokens.brd; }
-                // the widget draws its own logo and text, so it sits on a light card to stay readable
-                Rectangle {
-                    border-radius: 12px;
-                    background: Tokens.logo-card;
-                    VerticalLayout { padding: 8px; AboutSlint { } }
-                }
+                Text { text: "Built with Slint (GPL/royalty-free licence)"; color: Tokens.muted; font-size: 11.5px; }
                 HorizontalLayout {
                     alignment: end;
                     Pill { label: "Close"; solid: true; clicked => { root.about-open = false; } }
@@ -2664,7 +2658,15 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 12px;
                     Text { text: "Size"; color: Tokens.txt2; font-size: 12.5px; width: 50px; vertical-alignment: center; }
-                    Text { text: root.dlg-size; color: Tokens.txt; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 30px;
+                        border-radius: 8px;
+                        background: Tokens.field;
+                        border-width: 1px;
+                        border-color: Tokens.brd;
+                        Text { x: 10px; y: 0px; height: parent.height; text: root.dlg-size; color: Tokens.txt; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                    }
                 }
                 Text { text: root.dlg-more > 0 ? ("\{root.dlg-more} more waiting after this one") : ""; color: Tokens.ind-text; font-size: 12px; }
                 HorizontalLayout {
