@@ -1838,6 +1838,7 @@ export component MainWindow inherits Window {
     callback select-all();
     callback select-none();
     callback sel-pause();
+    callback sel-progress();
     callback sel-resume();
     callback save-settings();
     callback temp-browse();
@@ -2273,7 +2274,7 @@ export component MainWindow inherits Window {
                             has-icon: true;
                             icon: Icons.limit;
                             enabled: root.sel-count > 0;
-                            clicked => { root.menu-action(root.sel-id, "progress"); }
+                            clicked => { root.sel-progress(); }
                         }
                         TopPill {
                             label: "Remove";

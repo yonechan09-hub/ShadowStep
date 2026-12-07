@@ -1235,6 +1235,11 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let s = search.clone();
         ui.on_search(move |t: SharedString| *s.borrow_mut() = t.trim().to_lowercase());
     }
+    {
+        // All / Active / Done in the bar: the same filter the sidebar sets, so the two always agree
+        let f = filter.clone();
+        ui.on_status_changed(move |i| f.set(i));
+    }
     refresh_queues(&ui, &mgr, qsel.get(), ar.get());
     // ---- in-app update bar
     {
@@ -1808,6 +1813,20 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                         m.pause(&it);
                     }
                 }
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let md = model.clone();
+        let wins = wins.clone();
+        let ar = ar.clone();
+        let accent = accent_cell.clone();
+        let dark = dark_cell.clone();
+        ui.on_sel_progress(move || {
+            let a = ar.get();
+            for sid in selected_ids(&md) {
+                open_progress(&m, &wins, sid, a, accent.get(), dark.get());
             }
         });
     }
