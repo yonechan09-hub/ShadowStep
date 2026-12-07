@@ -1099,6 +1099,7 @@ component TRow inherits Rectangle {
     in property <bool> selected: false;
     callback pick();
     callback toggle();
+    callback check();
     callback menu(length, length);
     height: 44px;
     background: root.selected ? Tokens.sel : (ta.has-hover ? Tokens.hover : transparent);
@@ -1139,6 +1140,8 @@ component TRow inherits Rectangle {
             horizontal-stretch: 1;
             min-width: root.narrow ? 110px : root.cw-name;
             spacing: 10px;
+            // the tick box lives inside the Name cell, so the columns keep the width they had
+            Check { checked: root.r.sel; clicked => { root.check(); } }
             TypeTag { ext: root.r.ext; fg: root.bfg; }
             Text {
                 text: root.r.name;
@@ -1900,6 +1903,16 @@ export component MainWindow inherits Window {
     property <bool> cur-ok: root.sel-id != 0 && root.sel-index >= 0 && root.rows.length > 0 && root.cur.id == root.sel-id;
     out property <string> heading: (root.filter == 0 ? "All downloads" : (root.filter == 1 ? "Active transfers" : (root.filter == 2 ? "Completed files" : (root.filter == 3 ? "Paused transfers" : (root.filter == 4 ? "Trash" : (root.filter == 5 ? "HTTP / Files" : (root.filter == 6 ? "Compressed archives" : (root.filter == 7 ? "Video sites" : (root.filter == 8 ? "Image gallery" : (root.filter == 9 ? "Torrents" : (root.filter == 10 ? "Failed transfers" : "Downloads")))))))))));
 
+    // how many downloads a bulk action will touch: the ticked rows, else the clicked one
+    function bulk-count() -> int {
+        root.sel-count > 0 ? root.sel-count : (root.sel-id != 0 ? 1 : 0)
+    }
+    function bulk-text() -> string {
+        root.bulk-count() == 1
+            ? "Remove this download? \"Remove from list only\" keeps the file on your disk. \"Delete with files\" also deletes it from your disk (no undo)."
+            : "What to do with \{root.bulk-count()} items? \"Remove from list only\" keeps the files on your disk. \"Delete with files\" also deletes them from your disk (no undo)."
+    }
+
     function set-filter(i: int) {
         root.filter = i;
         root.filter-changed(i);
@@ -2338,7 +2351,7 @@ export component MainWindow inherits Window {
                                 if (root.sel-count > 0 || root.sel-id != 0) {
                                     // the safe choice is the solid one: a bulk delete never defaults to
                                     // wiping files off the disk
-                                    root.ask-confirm("DELETE SELECTED", "What to do with \{root.sel-count} items? \"Remove from list only\" keeps the files on your disk. \"Delete with files\" also deletes them from your disk (no undo).", "Remove from list only", "sel-remove", 0);
+                                    root.ask-confirm("DELETE SELECTED", root.bulk-text(), "Remove from list only", "sel-remove", root.sel-id);
                                     root.cf-label2 = "Delete with files";
                                     root.cf-action2 = "sel-delete-files";
                                 }
@@ -2587,6 +2600,7 @@ export component MainWindow inherits Window {
                                             selected: root.sel-id == r.id;
                                             pick => { root.sel-id = r.id; root.sel-index = i; }
                                             toggle => { root.toggle(r.id); }
+                                            check => { root.toggle-select(r.id); }
                                             menu(x, y) => { root.cm-id = r.id; root.cm-name = r.name; root.cm-x = x; root.cm-y = y; root.cm-trashed = r.trashed; root.cm-can-pause = r.can-pause; root.cm-can-resume = r.can-resume; root.cm-done = r.done; root.cm-limit = r.limit-text; root.cm-sched = r.sched; root.cm-torrent = r.torrent; root.cm-open = true; }
                                         }
                                     }

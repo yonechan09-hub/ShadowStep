@@ -1742,30 +1742,46 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let w = ui.as_weak();
         let md = model.clone();
         ui.on_confirm_yes(move |action: SharedString, id| {
-            match action.as_str() {
+            // every branch says what it actually did; a confirm that touched nothing says so
+            let msg: String = match action.as_str() {
                 "sel-remove" | "sel-delete-files" => {
                     let files = action.as_str() == "sel-delete-files";
-                    for sid in bulk_ids(&md, id) {
-                        if files {
-                            m.remove_files(sid);
-                        } else {
-                            m.remove(sid);
+                    let ids = bulk_ids(&md, id);
+                    if ids.is_empty() {
+                        ("Select a download first").to_string()
+                    } else {
+                        for sid in &ids {
+                            if files {
+                                m.remove_files(*sid);
+                            } else {
+                                m.remove(*sid);
+                            }
                         }
+                        format!("{}: {}", if files { ("Deleted with files") } else { ("Removed from the list") }, ids.len())
                     }
                 }
-                "delete-files" => m.remove_files(id as i64),
-                "remove" => m.remove(id as i64),
+                "delete-files" => {
+                    m.remove_files(id as i64);
+                    ("Deleted with files").to_string()
+                }
+                "remove" => {
+                    m.remove(id as i64);
+                    ("Removed from the list").to_string()
+                }
                 "clear-completed" => {
+                    let mut n = 0;
                     for it in m.snapshot() {
                         if it.status() == COMPLETED && !it.trashed.load(Relaxed) {
                             m.remove(it.id);
+                            n += 1;
                         }
                     }
+                    format!("{}: {}", ("Cleared the completed downloads").to_string(), n)
                 }
-                _ => {}
-            }
+                _ => ("Done").to_string(),
+            };
             if let Some(u) = w.upgrade() {
-                u.set_toast(("Done").to_string().into());
+                u.set_toast(msg.into());
             }
         });
     }
