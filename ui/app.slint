@@ -2065,6 +2065,10 @@ export component MainWindow inherits Window {
                     background: ubh.has-hover && !root.upd-busy ? Tokens.ind : Tokens.ind-soft;
                     border-width: 1px;
                     border-color: Tokens.ind;
+                    // declared BEFORE the layout, the way TRow does it: the last-declared sibling
+                    // takes the input, so a full-size TouchArea after the layout swallowed the X
+                    // and installed the update instead of opening the dismiss menu
+                    ubh := TouchArea { mouse-cursor: pointer; enabled: !root.upd-busy; clicked => { root.upd-install(); } }
                     HorizontalLayout {
                         alignment: center;
                         padding-left: 11px;
@@ -2085,7 +2089,6 @@ export component MainWindow inherits Window {
                             ubm := TouchArea { mouse-cursor: pointer; enabled: !root.upd-busy; clicked => { root.upd-menu = !root.upd-menu; } }
                         }
                     }
-                    ubh := TouchArea { mouse-cursor: pointer; enabled: !root.upd-busy; clicked => { root.upd-install(); } }
                 }
 
                 // theme: Light / Dark
