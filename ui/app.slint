@@ -2015,14 +2015,11 @@ export component MainWindow inherits Window {
                         padding-left: 11px;
                         padding-right: 11px;
                         spacing: 7px;
-                        Rectangle {
-                            width: 14px;
-                            height: 14px;
-                            // the arrow sits one pixel high against the word: a 12px line's optical
-                            // centre is above its box centre, so the glyph box alone reads low
-                            Image { x: 0px; y: -1px; source: Icons.download; colorize: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; width: 14px; height: 14px; image-fit: contain; }
-                        }
-                        ubl := Text { text: root.upd-busy ? "Downloading..." : root.upd-text; color: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                        // the same pattern the Grab links button uses: the icon sits in a VerticalLayout
+                        // with alignment centre, so it is centred on the row instead of on its own box
+                        VerticalLayout { alignment: center; Ico { d: Icons.download; sz: 14px; tint: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; } }
+                        // and the word is centred against the arrow, not against its own line box
+                        VerticalLayout { alignment: center; ubl := Text { text: root.upd-busy ? "Downloading..." : root.upd-text; color: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; font-size: 12px; font-weight: 700; vertical-alignment: center; } }
                     }
                     ubh := TouchArea { mouse-cursor: pointer; enabled: !root.upd-busy; clicked => { root.upd-install(); } }
                 }
