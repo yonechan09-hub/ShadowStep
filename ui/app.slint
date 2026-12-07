@@ -2123,13 +2123,10 @@ export component MainWindow inherits Window {
                             clicked => { root.pause-all(); }
                         }
                         if !root.narrow : TopPill {
-                            label: ("Queues (") + "\{root.conns}T)";
+                            label: "Queues";
                             has-icon: true;
                             icon: Icons.threads;
-                            clicked => {
-                                root.conns = root.conns == 8 ? 16 : (root.conns == 16 ? 32 : 8);
-                                root.save-settings();
-                            }
+                            clicked => { root.queue-edit(); }
                         }
                         if !root.narrow : TopPill {
                             label: "More";
@@ -2155,7 +2152,7 @@ export component MainWindow inherits Window {
                         spacing: 7px;
                         height: 32px;
                         TopPill { label: "Pause all"; has-icon: true; icon: Icons.stopall; clicked => { root.pause-all(); } }
-                        TopPill { label: ("Queues (") + "\{root.conns}T)"; has-icon: true; icon: Icons.threads; clicked => { root.conns = root.conns == 8 ? 16 : (root.conns == 16 ? 32 : 8); root.save-settings(); } }
+                        TopPill { label: "Queues"; has-icon: true; icon: Icons.threads; clicked => { root.queue-edit(); } }
                         TopPill { label: "More"; has-icon: true; icon: Icons.dots; on: root.more-open; clicked => { root.more-open = !root.more-open; } }
                         Rectangle { horizontal-stretch: 1; min-width: 0px; }
                         if root.rows.length > 0 : TopPill { label: "Select all"; h: 28px; clicked => { root.select-all(); } }

@@ -1570,6 +1570,8 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let ar = ar.clone();
+        let accent = accent_cell.clone();
+        let wins = wins.clone();
         let w = ui.as_weak();
         ui.on_menu_action(move |id, action: SharedString| {
             let Some(it) = m.get(id as i64) else { return };
@@ -1638,6 +1640,8 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                     toast(("Restored").to_string());
                 }
                 "delete-files" => m.remove_files(id as i64),
+                // the toolbar's Progress button: the per-download progress window
+                "progress" => open_progress(&m, &wins, id as i64, a, accent.get()),
                 "remove" => m.remove(id as i64),
                 _ => {}
             }
