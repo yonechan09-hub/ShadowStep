@@ -1628,6 +1628,11 @@ export component MainWindow inherits Window {
     in-out property <bool> system-dark: false;
     in-out property <bool> side-open: true;
     in-out property <bool> more-open: false;
+    // where the More button sits in the window, so the menu hangs under it instead of
+    // floating at a fixed corner of the canvas (in the narrow layout the button is on the
+    // second toolbar row, about 200px from where a fixed offset put the menu)
+    in-out property <length> more-x: 260px;
+    in-out property <length> more-y: 118px;
     in-out property <bool> limit-on: false;
     in-out property <int> status-filter: 0;
     in property <int> count-torrents: 0;
@@ -2356,7 +2361,11 @@ export component MainWindow inherits Window {
                             has-icon: true;
                             icon: Icons.dots;
                             on: root.more-open;
-                            clicked => { root.more-open = !root.more-open; }
+                            clicked => {
+                                root.more-x = self.absolute-position.x;
+                                root.more-y = self.absolute-position.y;
+                                root.more-open = !root.more-open;
+                            }
                         }
 
                         Rectangle { horizontal-stretch: 1; min-width: 0px; }
@@ -2376,7 +2385,17 @@ export component MainWindow inherits Window {
                         height: 32px;
                         TopPill { label: "Pause all"; has-icon: true; icon: Icons.stopall; clicked => { root.pause-all(); } }
                         TopPill { label: "Queues"; has-icon: true; icon: Icons.threads; clicked => { root.queue-edit(); } }
-                        TopPill { label: "More"; has-icon: true; icon: Icons.dots; on: root.more-open; clicked => { root.more-open = !root.more-open; } }
+                        TopPill {
+                            label: "More";
+                            has-icon: true;
+                            icon: Icons.dots;
+                            on: root.more-open;
+                            clicked => {
+                                root.more-x = self.absolute-position.x;
+                                root.more-y = self.absolute-position.y;
+                                root.more-open = !root.more-open;
+                            }
+                        }
                         Rectangle { horizontal-stretch: 1; min-width: 0px; }
                         if root.rows.length > 0 : TopPill { label: "Select all"; h: 28px; clicked => { root.select-all(); } }
                     }
@@ -2646,25 +2665,6 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // the "More" menu (the concept's small drop-down)
-                if root.more-open : Rectangle {
-                    x: parent.width - 260px;
-                    y: Math.min(118px, parent.height - 190px);
-                    width: 190px;
-                    height: mcol.preferred-height;
-                    border-radius: 12px;
-                    background: Tokens.surf;
-                    border-width: 1px;
-                    border-color: Tokens.brd;
-                    mcol := VerticalLayout {
-                        padding: 6px;
-                        spacing: 1px;
-                        MenuRow { label: "Resume all paused"; clicked => { root.resume-all(); root.more-open = false; } }
-                        MenuRow { label: "Pause all"; clicked => { root.pause-all(); root.more-open = false; } }
-                        MenuSep { }
-                        MenuRow { label: "Clear completed"; clicked => { root.more-open = false; root.ask-confirm("CLEAR COMPLETED", "Remove every completed download from the list? The files stay on your disk.", "Clear", "clear-completed", 0); } }
-                    }
-                }
             }
         }
     }
@@ -3218,12 +3218,44 @@ export component MainWindow inherits Window {
             }
     }
 
+    // ---------- the "More" menu, hung under its own button ----------
+    if root.more-open : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: Tokens.scrim;
+        TouchArea { clicked => { root.more-open = false; } }
+        Rectangle {
+            width: 190px;
+            x: Math.max(8px, Math.min(root.more-x, root.width - 198px));
+            // 36px is the pill plus the gap under it, and the card never runs off the bottom
+            y: Math.max(8px, Math.min(root.more-y + 36px, root.height - mcol.preferred-height - 8px));
+            height: mcol.preferred-height;
+            border-radius: 12px;
+            background: Tokens.surf;
+            border-width: 1px;
+            border-color: Tokens.brd;
+            TouchArea { }
+            mcol := VerticalLayout {
+                padding: 6px;
+                spacing: 1px;
+                MenuRow { label: "Resume all paused"; clicked => { root.resume-all(); root.more-open = false; } }
+                MenuRow { label: "Pause all"; clicked => { root.pause-all(); root.more-open = false; } }
+                MenuSep { }
+                MenuRow { label: "Clear completed"; clicked => { root.more-open = false; root.ask-confirm("CLEAR COMPLETED", "Remove every completed download from the list? The files stay on your disk.", "Clear", "clear-completed", 0); } }
+            }
+        }
+    }
+
     // ---------- preferences menu (the gear at the top right) ----------
     if root.prefs-open : Rectangle {
         x: 0px;
         y: 0px;
         width: root.width;
         height: root.height;
+        // the gear menu had the same empty overlay as the More menu: dim the window behind it too
+        background: Tokens.scrim;
         TouchArea { clicked => { root.prefs-open = false; } }
         Rectangle {
             width: 210px;
