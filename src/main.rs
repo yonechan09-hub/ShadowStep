@@ -1149,6 +1149,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     let appdata = ctx.appdata.clone();
     let filter = ctx.filter.clone();
     let accent_cell = ctx.accent.clone();
+    let accent_save = accent_cell.clone();
     let confirm_q = ctx.confirm_q.clone();
     let cur = ctx.cur.clone();
     let wins = ctx.wins.clone();
@@ -1324,7 +1325,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 apply_settings(&m, &u);
                 save_settings(&data, &u);
                 u.set_accent_saved(u.get_accent_kind());
-                accent_cell.set(u.get_accent_kind());
+                accent_save.set(u.get_accent_kind());
                 set_startup(u.get_opt_startup());
                 set_magnet_handler(u.get_opt_magnet());
                 c_clip.set(u.get_opt_clip());
