@@ -1840,8 +1840,9 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let w = ui.as_weak();
         ui.on_sel_progress(move || {
             let clicked = w.upgrade().map(|u| u.get_sel_id()).unwrap_or(0);
-            for sid in bulk_ids(&md, clicked) {
-                open_progress(&m, &wins, sid, accent.get(), dark.get());
+            // one window, not one per ticked row: the first ticked download (else the clicked one)
+            if let Some(sid) = bulk_ids(&md, clicked).first() {
+                open_progress(&m, &wins, *sid, accent.get(), dark.get());
             }
         });
     }
@@ -2204,6 +2205,8 @@ fn main() -> anyhow::Result<()> {
         let mut hist: VecDeque<f32> = VecDeque::from(vec![0.0f32; 30]);
         let mut was_busy = false;
         let mut done_seen: HashSet<i64> = HashSet::new();
+        // ids already seen failing, so a failure is noticed once and a retry that fails again is too
+        let mut failed_seen: HashSet<i64> = HashSet::new();
         let mut seen_init = false;
         let mut tick: u32 = 0;
         let mut last_accent = accent.get();
@@ -2368,6 +2371,7 @@ fn main() -> anyhow::Result<()> {
             let mut n_trash = 0;
             let (mut n_http, mut n_torrent, mut n_video, mut n_gallery) = (0, 0, 0, 0);
             let mut new_done = false;
+            let mut new_failed = false;
             let mut new_done_ids: Vec<i64> = Vec::new();
             let mut new_done_names: Vec<String> = Vec::new();
             let mut rows: Vec<Row> = Vec::new();
@@ -2401,6 +2405,9 @@ fn main() -> anyhow::Result<()> {
                     e.1 = now;
                 }
                 let spd = if st == DOWNLOADING { e.2 } else { 0.0 };
+                if st != FAILED {
+                    failed_seen.remove(&it.id); // retried: a second failure is a new one
+                }
                 if st != COMPLETED {
                     done_seen.remove(&it.id); // downloaded again later: it counts as a new finish
                 } else if trashed {
@@ -2423,7 +2430,12 @@ fn main() -> anyhow::Result<()> {
                         n_paused += 1;
                         n_paused_only += 1;
                     }
-                    FAILED => n_failed += 1,
+                    FAILED => {
+                        n_failed += 1;
+                        if failed_seen.insert(it.id) && seen_init {
+                            new_failed = true;
+                        }
+                    }
                     _ => n_busy += 1,
                 }
                 }
@@ -2761,7 +2773,9 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             // everything finished (not just paused by the user) -> run the chosen action once
-            if n_busy == 0 && was_busy && n_paused_only == 0 {
+            // a download that broke is not a download that finished: Exit / Sleep / Shut down
+            // must not run because the last thing running failed
+            if n_busy == 0 && was_busy && n_paused_only == 0 && !new_failed {
                 run_finish(finish_on.get());
             }
             was_busy = n_busy > 0;
