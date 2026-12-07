@@ -122,6 +122,30 @@
     }
   }
 
+  // The button and its menu follow the popup's design: indigo, pill radius, Manrope. The colours
+  // live in one style sheet so they can follow the browser's light/dark setting like the popup does.
+  function ensureStyle() {
+    if (document.getElementById("ss-overlay-style")) return;
+    const st = document.createElement("style");
+    st.id = "ss-overlay-style";
+    st.textContent =
+      ".ss-btn{position:fixed;z-index:2147483647;display:none;border-radius:17px;white-space:nowrap;user-select:none;" +
+      "background:#4F46E5;color:#FFFFFF;border:0;box-shadow:0 8px 22px rgba(79,70,229,.32),0 2px 6px rgba(17,17,19,.18);" +
+      "font:700 12.5px Manrope,system-ui,sans-serif}" +
+      ".ss-lab{display:inline-block;padding:8px 10px 8px 13px;cursor:pointer;letter-spacing:.1px}" +
+      ".ss-arrow{display:inline-block;padding:8px 11px;cursor:pointer;color:rgba(255,255,255,.82);border-left:1px solid rgba(255,255,255,.28)}" +
+      ".ss-menu{display:none;position:absolute;right:0;top:100%;margin-top:6px;min-width:132px;padding:5px;border-radius:12px;" +
+      "background:#FFFFFF;border:1px solid #DCD9D2;box-shadow:0 14px 34px rgba(17,17,19,.18)}" +
+      ".ss-item{padding:7px 11px;border-radius:8px;cursor:pointer;color:#141416;font:600 12px Manrope,system-ui,sans-serif}" +
+      ".ss-item:hover{background:rgba(79,70,229,.10);color:#4F46E5}" +
+      "@media (prefers-color-scheme: dark){" +
+      ".ss-btn{background:#5D5FF0;box-shadow:0 8px 22px rgba(93,95,240,.35),0 2px 6px rgba(0,0,0,.4)}" +
+      ".ss-menu{background:#222227;border-color:#2E2E35;box-shadow:0 14px 34px rgba(0,0,0,.5)}" +
+      ".ss-item{color:#F3F3F5}" +
+      ".ss-item:hover{background:rgba(93,95,240,.22);color:#FFFFFF}}";
+    (document.head || document.documentElement).appendChild(st);
+  }
+
   function ensureBtn() {
     if (btn) return btn;
     const press = (el, fn) =>
@@ -135,29 +159,24 @@
         },
         true
       );
+    ensureStyle();
     btn = document.createElement("div");
-    btn.style.cssText =
-      "position:fixed;z-index:2147483647;display:none;border-radius:10px;background:#141416;color:#fff;white-space:nowrap;" +
-      "font:600 12px Manrope,system-ui,sans-serif;border:1px solid rgba(255,255,255,.14);box-shadow:0 6px 20px rgba(0,0,0,.45);user-select:none";
+    btn.className = "ss-btn";
     lab = document.createElement("span");
     lab.textContent = LABEL;
-    lab.style.cssText = "display:inline-block;padding:7px 9px 7px 11px;cursor:pointer;letter-spacing:.1px";
+    lab.className = "ss-lab";
     press(lab, () => sendVideo(undefined));
     const arrow = document.createElement("span");
     arrow.textContent = "\u25BE";
     arrow.title = "Choose the quality for this download";
-    arrow.style.cssText = "display:inline-block;padding:7px 10px;cursor:pointer;color:rgba(255,255,255,.75);border-left:1px solid rgba(255,255,255,.14)";
+    arrow.className = "ss-arrow";
     press(arrow, () => { menu.style.display = menu.style.display === "block" ? "none" : "block"; });
     menu = document.createElement("div");
-    menu.style.cssText =
-      "display:none;position:absolute;right:0;top:100%;margin-top:6px;min-width:128px;padding:5px;border-radius:12px;" +
-      "background:#222227;border:1px solid #2E2E35;box-shadow:0 14px 34px rgba(0,0,0,.5)";
+    menu.className = "ss-menu";
     for (const [name, vq] of QUALITIES) {
       const it = document.createElement("div");
       it.textContent = name;
-      it.style.cssText = "padding:7px 11px;border-radius:8px;cursor:pointer;color:#F3F3F5;font:600 12px Manrope,system-ui,sans-serif";
-      it.addEventListener("mouseenter", () => { it.style.background = "#5D5FF0"; });
-      it.addEventListener("mouseleave", () => { it.style.background = "transparent"; });
+      it.className = "ss-item";
       press(it, () => sendVideo(vq));
       menu.appendChild(it);
     }
