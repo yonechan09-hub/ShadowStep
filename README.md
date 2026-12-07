@@ -45,11 +45,12 @@ HTTP/HTTPS downloads with resume, several connections per file, queues, a global
 ### Torrents
 Magnet links and `.torrent` files through aria2. Pick the files before the download starts, watch seeds, peers, upload speed, total uploaded and ratio, and add your own tracker URLs to a torrent.
 
-<img src="docs/screenshots/torrent-files.png" width="700" alt="Choosing the files of a torrent">
 
 A torrent that finds no peers first shows **Finding peers**, then **Stalled** when nothing is flowing. A stalled torrent keeps re-announcing in the background, gives its download slot to others, and returns to **Downloading** by itself when data arrives.
 
 <img src="docs/screenshots/progress.png" width="700" alt="Progress window of a torrent">
+
+<img src="docs/screenshots/completed.png" width="540" alt="Download complete window">
 
 ### Video sites
 YouTube and other yt-dlp sites, at the quality saved in Settings or picked for one download (Best, 1080p, 720p, 480p, audio only). The extension puts a small button over videos, and the right-click menu has "Download this page's video".
@@ -62,14 +63,12 @@ Chrome, Brave, Edge and Firefox. Browser downloads go to ShadowStep instead of t
 
 On Firefox the extension stops the request before Firefox starts a download of its own, so nothing appears in Firefox's download panel: the file goes straight to ShadowStep. If ShadowStep isn't running, nothing is stopped and Firefox downloads the file as usual.
 
-<img src="docs/screenshots/extension-overlay.png" width="820" alt="The ShadowStep button over a video, with the quality picker open">
 
 ### Look and feel
 One flat, quiet design in light and dark: Manrope for text, JetBrains Mono for the numbers, hairline borders, and six accent presets including a monochrome Onyx. Everything follows the accent colour you pick.
 
 <img src="docs/screenshots/settings.png" width="720" alt="Settings in dark mode with the accent presets">
 
-<img src="docs/screenshots/main-onyx.png" width="860" alt="Onyx accent">
 
 ### Small things that matter
 - Right-click any download for pause, speed limit, schedule and "delete with files".
@@ -77,7 +76,6 @@ One flat, quiet design in light and dark: Manrope for text, JetBrains Mono for t
 - Lives in the tray: with no window open it keeps downloading and uses a few MB of memory.
 - Portable mode, "start with Windows", and `shadowstep.exe <url or magnet>` from the command line.
 
-<img src="docs/screenshots/context-menu.png" width="860" alt="Right-click menu">
 
 ## Browser extension
 
@@ -128,4 +126,3 @@ and the Rust crates) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.
 built with Slint under its Royalty-free Desktop, Mobile and Web Applications License 2.0; the
 attribution that licence asks for is the About dialog in the app (**Tools -> About ShadowStep**).
 
-<img src="docs/screenshots/about.png" width="460" alt="About ShadowStep, with the Slint attribution">
