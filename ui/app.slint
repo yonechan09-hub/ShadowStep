@@ -1164,7 +1164,11 @@ component TRow inherits Rectangle {
                     Rectangle {
                         x: 0px;
                         y: 0px;
-                        width: parent.width * Math.max(0.0, Math.min(1.0, root.r.pct / 100.0));
+                        // r.pct is a fraction (0.15 for 15%): the model passes done/size, and every
+                        // other bar in the file (the compact row, the progress window, the segment
+                        // thresholds) multiplies by it directly. Dividing by 100 here made every
+                        // fill a sub-pixel sliver while the label still printed the percentage.
+                        width: parent.width * Math.max(0.0, Math.min(1.0, root.r.pct));
                         height: parent.height;
                         border-radius: 2px;
                         background: Tokens.ind;
