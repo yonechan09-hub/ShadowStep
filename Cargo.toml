@@ -5,7 +5,7 @@ edition = "2021"
 build = "build.rs"
 
 [dependencies]
-slint = { version = "1.8", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "compat-1-2", "image-default-formats", "unstable-winit-030"] }
+slint = { version = "1.8", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2", "image-default-formats", "unstable-winit-030"] }
 tokio = { version = "1", features = ["rt-multi-thread", "fs", "io-util", "time", "sync", "process"] }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream", "blocking"] }
 futures-util = "0.3"

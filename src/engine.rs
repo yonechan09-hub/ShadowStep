@@ -374,6 +374,9 @@ impl Manager {
         let tmp = tmp_root;
         fs::create_dir_all(&tmp)?;
         let conn = Connection::open(data_dir.join("shadowstep.db"))?;
+        // the database is a few hundred rows at most: 512 KB of page cache instead of SQLite's
+        // default 2 MB is plenty, and it is memory that is never given back while the app runs
+        let _ = conn.execute_batch("PRAGMA cache_size = -512;");
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS downloads(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3732,8 +3735,10 @@ fn assemble(parts: Vec<(PathBuf, u64)>, out_path: &Path) -> std::io::Result<()> 
         return Ok(());
     }
     let tmp_out = out_path.with_extension("shadowstep-tmp");
-    let mut out = std::io::BufWriter::with_capacity(1 << 20, File::create(&tmp_out)?);
-    let mut buf = vec![0u8; 1 << 20];
+    // 256 KB each way: the copy is sequential and the parts are read in 256 KB pieces anyway, so
+    // the 1 MB buffers only added 2 MB of peak memory to a step that runs while the window is up
+    let mut out = std::io::BufWriter::with_capacity(256 << 10, File::create(&tmp_out)?);
+    let mut buf = vec![0u8; 256 << 10];
     let mut pend: Vec<PathBuf> = Vec::new();
     let mut pend_bytes = 0u64;
     for (p, len) in &parts {
