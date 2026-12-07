@@ -403,12 +403,6 @@ component Field inherits Rectangle {
 component Toggle inherits Rectangle {
     in-out property <bool> checked: false;
     in property <string> label;
-    // hover text: a bordered card under the row, shown while the pointer is on the toggle (the same look
-    // as the Limit popover, no native tooltip)
-    in property <string> tip: "";
-    // the card itself is drawn by the window, above every layer: inside the row it painted under
-    // the rows below and was cut off by the settings Flickable
-    out property <bool> hot: ta.has-hover;
     height: 32px;
     HorizontalLayout {
         spacing: 12px;
@@ -1697,7 +1691,6 @@ export component MainWindow inherits Window {
     in-out property <string> limit-num;
     in-out property <bool> limit-unit-mb: false;
     in-out property <int> finish: 0;
-    in-out property <bool> opt-enhance: true; // the GPU renderer, read at start-up
     in-out property <bool> opt-ask: false;
     in-out property <bool> opt-sort: false;
     in-out property <bool> opt-clip: false;
@@ -2958,11 +2951,6 @@ export component MainWindow inherits Window {
                             AccentPill { swatch: Tokens.sw-5; label: "Slate"; hot: root.accent-kind == 5; clicked => { root.accent-kind = 5; } }
                         }
                         Text { text: "Behaviour"; color: Tokens.txt2; font-size: 12px; font-weight: 500; padding-top: 4px; }
-                        enh := Toggle {
-                            label: "UI enhance";
-                            tip: "Draws the window on the graphics card instead of the CPU. If the graphics path cannot start, ShadowStep falls back to the software renderer on its own, so the window still comes up. Takes effect the next time ShadowStep starts.";
-                            checked <=> root.opt-enhance;
-                        }
                         Toggle { label: "Ask before adding downloads (new download window)"; checked <=> root.opt-ask; }
                         Toggle { label: "Sort new downloads into folders by type"; checked <=> root.opt-sort; }
                         Toggle { label: "Watch the clipboard for links"; checked <=> root.opt-clip; }
@@ -2997,28 +2985,6 @@ export component MainWindow inherits Window {
                 border-radius: 2px;
                 background: Tokens.brd2;
             }
-        }
-    }
-
-    // ---------- the hover tip of a setting row ----------
-    // last layer before the dialogs, so it paints over the rows under it and nothing clips it
-    if enh.hot && enh.tip != "" && root.settings-open : Rectangle {
-        x: Math.max(8px, enh.absolute-position.x + enh.width - 330px);
-        y: Math.min(enh.absolute-position.y + 36px, root.height - 104px);
-        width: 330px;
-        height: tt.preferred-height + 16px;
-        border-radius: 8px;
-        background: Tokens.surf;
-        border-width: 1px;
-        border-color: Tokens.brd;
-        tt := Text {
-            x: 10px;
-            y: 8px;
-            width: 310px;
-            text: enh.tip;
-            color: Tokens.txt2;
-            font-size: 11px; font-weight: 500;
-            wrap: word-wrap;
         }
     }
 
