@@ -1110,74 +1110,6 @@ struct Ctx {
 
 type UiSlot = Rc<RefCell<Option<(MainWindow, Rc<VecModel<Row>>)>>>;
 
-thread_local! {
-    /// The What's new window, kept alive while it is on screen: (version, window).
-    static UPD_WIN: RefCell<Option<(String, WhatsNewWindow)>> = RefCell::new(None);
-}
-
-/// Open the What's new window for the version the update check found: the whole release body, scrollable,
-/// with Download & install / Later / Don't show this again.
-fn show_whatsnew(dir: &Path, st: &Arc<update::State>, ar: bool, accent: i32) {
-    let Some(info) = st.info.lock().ok().and_then(|g| g.clone()) else { return };
-    let mut back = false;
-    UPD_WIN.with(|s| {
-        if let Some((v, w)) = s.borrow().as_ref() {
-            if *v == info.version {
-                let _ = w.show();
-                back = true;
-            }
-        }
-    });
-    if back {
-        return;
-    }
-    let Ok(w) = WhatsNewWindow::new() else { return };
-    w.set_accent_kind(accent);
-    w.set_heading(if ar {
-        format!("What is new in {}", info.version)
-    } else {
-        format!("What's new in v{}", info.version)
-    }
-    .into());
-    w.set_win_title("Update available".into());
-    w.set_notes(info.notes_full.clone().into());
-    {
-        let (d, s) = (dir.to_path_buf(), st.clone());
-        let ww = w.as_weak();
-        w.on_install(move || {
-            if let Some(u) = ww.upgrade() {
-                let _ = u.hide();
-            }
-            let (d, s) = (d.clone(), s.clone());
-            std::thread::spawn(move || update::install(d, s));
-        });
-    }
-    {
-        let ww = w.as_weak();
-        w.on_later(move || {
-            if let Some(u) = ww.upgrade() {
-                let _ = u.hide();
-            }
-        });
-    }
-    {
-        let d = dir.to_path_buf();
-        let ww = w.as_weak();
-        w.on_never(move || {
-            update::set_show_window(&d, false);
-            if let Some(u) = ww.upgrade() {
-                let _ = u.hide();
-            }
-        });
-    }
-    UPD_WIN.with(|s| *s.borrow_mut() = Some((info.version.clone(), w)));
-    UPD_WIN.with(|s| {
-        if let Some((_, w)) = s.borrow().as_ref() {
-            let _ = w.show();
-        }
-    });
-}
-
 /// Ids of the downloads whose check box is ticked.
 fn selected_ids(md: &VecModel<Row>) -> Vec<i64> {
     (0..md.row_count()).filter_map(|i| md.row_data(i)).filter(|r| r.sel).map(|r| r.id as i64).collect()
@@ -1249,12 +1181,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             if let Some(u) = w.upgrade() {
                 u.set_upd_show(false);
             }
-        });
-        let d = ctx.appdata.clone();
-        let st = ctx.upd.clone();
-        let (ar, acc) = (ctx.ar.clone(), ctx.accent.clone());
-        ui.on_upd_open(move || {
-            show_whatsnew(&d, &st, ar.get(), acc.get());
         });
     }
 
@@ -2166,17 +2092,10 @@ fn main() -> anyhow::Result<()> {
                     let pending = ctx.upd.info.lock().ok().and_then(|g| g.clone());
                     if let Some(i) = pending {
                         if !w.get_upd_show() {
-                            let txt = if ar {
-                                format!("Version {} is available - you have {}", i.version, env!("CARGO_PKG_VERSION"))
-                            } else {
-                                format!("Version {} is available — you have {}", i.version, env!("CARGO_PKG_VERSION"))
-                            };
+                            let txt = format!("Update {}", i.version);
                             w.set_upd_text(txt.into());
                             w.set_upd_notes(i.notes.clone().into());
                             w.set_upd_show(true);
-                        }
-                        if update::show_window(&ctx.appdata) && !ctx.upd.win_shown.swap(true, Relaxed) {
-                            show_whatsnew(&ctx.appdata, &ctx.upd, ar, accent.get());
                         }
                     }
                 }

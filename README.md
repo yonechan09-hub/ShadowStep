@@ -8,6 +8,8 @@
 
 <img src="docs/screenshots/main.png" width="860" alt="ShadowStep main window">
 
+<img src="docs/screenshots/main-dark.png" width="860" alt="ShadowStep main window in dark mode">
+
 </div>
 
 ## Downloads
@@ -63,9 +65,9 @@ On Firefox the extension stops the request before Firefox starts a download of i
 <img src="docs/screenshots/extension-overlay.png" width="820" alt="The ShadowStep button over a video, with the quality picker open">
 
 ### Look and feel
-Material You styling, six accent presets including a monochrome Onyx, and a full Arabic interface with right-to-left layout. Everything follows the accent colour you pick.
+One flat, quiet design in light and dark: Manrope for text, JetBrains Mono for the numbers, hairline borders, and six accent presets including a monochrome Onyx. Everything follows the accent colour you pick.
 
-<img src="docs/screenshots/settings.png" width="720" alt="Settings with the accent presets">
+<img src="docs/screenshots/settings.png" width="720" alt="Settings in dark mode with the accent presets">
 
 <img src="docs/screenshots/main-onyx.png" width="860" alt="Onyx accent">
 
@@ -89,7 +91,7 @@ Material You styling, six accent presets including a monochrome Onyx, and a full
 2. "Load Temporary Add-on" and choose `extension/firefox/manifest.json`.
 3. Paste the token the same way.
 
-<img src="docs/screenshots/extension-popup.png" width="300" alt="The extension popup">
+<img src="docs/screenshots/extension-popup.png" width="340" alt="The extension popup">
 
 Over a video the extension puts a small **↓ ShadowStep** button on the player. Click the label to send the video with the quality saved in Settings, or click the arrow to pick a quality for that one download (Best, 1080p, 720p, 480p, audio only); the label turns into **Sent ✓** when ShadowStep has taken it. Drag the button anywhere on the video and it stays there on every video and every visit; "Reset the button position" in the popup puts it back. The button only appears on YouTube, and the "Show the ↓ ShadowStep button over videos" switch turns it off.
 
@@ -115,7 +117,7 @@ An installed copy never writes into its own program folder.
 
 ## About the screenshots
 
-The images in `docs/screenshots` are rendered from the app's own Slint interface by a headless render harness, so they show the real layout, fonts and colours, but they are not screenshots of a Windows desktop. The two `extension-*.png` images are renders as well: the extension's own overlay script and popup running in a headless Chrome against a demo page, not captures from an installed Chrome with a real video site open.
+The images in `docs/screenshots` are rendered from the app's own Slint interface by a headless render harness. The harness compiles the same `ui/app.slint` and embeds the same font files the exe ships (`assets/fonts/Manrope-*.ttf` and `JetBrainsMono-*.ttf`, imported at the top of `ui/app.slint`), so the type, layout and colours are the real ones, but they are not screenshots of a Windows desktop. Every file name in these images is made up for the demo. The two `extension-*.png` images are renders as well: the extension's popup and its video button, rendered in a headless Chrome against a demo page, not captures from an installed Chrome with a real video site open.
 
 ## Licence
 
