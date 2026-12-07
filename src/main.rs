@@ -2482,8 +2482,6 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                 };
-                    guess
-                };
                 // values for the cards (active downloads); the list rows keep using `info`
                 let c_eta = if st == DOWNLOADING && spd > 1.0 && size > done { fmt_clock((size - done) / spd) } else { "-".to_string() };
                 let c_rem = if size > 0.0 { fmt_size((size - done).max(0.0)) } else { "?".to_string() };
