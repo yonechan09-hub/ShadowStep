@@ -85,6 +85,7 @@ global Tokens {
     out property <color> ind-text: !Tokens.dark
         ? (Tokens.accent == 0 ? #047857 : (Tokens.accent == 2 ? #92400E : (Tokens.accent == 3 ? #BE123C : (Tokens.accent == 4 ? #0369A1 : Tokens.ind))))
         : (Tokens.accent == 0 ? #6EE7B7 : (Tokens.accent == 2 ? #FCD34D : (Tokens.accent == 3 ? #FDA4AF : (Tokens.accent == 4 ? #7DD3FC : (Tokens.accent == 5 ? #F4F4F5 : #A5B4FC)))));
+    out property <color> ind-hi: Tokens.ind.brighter(0.12);
     // text on top of the accent: dark when the accent is light (slate in dark mode), white otherwise
     out property <color> on-ind:
         (Tokens.accent == 0 ? #0B0B0D
@@ -248,16 +249,16 @@ component SolidBtn inherits Rectangle {
     height: root.h;
     width: Math.max(96px, tx.preferred-width + (root.has-icon ? 54px : 32px));
     border-radius: Tokens.r-pill;
-    background: ta.has-hover ? Tokens.pri-hi : Tokens.pri;
+    background: ta.has-hover ? Tokens.ind-hi : Tokens.ind;
     HorizontalLayout {
         spacing: 6px;
         padding-left: 16px;
         padding-right: 16px;
         alignment: center;
-        if root.has-icon : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: Tokens.on-pri; } }
+        if root.has-icon : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: Tokens.on-ind; } }
         tx := Text {
             text: root.label;
-            color: Tokens.on-pri;
+            color: Tokens.on-ind;
             font-size: 12.5px;
             font-weight: 600;
             horizontal-alignment: center;
