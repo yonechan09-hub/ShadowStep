@@ -1670,6 +1670,7 @@ export component MainWindow inherits Window {
     in-out property <string> upd-text;
     in-out property <string> upd-notes;
     in-out property <bool> upd-busy: false;
+    in-out property <bool> upd-menu: false; // the badge's Later / Don't check menu
     callback upd-install();
     callback upd-later();
     callback upd-never();
@@ -2033,7 +2034,7 @@ export component MainWindow inherits Window {
                     height: 30px;
                     // the width is the content itself: padding 11 + arrow 14 + spacing 7 + word +
                     // padding 11, with the same 22 on both sides, and no guessed extra
-                    width: Math.max(44px, ubl.preferred-width + 43px);
+                    width: Math.max(66px, ubl.preferred-width + 65px);
                     border-radius: 15px;
                     background: ubh.has-hover && !root.upd-busy ? Tokens.ind : Tokens.ind-soft;
                     border-width: 1px;
@@ -2048,6 +2049,15 @@ export component MainWindow inherits Window {
                         VerticalLayout { alignment: center; Ico { d: Icons.download; sz: 14px; tint: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; } }
                         // and the word is centred against the arrow, not against its own line box
                         VerticalLayout { alignment: center; ubl := Text { text: root.upd-busy ? "Downloading..." : root.upd-text; color: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; font-size: 12px; font-weight: 700; vertical-alignment: center; } }
+                        // dismiss: the two routes the callbacks already had, Later and Don't check
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 5px;
+                            background: ubm.has-hover ? Tokens.ind-soft : transparent;
+                            Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.close; sz: 12px; tint: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; }
+                            ubm := TouchArea { mouse-cursor: pointer; enabled: !root.upd-busy; clicked => { root.upd-menu = !root.upd-menu; } }
+                        }
                     }
                     ubh := TouchArea { mouse-cursor: pointer; enabled: !root.upd-busy; clicked => { root.upd-install(); } }
                 }
@@ -2915,8 +2925,8 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
-                            Pill { label: "Light"; hot: !root.dark-mode; clicked => { root.dark-mode = false; root.theme-changed(0); } }
-                            Pill { label: "Dark"; hot: root.dark-mode; clicked => { root.dark-mode = true; root.theme-changed(1); } }
+                            Pill { label: "Light"; hot: !root.dark-mode; clicked => { root.theme-pref = 1; root.dark-mode = false; root.theme-changed(0); } }
+                            Pill { label: "Dark"; hot: root.dark-mode; clicked => { root.theme-pref = 2; root.dark-mode = true; root.theme-changed(1); } }
                         }
                         HorizontalLayout {
                             alignment: start;
@@ -3219,6 +3229,35 @@ export component MainWindow inherits Window {
                 spacing: 1px;
                 MenuRow { label: "Settings"; clicked => { root.prefs-open = false; root.settings-open = true; } }
                 MenuRow { label: "About ShadowStep (Slint)"; clicked => { root.prefs-open = false; root.about-open = true; } }
+            }
+        }
+    }
+
+    // ---------- the update badge's dismiss menu ----------
+    if root.upd-menu : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        TouchArea { clicked => { root.upd-menu = false; } }
+        Rectangle {
+            width: 230px;
+            x: Math.max(8px, root.width - 246px);
+            y: 56px;
+            height: ucol.preferred-height;
+            border-radius: 12px;
+            background: Tokens.surf;
+            border-width: 1px;
+            border-color: Tokens.brd;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #000000.transparentize(0.8);
+            drop-shadow-offset-y: 8px;
+            TouchArea { }
+            ucol := VerticalLayout {
+                padding: 6px;
+                spacing: 1px;
+                MenuRow { label: "Later"; clicked => { root.upd-menu = false; root.upd-later(); } }
+                MenuRow { label: "Don't check for updates"; clicked => { root.upd-menu = false; root.upd-never(); } }
             }
         }
     }

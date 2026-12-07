@@ -211,6 +211,7 @@ fn push_settings(u: &MainWindow, s: &Settings, default_dir: &Path, tmp_default: 
     u.set_proxy_text(s.proxy.clone().into());
     u.set_conns(s.conns);
     u.set_limit_kb(s.limit_kb);
+    u.set_limit_on(s.limit_kb > 0);
     u.set_finish(s.finish);
     u.set_opt_ask(s.ask);
     u.set_opt_sort(s.sort);
@@ -769,7 +770,9 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, start: b
     let Some(u) = w.upgrade() else { return };
     // "Schedule download" in this window: the time typed there decides when it starts, so it is added paused
     let sched_min = if u.get_dlg_sched_on() { engine::parse_hhmm(u.get_dlg_sched().as_str()) } else { -1 };
-    let sched_bad = u.get_dlg_sched_on() && !u.get_dlg_sched().trim().is_empty() && sched_min < 0;
+    // the switch is on, so a time is required: empty or unreadable refuses the download instead of
+    // silently starting it now (parse_hhmm gives -1 for both)
+    let sched_bad = u.get_dlg_sched_on() && sched_min < 0;
     if sched_bad {
         u.set_toast(("Write the time as HH:MM, for example 21:30").to_string().into());
         return;
@@ -866,12 +869,13 @@ fn limit_label(kb: u64) -> String {
     if kb == 0 {
         return ("Global").to_string();
     }
-    if kb % 1000 == 0 {
-        format!("{} MB/s", kb / 1000)
-    } else if kb < 1000 {
+    // 1024, the same divisor the pill and the limit editor use, so the two never disagree
+    if kb % 1024 == 0 {
+        format!("{} MB/s", kb / 1024)
+    } else if kb < 1024 {
         format!("{} KB/s", kb)
     } else {
-        format!("{:.1} MB/s", kb as f64 / 1000.0)
+        format!("{:.1} MB/s", kb as f64 / 1024.0)
     }
 }
 
@@ -2222,6 +2226,13 @@ fn main() -> anyhow::Result<()> {
             }
             if m.take_show() {
                 open_window(&ctx, &slot);
+            }
+            // the installer runs on its own thread and clears its busy flag when it gives up, so the
+            // badge can leave "Downloading..." instead of sticking there for the rest of the run
+            if let Some((w, _)) = slot.borrow().as_ref() {
+                if w.get_upd_busy() && !ctx.upd.busy.load(Relaxed) {
+                    w.set_upd_busy(false);
+                }
             }
             // the update check can land after the window opened: show the bar when it does
             if !ctx.upd.dismissed.load(Relaxed) {
