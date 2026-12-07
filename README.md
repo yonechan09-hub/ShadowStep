@@ -29,6 +29,8 @@ HTTP and HTTPS with resume, several connections per file, queues, a global or pe
 ### Torrents
 Magnet links and `.torrent` files through aria2. Choose the files before the download starts, and watch seeds, peers, upload speed, total uploaded and ratio. A torrent with no peers shows Finding peers, then Stalled, and returns to Downloading on its own when data arrives.
 
+<img src="docs/screenshots/extension-overlay.png" width="820" alt="The ↓ ShadowStep button on the player of a video page">
+
 ### Video sites
 YouTube and other yt-dlp sites, at the quality in Settings or picked for one download (Best, 1080p, 720p, 480p, audio only).
 
