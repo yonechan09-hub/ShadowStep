@@ -115,7 +115,7 @@ An installed copy never writes into its own program folder.
 
 ## About the screenshots
 
-The images in `docs/screenshots` are rendered from the app's own Slint interface by a headless render harness. The harness compiles the same `ui/app.slint` and embeds the same font files the exe ships (`assets/fonts/Manrope-*.ttf` and `JetBrainsMono-*.ttf`, imported at the top of `ui/app.slint`), so the type, layout and colours are the real ones, but they are not screenshots of a Windows desktop. Every file name in these images is made up for the demo. The two `extension-*.png` images are renders as well: the extension's popup and its video button, rendered in a headless Chrome against a demo page, not captures from an installed Chrome with a real video site open.
+The images in `docs/screenshots` are rendered from the app's own Slint interface by a headless render harness. The harness compiles the same `ui/app.slint` and embeds the same font files the exe ships (`assets/fonts/Manrope-*.ttf` and `JetBrainsMono-*.ttf`, imported at the top of `ui/app.slint`), so the type, layout and colours are the real ones, but they are not screenshots of a Windows desktop. Every file name in these images is made up for the demo. The `extension-popup.png` image is a render as well: the extension's popup, rendered in a headless Chrome against a demo page, not a capture from an installed Chrome with a real video site open.
 
 ## Licence
 
