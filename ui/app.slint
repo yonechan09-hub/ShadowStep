@@ -49,6 +49,7 @@ export struct FileRow {
 export struct QueueRow {
     id: int,
     name: string,
+    parallel: int,   // how many downloads of this queue may run at once
 }
 
 // The whole palette. `dark` is the theme switch and `accent` recolours the indigo family
@@ -70,6 +71,9 @@ global Tokens {
     out property <color> thead: Tokens.dark ? #1B1B1F : #F7F6F3;
     out property <color> brd: Tokens.dark ? #2E2E35 : #DCD9D2;
     out property <color> brd2: Tokens.dark ? #3E3E47 : #C8C4BB;
+    // the outline of an empty check box: one step above brd2 in dark, where a 1px brd2 line
+    // on a row surface all but disappears at 1x, and still quieter than the filled box
+    out property <color> box-brd: Tokens.dark ? #55555F : #C8C4BB;
     out property <color> txt: Tokens.dark ? #F3F3F5 : #141416;
     out property <color> txt2: Tokens.dark ? #A1A1AA : #5C5B57;
     out property <color> muted: Tokens.dark ? #9A9AA3 : #64625C;
@@ -113,7 +117,8 @@ global Tokens {
     out property <color> am-soft: Tokens.am.transparentize(Tokens.dark ? 0.84 : 0.9);
     out property <color> rs: Tokens.dark ? #FB7185 : #F43F5E;
     out property <color> rs-soft: Tokens.rs.transparentize(Tokens.dark ? 0.84 : 0.9);
-    out property <color> scrim: Tokens.dark ? #99000000 : #59000000;
+    // the backdrop behind a dialog: the API, not an 8-digit literal, so the byte order cannot bite
+    out property <color> scrim: Tokens.dark ? #000000.transparentize(0.4) : #000000.transparentize(0.65);
 
     // older role names kept so every window keeps working from the same palette
     out property <color> raised: Tokens.surf;
@@ -143,6 +148,9 @@ global Tokens {
 global Icons {
     out property <image> download: @image-url("../assets/icons/lucide/arrow-down.svg");
     out property <image> check: @image-url("../assets/icons/lucide/check2.svg");
+    // the same Lucide check path at a heavier stroke, so the tick in a check box is a 2px
+    // mark at the 10px the box draws it, instead of a sub-pixel scratch
+    out property <image> check-bold: @image-url("../assets/icons/lucide/check-bold.svg");
     out property <image> pause: @image-url("../assets/icons/lucide/pause.svg");
     out property <image> play: @image-url("../assets/icons/lucide/play.svg");
     out property <image> trash: @image-url("../assets/icons/lucide/trash.svg");
@@ -215,13 +223,14 @@ component GhostBtn inherits Rectangle {
     in property <bool> has-icon: false;
     in property <bool> danger: false;
     in property <length> h: 32px;
+    in property <bool> enabled: true;
     callback clicked();
     height: root.h;
     width: Math.max(96px, tx.preferred-width + (root.has-icon ? 54px : 32px));
     border-radius: Tokens.r-pill;
-    background: ta.has-hover ? Tokens.hover : Tokens.surf;
+    background: !root.enabled ? Tokens.pill : (ta.has-hover ? Tokens.hover : Tokens.surf);
     border-width: 1px;
-    border-color: ta.has-hover ? Tokens.brd2 : Tokens.brd;
+    border-color: !root.enabled ? Tokens.brd : (ta.has-hover ? Tokens.brd2 : Tokens.brd);
     HorizontalLayout {
         spacing: 6px;
         padding-left: 16px;
@@ -230,8 +239,8 @@ component GhostBtn inherits Rectangle {
         if root.has-icon : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: root.danger ? Tokens.rs : Tokens.txt2; } }
         tx := Text {
             text: root.label;
-            color: root.danger ? Tokens.rs : Tokens.txt;
-            font-size: 12.5px;
+            color: !root.enabled ? Tokens.muted : (root.danger ? Tokens.rs : Tokens.txt);
+            font-size: 13px;
             font-weight: 500;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -239,7 +248,7 @@ component GhostBtn inherits Rectangle {
             overflow: elide;
         }
     }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 component SolidBtn inherits Rectangle {
@@ -247,11 +256,14 @@ component SolidBtn inherits Rectangle {
     in property <image> icon;
     in property <bool> has-icon: false;
     in property <length> h: 32px;
+    // Slint has no built-in enabled on a Rectangle, so the component carries its own
+    in property <bool> enabled: true;
     callback clicked();
     height: root.h;
     width: Math.max(96px, tx.preferred-width + (root.has-icon ? 54px : 32px));
     border-radius: Tokens.r-pill;
-    background: ta.has-hover ? Tokens.ind-hi : Tokens.ind;
+    // a disabled SolidBtn still says what it is; it just stops being a button
+    background: !root.enabled ? Tokens.pill : (ta.has-hover ? Tokens.ind-hi : Tokens.ind);
     HorizontalLayout {
         spacing: 6px;
         padding-left: 16px;
@@ -260,8 +272,8 @@ component SolidBtn inherits Rectangle {
         if root.has-icon : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: Tokens.on-ind; } }
         tx := Text {
             text: root.label;
-            color: Tokens.on-ind;
-            font-size: 12.5px;
+            color: root.enabled ? Tokens.on-ind : Tokens.muted;
+            font-size: 13px;
             font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -269,7 +281,7 @@ component SolidBtn inherits Rectangle {
             overflow: elide;
         }
     }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 // Choice pill (the segmented choices in Settings and the confirm dialogs)
@@ -293,7 +305,7 @@ component Pill inherits Rectangle {
             text: root.label;
             color: root.solid ? Tokens.on-pri : (root.hot ? Tokens.ind-text : Tokens.txt2);
             font-family: root.family;
-            font-size: 12.5px;
+            font-size: 13px;
             font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -351,7 +363,7 @@ component Field inherits Rectangle {
         width: parent.width - 22px;
         height: parent.height;
         color: Tokens.txt;
-        font-size: 12.5px;
+        font-size: 13px; font-weight: 500;
         vertical-alignment: center;
         single-line: true;
         enabled: root.enabled;
@@ -366,7 +378,7 @@ component Field inherits Rectangle {
         width: parent.width - 22px;
         text: root.text;
         color: Tokens.txt;
-        font-size: 12.5px;
+        font-size: 13px; font-weight: 500;
         vertical-alignment: center;
         overflow: elide;
         visible: !input.has-focus;
@@ -378,7 +390,7 @@ component Field inherits Rectangle {
         width: parent.width - 22px;
         text: root.placeholder;
         color: Tokens.muted;
-        font-size: 12.5px;
+        font-size: 13px; font-weight: 500;
         vertical-alignment: center;
         overflow: elide;
         visible: input.text == "" && !input.has-focus;
@@ -391,6 +403,12 @@ component Field inherits Rectangle {
 component Toggle inherits Rectangle {
     in-out property <bool> checked: false;
     in property <string> label;
+    // hover text: a bordered card under the row, shown while the pointer is on the toggle (the same look
+    // as the Limit popover, no native tooltip)
+    in property <string> tip: "";
+    // the card itself is drawn by the window, above every layer: inside the row it painted under
+    // the rows below and was cut off by the settings Flickable
+    out property <bool> hot: ta.has-hover;
     height: 32px;
     HorizontalLayout {
         spacing: 12px;
@@ -412,9 +430,9 @@ component Toggle inherits Rectangle {
                 }
             }
         }
-        Text { text: root.label; color: Tokens.txt; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        Text { text: root.label; color: Tokens.txt; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
     }
-    TouchArea {
+    ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.checked = !root.checked; }
     }
@@ -428,12 +446,12 @@ component Check inherits Rectangle {
     height: 16px;
     border-radius: 5px;
     border-width: 1px;
-    border-color: root.checked ? Tokens.ind : Tokens.brd2;
+    border-color: root.checked ? Tokens.ind : Tokens.box-brd;
     background: root.checked ? Tokens.ind : transparent;
     Ico {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        d: Icons.check;
+        d: Icons.check-bold;
         sz: 10px;
         tint: Tokens.knob;
         visible: root.checked;
@@ -456,8 +474,8 @@ component MenuRow inherits Rectangle {
     HorizontalLayout {
         padding-left: root.indent ? 26px : 10px;
         padding-right: 10px;
-        Text { text: root.label; color: root.enabled ? Tokens.txt : Tokens.muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
-        Text { text: root.arrow ? ">" : ""; color: Tokens.muted; font-size: 12px; vertical-alignment: center; }
+        Text { text: root.label; color: root.enabled ? Tokens.txt : Tokens.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
+        Text { text: root.arrow ? ">" : ""; color: Tokens.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
     }
     ta := TouchArea {
         enabled: root.enabled;
@@ -477,8 +495,8 @@ component InfoRow inherits Rectangle {
     height: 24px;
     HorizontalLayout {
         spacing: 12px;
-        Text { text: root.label; color: Tokens.muted; font-size: 12.5px; width: 110px; vertical-alignment: center; }
-        Text { text: root.value; color: Tokens.txt; font-size: 12.5px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+        Text { text: root.label; color: Tokens.muted; font-size: 13px; font-weight: 500; width: 110px; vertical-alignment: center; }
+        Text { text: root.value; color: Tokens.txt; font-size: 13px; font-weight: 500; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
     }
 }
 
@@ -551,7 +569,7 @@ component NavItem inherits Rectangle {
         Text {
             text: root.label;
             color: root.active ? Tokens.txt : Tokens.txt2;
-            font-size: 12.5px;
+            font-size: 13px;
             font-weight: root.active ? 600 : 400;
             vertical-alignment: center;
             horizontal-stretch: 1;
@@ -568,7 +586,7 @@ component NavItem inherits Rectangle {
                     text: root.count;
                     color: root.count-fg;
                     font-family: "JetBrains Mono";
-                    font-size: 10.5px;
+                    font-size: 11px;
                     font-weight: 500;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -597,7 +615,7 @@ component ExtBadge inherits Rectangle {
     Text {
         text: root.ext;
         color: root.fg;
-        font-size: 10.5px;
+        font-size: 11px;
         font-weight: 800;
         letter-spacing: -0.2px;
         horizontal-alignment: center;
@@ -689,14 +707,14 @@ component CardRow inherits Rectangle {
                     dom := Text {
                         text: root.r.host;
                         color: Tokens.txt2;
-                        font-size: 10.5px;
+                        font-size: 11px; font-weight: 500;
                         vertical-alignment: center;
                         horizontal-alignment: center;
                         overflow: elide;
                     }
                 }
-                Text { text: "•"; color: Tokens.muted; font-size: 10px; vertical-alignment: center; visible: root.r.host != ""; }
-                Text { text: root.r.sizes; color: Tokens.txt2; font-size: 11.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                Text { text: "•"; color: Tokens.muted; font-size: 10px; font-weight: 500; vertical-alignment: center; visible: root.r.host != ""; }
+                Text { text: root.r.sizes; color: Tokens.txt2; font-size: 12px; font-weight: 500; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             }
         }
         // progress (hidden on a narrow window, like the concept's md: breakpoint)
@@ -734,7 +752,7 @@ component CardRow inherits Rectangle {
                 Text {
                     text: root.paused ? ("Paused ") + root.r.pct-text : root.r.pct-text;
                     color: root.paused ? Tokens.am-text : Tokens.ind;
-                    font-size: 11.5px;
+                    font-size: 12px;
                     font-weight: 600;
                     vertical-alignment: center;
                     horizontal-alignment: right;
@@ -746,10 +764,10 @@ component CardRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             width: 88px;
-            if root.live : Text { text: root.r.speed + " " + root.r.unit; color: Tokens.txt; font-size: 12.5px; font-weight: 600; horizontal-alignment: right; overflow: elide; }
-            if root.live : Text { text: root.r.eta == "-" ? "" : "ETA " + root.r.eta; color: Tokens.muted; font-size: 11px; horizontal-alignment: right; overflow: elide; }
-            if !root.live : Text { text: root.r.sizes; color: Tokens.txt2; font-size: 12px; horizontal-alignment: right; overflow: elide; }
-            if !root.live : Text { text: root.r.pct-text; color: Tokens.muted; font-size: 11px; horizontal-alignment: right; }
+            if root.live : Text { text: root.r.speed + " " + root.r.unit; color: Tokens.txt; font-size: 13px; font-weight: 600; horizontal-alignment: right; overflow: elide; }
+            if root.live : Text { text: root.r.eta == "-" ? "" : "ETA " + root.r.eta; color: Tokens.muted; font-size: 11px; font-weight: 500; horizontal-alignment: right; overflow: elide; }
+            if !root.live : Text { text: root.r.sizes; color: Tokens.txt2; font-size: 12px; font-weight: 500; horizontal-alignment: right; overflow: elide; }
+            if !root.live : Text { text: root.r.pct-text; color: Tokens.muted; font-size: 11px; font-weight: 500; horizontal-alignment: right; }
         }
         // row actions
         HorizontalLayout {
@@ -819,11 +837,11 @@ component Inspector inherits Rectangle {
         }
         HorizontalLayout {
             spacing: 10px;
-            Text { text: ("Parallel chunk allocation (") + root.segs + (" segments)"); color: Tokens.txt2; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: ("Parallel chunk allocation (") + root.segs + (" segments)"); color: Tokens.txt2; font-size: 11px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
             Text {
                 text: root.r.kind == 2 ? ("Completed · ") + root.r.sizes : root.r.pct-text + " · " + root.r.sizes;
                 color: Tokens.muted;
-                font-size: 11px;
+                font-size: 11px; font-weight: 500;
                 vertical-alignment: center;
             }
         }
@@ -870,8 +888,8 @@ component LimitDlg inherits Rectangle {
             padding: 20px;
             spacing: 10px;
             Text { text: "SPEED LIMIT"; color: Tokens.txt; font-size: 13px; font-weight: 800; letter-spacing: 2px; }
-            Text { text: root.name; color: Tokens.txt2; font-size: 12.5px; overflow: elide; }
-            Text { text: ("Now: " + root.current); color: Tokens.muted; font-size: 12px; }
+            Text { text: root.name; color: Tokens.txt2; font-size: 13px; font-weight: 500; overflow: elide; }
+            Text { text: ("Now: " + root.current); color: Tokens.muted; font-size: 12px; font-weight: 500; }
             HorizontalLayout {
                 alignment: start;
                 spacing: 6px;
@@ -881,7 +899,7 @@ component LimitDlg inherits Rectangle {
                 Pill { label: "5 MB/s"; hot: root.kb == 5000 && root.num == ""; clicked => { root.kb = 5000; root.num = ""; } }
                 Pill { label: "10 MB/s"; hot: root.kb == 10000 && root.num == ""; clicked => { root.kb = 10000; root.num = ""; } }
             }
-            Text { text: "Or type a value (decimals work)"; color: Tokens.muted; font-size: 12px; }
+            Text { text: "Or type a value (decimals work)"; color: Tokens.muted; font-size: 12px; font-weight: 500; }
             HorizontalLayout {
                 alignment: start;
                 spacing: 6px;
@@ -889,7 +907,7 @@ component LimitDlg inherits Rectangle {
                 Pill { label: "KB/s"; hot: !root.mb; clicked => { root.mb = false; } }
                 Pill { label: "MB/s"; hot: root.mb; clicked => { root.mb = true; } }
             }
-            Text { text: "The global limit from Settings still applies: the lower of the two wins."; color: Tokens.dim; font-size: 11px; wrap: word-wrap; }
+            Text { text: "The global limit from Settings still applies: the lower of the two wins."; color: Tokens.dim; font-size: 11px; font-weight: 500; wrap: word-wrap; }
             Rectangle { vertical-stretch: 1; }
             HorizontalLayout {
                 spacing: 8px;
@@ -926,12 +944,12 @@ component ScheduleDlg inherits Rectangle {
             padding: 20px;
             spacing: 10px;
             Text { text: "SCHEDULE"; color: Tokens.txt; font-size: 13px; font-weight: 800; letter-spacing: 2px; }
-            Text { text: root.name; color: Tokens.txt2; font-size: 12.5px; overflow: elide; }
-            Text { text: "Start at (e.g. 9:30 PM)"; color: Tokens.muted; font-size: 12px; }
+            Text { text: root.name; color: Tokens.txt2; font-size: 13px; font-weight: 500; overflow: elide; }
+            Text { text: "Start at (e.g. 9:30 PM)"; color: Tokens.muted; font-size: 12px; font-weight: 500; }
             Field { width: 130px; text <=> root.start; placeholder: "9:30 PM"; }
-            Text { text: "Stop at (optional)"; color: Tokens.muted; font-size: 12px; }
+            Text { text: "Stop at (optional)"; color: Tokens.muted; font-size: 12px; font-weight: 500; }
             Field { width: 130px; text <=> root.stop; placeholder: "11:00 PM"; }
-            Text { text: "A time that already went by today means tomorrow. Each time fires once and then clears itself."; color: Tokens.dim; font-size: 11px; wrap: word-wrap; }
+            Text { text: "A time that already went by today means tomorrow. Each time fires once and then clears itself."; color: Tokens.dim; font-size: 11px; font-weight: 500; wrap: word-wrap; }
             Rectangle { vertical-stretch: 1; }
             HorizontalLayout {
                 spacing: 8px;
@@ -975,7 +993,7 @@ component TopPill inherits Rectangle {
         tx := Text {
             text: root.label;
             color: root.solid ? Tokens.on-pri : (root.solid-soft ? Tokens.ind-text : Tokens.txt);
-            font-size: 12.5px;
+            font-size: 13px;
             font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -1000,7 +1018,7 @@ component SegBtn inherits Rectangle {
     txt := Text {
         text: root.label;
         color: root.active ? Tokens.txt : Tokens.txt2;
-        font-size: 12.5px;
+        font-size: 13px;
         font-weight: root.active ? 600 : 500;
         vertical-alignment: center;
         horizontal-alignment: center;
@@ -1070,6 +1088,7 @@ component TRow inherits Rectangle {
     in property <bool> selected: false;
     callback pick();
     callback toggle();
+    callback check();
     callback menu(length, length);
     height: 44px;
     background: root.selected ? Tokens.sel : (ta.has-hover ? Tokens.hover : transparent);
@@ -1110,11 +1129,13 @@ component TRow inherits Rectangle {
             horizontal-stretch: 1;
             min-width: root.narrow ? 110px : root.cw-name;
             spacing: 10px;
+            // the tick box lives inside the Name cell, so the columns keep the width they had
+            Check { checked: root.r.sel; clicked => { root.check(); } }
             TypeTag { ext: root.r.ext; fg: root.bfg; }
             Text {
                 text: root.r.name;
                 color: Tokens.txt;
-                font-size: 13.5px;
+                font-size: 14px;
                 font-weight: 500;
                 overflow: elide;
                 vertical-alignment: center;
@@ -1128,10 +1149,10 @@ component TRow inherits Rectangle {
             width: root.narrow ? 150px : root.cw-status;
             padding-left: 12px;
             spacing: 8px;
-            if root.done : Text { text: "Completed"; color: Tokens.em-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
-            if root.r.kind == 4 : Text { text: "Queued"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
-            if root.r.kind == 5 : Text { text: "Finding peers…"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
-            if root.r.kind == 6 : Text { text: "Finishing…"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.done : Text { text: "Completed"; color: Tokens.em-text; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.r.kind == 4 : Text { text: "Queued"; color: Tokens.txt2; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.r.kind == 5 : Text { text: "Finding peers…"; color: Tokens.txt2; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.r.kind == 6 : Text { text: "Finishing…"; color: Tokens.txt2; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             // the bar fills whatever the column has left after the percentage, so a wider
             // Status column gives a longer bar instead of a gap
             if root.live : Rectangle {
@@ -1156,10 +1177,10 @@ component TRow inherits Rectangle {
                     }
                 }
             }
-            if root.stalled : Text { text: ("Stalled (") + root.r.pct-text + ")"; color: Tokens.am-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.stalled : Text { text: ("Stalled (") + root.r.pct-text + ")"; color: Tokens.am-text; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             if root.live : Text { text: root.r.pct-text; color: Tokens.ind-text; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-            if root.r.kind == 1 : Text { text: ("Paused (") + root.r.pct-text + ")"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
-            if root.r.kind == 3 : Text { text: "Failed"; color: Tokens.rs; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+            if root.r.kind == 1 : Text { text: ("Paused (") + root.r.pct-text + ")"; color: Tokens.txt2; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.r.kind == 3 : Text { text: "Failed"; color: Tokens.rs; font-size: 13px; font-weight: 500; vertical-alignment: center; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
         }
 
@@ -1171,7 +1192,7 @@ component TRow inherits Rectangle {
                 text: root.live ? root.r.speed + " " + root.r.unit : "—";
                 color: root.live ? Tokens.ind : Tokens.muted;
                 font-family: "JetBrains Mono";
-                font-size: 12.5px;
+                font-size: 13px;
                 font-weight: root.live ? 600 : 400;
                 vertical-alignment: center;
                 overflow: elide;
@@ -1184,7 +1205,7 @@ component TRow inherits Rectangle {
         HorizontalLayout {
             width: root.narrow ? 96px : root.cw-size;
             padding-left: 12px;
-            Text { text: root.r.sizes; color: Tokens.txt2; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Text { text: root.r.sizes; color: Tokens.txt2; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
         }
 
@@ -1193,7 +1214,7 @@ component TRow inherits Rectangle {
             width: root.narrow ? 0px : root.cw-peers;
             visible: !root.narrow;
             padding-left: 12px;
-            Text { text: root.r.info; color: Tokens.txt2; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Text { text: root.r.info; color: Tokens.txt2; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
         }
 
@@ -1202,7 +1223,7 @@ component TRow inherits Rectangle {
             width: root.narrow ? 0px : root.cw-done;
             visible: !root.narrow;
             padding-left: 12px;
-            Text { text: root.r.finished; color: Tokens.txt2; font-family: "JetBrains Mono"; font-size: 11.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Text { text: root.r.finished; color: Tokens.txt2; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 500; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
         }
 
@@ -1211,7 +1232,7 @@ component TRow inherits Rectangle {
             width: root.narrow ? 0px : root.cw-eta;
             visible: !root.narrow;
             padding-left: 12px;
-            Text { text: root.live && root.r.eta != "-" ? root.r.eta : "—"; color: Tokens.txt2; font-family: "JetBrains Mono"; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Text { text: root.live && root.r.eta != "-" ? root.r.eta : "—"; color: Tokens.txt2; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 500; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
         }
     }
 }
@@ -1233,6 +1254,9 @@ export component ProgressWindow inherits Window {
     in property <string> save-to;
     in property <string> action;
     in property <int> kind;
+    // the engine is finishing the file (joining parts, unpacking): there is nothing to pause and
+    // nothing to open yet, so the primary button is shown disabled with a word on it
+    in property <bool> assembling: false;
     // a download that is no longer running has nothing to pause or cancel: its row is Open / folder / Close
     property <bool> finished: root.kind == 2 || root.kind == 3;
     in property <bool> is-torrent: false;
@@ -1285,7 +1309,7 @@ export component ProgressWindow inherits Window {
                 alignment: center;
                 spacing: 3px;
                 Text { text: root.name; color: Tokens.txt; font-size: 15px; font-weight: 700; overflow: elide; }
-                Text { text: root.url; color: Tokens.muted; font-size: 11.5px; overflow: elide; }
+                Text { text: root.url; color: Tokens.muted; font-size: 12px; font-weight: 500; overflow: elide; }
             }
             VerticalLayout {
                 alignment: center;
@@ -1341,7 +1365,7 @@ export component ProgressWindow inherits Window {
         // running: pause/resume, the folder, the speed limit, cancel, hide
         if !root.finished : HorizontalLayout {
             spacing: 8px;
-            SolidBtn { label: root.action; clicked => { root.toggle(); } }
+            SolidBtn { label: root.action; enabled: !root.assembling; clicked => { root.toggle(); } }
             GhostBtn { label: "Open folder"; clicked => { root.open-folder(); } }
             GhostBtn { label: "Speed limit"; clicked => { root.limit-open(); } }
             Rectangle { horizontal-stretch: 1; }
@@ -1352,7 +1376,7 @@ export component ProgressWindow inherits Window {
         if root.finished : HorizontalLayout {
             spacing: 8px;
             SolidBtn { label: root.kind == 2 ? "Open" : "Retry"; clicked => { root.toggle(); } }
-            GhostBtn { label: root.kind == 2 ? "Open folder location" : "Open folder"; clicked => { root.open-folder(); } }
+            GhostBtn { label: "Open folder"; clicked => { root.open-folder(); } }
             Rectangle { horizontal-stretch: 1; }
             GhostBtn { label: "Close"; clicked => { root.hide-window(); } }
         }
@@ -1476,12 +1500,12 @@ export component TorrentFilesWindow inherits Window {
         padding: 20px;
         spacing: 10px;
         Text { text: root.name; color: Tokens.txt; font-size: 15px; font-weight: 700; overflow: elide; }
-        Text { text: root.summary; color: Tokens.muted; font-size: 12px; }
+        Text { text: root.summary; color: Tokens.muted; font-size: 12px; font-weight: 500; }
         HorizontalLayout {
             spacing: 8px;
             height: 32px;
-            Text { text: "Save to"; color: Tokens.muted; font-size: 12px; vertical-alignment: center; }
-            Text { text: root.folder; color: Tokens.txt; font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+            Text { text: "Save to"; color: Tokens.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+            Text { text: root.folder; color: Tokens.txt; font-size: 12px; font-weight: 500; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
             Pill { label: "Change"; clicked => { root.change-folder(); } }
         }
         Rectangle {
@@ -1528,8 +1552,8 @@ export component TorrentFilesWindow inherits Window {
                                 }
                             }
                         }
-                        Text { text: f.name; color: Tokens.txt; font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                        Text { text: f.size; color: Tokens.muted; font-size: 12px; vertical-alignment: center; }
+                        Text { text: f.name; color: Tokens.txt; font-size: 12px; font-weight: 500; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                        Text { text: f.size; color: Tokens.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
                     }
                     fta := TouchArea {
                         mouse-cursor: pointer;
@@ -1584,7 +1608,7 @@ export component MainWindow inherits Window {
     background: Tokens.bg;
     min-width: 1000px;
     min-height: 720px;
-    preferred-width: 1180px;
+    preferred-width: 1400px;
     preferred-height: 780px;
 
     // light / dark, driven straight from the setting (two-way with the palette)
@@ -1595,20 +1619,23 @@ export component MainWindow inherits Window {
     // v2: the three-way theme switch (Auto follows the OS), the collapsible sidebar,
     // the status half of the filter, the inline speed cap and the "More" menu.
     in-out property <int> theme-pref: 1;
+    // what is on disk: Cancel and the X put the theme back to this, the same way they
+    // already put the accent back to accent-saved
+    in-out property <int> theme-saved: 1;
     in-out property <bool> system-dark: false;
     in-out property <bool> side-open: true;
     in-out property <bool> more-open: false;
+    // where the More button sits in the window, so the menu hangs under it instead of
+    // floating at a fixed corner of the canvas (in the narrow layout the button is on the
+    // second toolbar row, about 200px from where a fixed offset put the menu)
+    in-out property <length> more-x: 260px;
+    in-out property <length> more-y: 118px;
     in-out property <bool> limit-on: false;
-    in-out property <int> status-filter: 0;
+
     in property <int> count-torrents: 0;
-    callback status-changed(int);
     function apply-theme() {
         root.dark-mode = root.theme-pref == 0 ? root.system-dark : root.theme-pref == 2;
         root.theme-changed(root.dark-mode ? 1 : 0);
-    }
-    function set-status(i: int) {
-        root.status-filter = i;
-        root.status-changed(i);
     }
 
     in property <[Row]> rows;
@@ -1625,6 +1652,8 @@ export component MainWindow inherits Window {
     in property <int> count-active;
     in property <int> count-done;
     in property <int> count-paused;
+    // a failed download is not a paused one: it has its own count and its own view
+    in property <int> count-failed;
     in property <int> count-trash;
     // per-category counts (the sidebar's type filters)
     in property <int> count-http;
@@ -1646,6 +1675,7 @@ export component MainWindow inherits Window {
     in-out property <string> upd-text;
     in-out property <string> upd-notes;
     in-out property <bool> upd-busy: false;
+    in-out property <bool> upd-menu: false; // the badge's Later / Don't check menu
     callback upd-install();
     callback upd-later();
     callback upd-never();
@@ -1667,6 +1697,7 @@ export component MainWindow inherits Window {
     in-out property <string> limit-num;
     in-out property <bool> limit-unit-mb: false;
     in-out property <int> finish: 0;
+    in-out property <bool> opt-enhance: true; // the GPU renderer, read at start-up
     in-out property <bool> opt-ask: false;
     in-out property <bool> opt-sort: false;
     in-out property <bool> opt-clip: false;
@@ -1708,7 +1739,9 @@ export component MainWindow inherits Window {
     in-out property <bool> limit-pop-open: false;
     in-out property <string> limit-edit-num: "";
     in-out property <bool> limit-edit-mb: true;
-    property <bool> narrow: root.width < 1100px;
+    // the wide table needs 1368px of window (1087 of columns against 281 for the sidebar and padding),
+    // so anything under that must use the narrow layout instead of a wide one with clipped columns
+    property <bool> narrow: root.width < 1370px;
     // the download table's columns: the user drags the line between two headers to resize them.
     // cw-name is the floor of the Name column, which takes whatever width is left over.
     in-out property <length> cw-name: 170px;
@@ -1762,7 +1795,6 @@ export component MainWindow inherits Window {
         }
     }
     in property <[QueueRow]> queues;
-    in property <string> queue-name: "All queues";
     in-out property <string> toast;
     in-out property <bool> drop-hover: false;
     in-out property <bool> cm-open: false;
@@ -1801,9 +1833,8 @@ export component MainWindow inherits Window {
     in-out property <int> qs-parallel: 1;
     callback menu-action(int, string);
     callback move-to-queue(int, int);
-    callback queue-next();
-    callback queue-start();
-    callback queue-stop();
+    callback queue-start(int);
+    callback queue-stop(int);
     callback queue-new();
     callback queue-edit();
     callback queue-save();
@@ -1838,6 +1869,7 @@ export component MainWindow inherits Window {
     callback select-all();
     callback select-none();
     callback sel-pause();
+    callback sel-progress();
     callback sel-resume();
     callback save-settings();
     callback temp-browse();
@@ -1856,7 +1888,17 @@ export component MainWindow inherits Window {
     in-out property <int> sel-index: -1;
     property <Row> cur: root.rows[Math.max(0, Math.min(root.sel-index, root.rows.length - 1))];
     property <bool> cur-ok: root.sel-id != 0 && root.sel-index >= 0 && root.rows.length > 0 && root.cur.id == root.sel-id;
-    out property <string> heading: (root.filter == 0 ? "All downloads" : (root.filter == 1 ? "Active transfers" : (root.filter == 2 ? "Completed files" : (root.filter == 3 ? "Paused transfers" : (root.filter == 4 ? "Trash" : (root.filter == 5 ? "HTTP / Files" : (root.filter == 6 ? "Compressed archives" : (root.filter == 7 ? "Video sites" : (root.filter == 8 ? "Image gallery" : "Torrents")))))))));
+    out property <string> heading: (root.filter == 0 ? "All downloads" : (root.filter == 1 ? "Active transfers" : (root.filter == 2 ? "Completed files" : (root.filter == 3 ? "Paused transfers" : (root.filter == 4 ? "Trash" : (root.filter == 5 ? "HTTP / Files" : (root.filter == 6 ? "Compressed archives" : (root.filter == 7 ? "Video sites" : (root.filter == 8 ? "Image gallery" : (root.filter == 9 ? "Torrents" : (root.filter == 10 ? "Failed transfers" : "Downloads")))))))))));
+
+    // how many downloads a bulk action will touch: the ticked rows, else the clicked one
+    function bulk-count() -> int {
+        root.sel-count > 0 ? root.sel-count : (root.sel-id != 0 ? 1 : 0)
+    }
+    function bulk-text() -> string {
+        root.bulk-count() == 1
+            ? "Remove this download? \"Remove from list only\" keeps the file on your disk. \"Delete with files\" also deletes it from your disk (no undo)."
+            : "What to do with \{root.bulk-count()} items? \"Remove from list only\" keeps the files on your disk. \"Delete with files\" also deletes them from your disk (no undo)."
+    }
 
     function set-filter(i: int) {
         root.filter = i;
@@ -1909,7 +1951,7 @@ export component MainWindow inherits Window {
                     Text {
                         text: "Shadowstep";
                         color: Tokens.txt;
-                        font-size: 15.5px;
+                        font-size: 16px;
                         font-weight: 800;
                         letter-spacing: -0.46px;
                         vertical-alignment: center;
@@ -1931,7 +1973,7 @@ export component MainWindow inherits Window {
                         padding-right: 10px;
                         spacing: 6px;
                         VerticalLayout { alignment: center; Ico { d: Icons.link; sz: 14px; tint: root.grab-open ? Tokens.ind : Tokens.txt2; } }
-                        Text { text: "Grab links"; color: Tokens.txt; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                        Text { text: "Grab links"; color: Tokens.txt; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                     }
                     gb := TouchArea { mouse-cursor: pointer; clicked => { root.grab-open = !root.grab-open; } }
                 }
@@ -1961,7 +2003,7 @@ export component MainWindow inherits Window {
                         Text {
                             text: root.limit-on && root.limit-kb > 0 ? (("Limit · ") + (root.limit-kb >= 1024 ? (root.limit-kb / 1024) + " MB/s" : root.limit-kb + " KB/s")) : ("Limit");
                             color: Tokens.txt;
-                            font-size: 12.5px;
+                            font-size: 13px;
                             font-weight: 600;
                             vertical-alignment: center;
                         }
@@ -2003,24 +2045,37 @@ export component MainWindow inherits Window {
                 // a newer release: a badge in the bar itself, no banner and no window
                 if root.upd-show : Rectangle {
                     height: 30px;
-                    width: Math.max(44px, ubl.preferred-width + 50px);
+                    // the width is the content itself: padding 11 + arrow 14 + spacing 7 + word +
+                    // padding 11, with the same 22 on both sides, and no guessed extra
+                    width: Math.max(66px, ubl.preferred-width + 65px);
                     border-radius: 15px;
                     background: ubh.has-hover && !root.upd-busy ? Tokens.ind : Tokens.ind-soft;
                     border-width: 1px;
                     border-color: Tokens.ind;
+                    // declared BEFORE the layout, the way TRow does it: the last-declared sibling
+                    // takes the input, so a full-size TouchArea after the layout swallowed the X
+                    // and installed the update instead of opening the dismiss menu
+                    ubh := TouchArea { mouse-cursor: pointer; enabled: !root.upd-busy; clicked => { root.upd-install(); } }
                     HorizontalLayout {
                         alignment: center;
                         padding-left: 11px;
-                        padding-right: 13px;
+                        padding-right: 11px;
                         spacing: 7px;
+                        // the same pattern the Grab links button uses: the icon sits in a VerticalLayout
+                        // with alignment centre, so it is centred on the row instead of on its own box
+                        VerticalLayout { alignment: center; Ico { d: Icons.download; sz: 14px; tint: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; } }
+                        // and the word is centred against the arrow, not against its own line box
+                        VerticalLayout { alignment: center; ubl := Text { text: root.upd-busy ? "Downloading..." : root.upd-text; color: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; font-size: 12px; font-weight: 700; vertical-alignment: center; } }
+                        // dismiss: the two routes the callbacks already had, Later and Don't check
                         Rectangle {
-                            width: 14px;
-                            height: 14px;
-                            Image { source: Icons.download; colorize: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; width: 14px; height: 14px; image-fit: contain; }
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 5px;
+                            background: ubm.has-hover ? Tokens.ind-soft : transparent;
+                            Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.close; sz: 12px; tint: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; }
+                            ubm := TouchArea { mouse-cursor: pointer; enabled: !root.upd-busy; clicked => { root.upd-menu = !root.upd-menu; } }
                         }
-                        ubl := Text { text: root.upd-busy ? "Downloading..." : root.upd-text; color: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; font-size: 12px; font-weight: 700; vertical-alignment: center; }
                     }
-                    ubh := TouchArea { mouse-cursor: pointer; enabled: !root.upd-busy; clicked => { root.upd-install(); } }
                 }
 
                 // theme: Light / Dark
@@ -2112,7 +2167,7 @@ export component MainWindow inherits Window {
                     // engines
                     VerticalLayout {
                         spacing: 1px;
-                        Text { text: "ENGINES"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
+                        Text { text: "ENGINES"; color: Tokens.muted; font-size: 12px; font-weight: 600; letter-spacing: 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
                         NavItem { label: "All downloads"; icon: Icons.all; count: "\{root.count-all}"; active: root.filter == 0; clicked => { root.set-filter(0); } }
                         NavItem { label: "HTTP / Files"; icon: Icons.download; count: "\{root.count-http}"; active: root.filter == 5; clicked => { root.set-filter(5); } }
                         NavItem { label: "Torrents"; icon: Icons.p2p; count: "\{root.count-torrents}"; active: root.filter == 9; clicked => { root.set-filter(9); } }
@@ -2123,12 +2178,15 @@ export component MainWindow inherits Window {
                     // state
                     VerticalLayout {
                         spacing: 1px;
-                        Text { text: "STATE"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
+                        Text { text: "STATE"; color: Tokens.muted; font-size: 12px; font-weight: 600; letter-spacing: 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
                         NavItem { label: "Active & Queued"; icon: Icons.pulse; count: "\{root.count-active}"; active: root.filter == 1; clicked => { root.set-filter(1); } }
                         NavItem { label: "Completed"; icon: Icons.check; count: "\{root.count-done}"; active: root.filter == 2; clicked => { root.set-filter(2); } }
                         // the paused and trash views existed in the filter and the heading but had no way in,
                         // so "Move to Trash" hid a download with no route back to it
                         NavItem { label: "Paused"; icon: Icons.pause; count: "\{root.count-paused}"; active: root.filter == 3; clicked => { root.set-filter(3); } }
+                        // failed downloads used to be counted and listed under Paused, so a broken
+                        // link read as something the user had stopped on purpose
+                        NavItem { label: "Failed"; icon: Icons.checkx; count: "\{root.count-failed}"; active: root.filter == 10; clicked => { root.set-filter(10); } }
                         NavItem { label: "Trash"; icon: Icons.trash; count: "\{root.count-trash}"; active: root.filter == 4; clicked => { root.set-filter(4); } }
 
                     }
@@ -2182,7 +2240,7 @@ export component MainWindow inherits Window {
                             text: "\{root.rows.length}";
                             color: Tokens.txt2;
                             font-family: "JetBrains Mono";
-                            font-size: 12.5px;
+                            font-size: 13px; font-weight: 500;
                             vertical-alignment: center;
                         }
                         Rectangle { horizontal-stretch: 1; min-width: 0px; }
@@ -2210,7 +2268,7 @@ export component MainWindow inherits Window {
                                 width: parent.width - 41px;
                                 height: parent.height;
                                 color: Tokens.txt;
-                                font-size: 13px;
+                                font-size: 13px; font-weight: 500;
                                 vertical-alignment: center;
                                 single-line: true;
                                 changed text => { root.search(self.text); }
@@ -2222,7 +2280,7 @@ export component MainWindow inherits Window {
                                 width: parent.width - 41px;
                                 text: "Search downloads...";
                                 color: Tokens.muted;
-                                font-size: 12.5px;
+                                font-size: 13px; font-weight: 500;
                                 vertical-alignment: center;
                                 overflow: elide;
                                 visible: sbx.text == "";
@@ -2239,9 +2297,9 @@ export component MainWindow inherits Window {
                             border-color: Tokens.brd;
                             HorizontalLayout {
                                 padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px;
-                                SegBtn { label: "All"; active: root.status-filter == 0; clicked => { root.set-status(0); } }
-                                SegBtn { label: "Active"; active: root.status-filter == 1; clicked => { root.set-status(1); } }
-                                SegBtn { label: "Done"; active: root.status-filter == 2; clicked => { root.set-status(2); } }
+                                SegBtn { label: "All"; active: root.filter == 0; clicked => { root.set-filter(0); } }
+                                SegBtn { label: "Active"; active: root.filter == 1; clicked => { root.set-filter(1); } }
+                                SegBtn { label: "Done"; active: root.filter == 2; clicked => { root.set-filter(2); } }
                             }
                         }
                     }
@@ -2257,33 +2315,35 @@ export component MainWindow inherits Window {
                             label: "Resume";
                             has-icon: true;
                             icon: Icons.play2;
-                            enabled: root.sel-count > 0;
+                            enabled: root.sel-count > 0 || root.sel-id != 0;
                             clicked => { root.sel-resume(); }
                         }
                         TopPill {
                             label: "Pause";
                             has-icon: true;
                             icon: Icons.stop;
-                            enabled: root.sel-count > 0;
+                            enabled: root.sel-count > 0 || root.sel-id != 0;
                             clicked => { root.sel-pause(); }
                         }
                         TopPill {
                             label: "Progress";
                             has-icon: true;
                             icon: Icons.limit;
-                            enabled: root.sel-count > 0;
-                            clicked => { root.menu-action(root.sel-id, "progress"); }
+                            enabled: root.sel-count > 0 || root.sel-id != 0;
+                            clicked => { root.sel-progress(); }
                         }
                         TopPill {
                             label: "Remove";
                             has-icon: true;
                             icon: Icons.x2;
-                            enabled: root.sel-count > 0;
+                            enabled: root.sel-count > 0 || root.sel-id != 0;
                             clicked => {
-                                if (root.sel-count > 0) {
-                                    root.ask-confirm("DELETE SELECTED", "What to do with \{root.sel-count} items? \"Remove from list only\" keeps the files on your disk. \"Delete with files\" also deletes them from your disk (no undo).", "Delete with files", "sel-delete-files", 0);
-                                    root.cf-label2 = "Remove from list only";
-                                    root.cf-action2 = "sel-remove";
+                                if (root.sel-count > 0 || root.sel-id != 0) {
+                                    // the safe choice is the solid one: a bulk delete never defaults to
+                                    // wiping files off the disk
+                                    root.ask-confirm("DELETE SELECTED", root.bulk-text(), "Remove from list only", "sel-remove", root.sel-id);
+                                    root.cf-label2 = "Delete with files";
+                                    root.cf-action2 = "sel-delete-files";
                                 }
                             }
                         }
@@ -2304,7 +2364,11 @@ export component MainWindow inherits Window {
                             has-icon: true;
                             icon: Icons.dots;
                             on: root.more-open;
-                            clicked => { root.more-open = !root.more-open; }
+                            clicked => {
+                                root.more-x = self.absolute-position.x;
+                                root.more-y = self.absolute-position.y;
+                                root.more-open = !root.more-open;
+                            }
                         }
 
                         Rectangle { horizontal-stretch: 1; min-width: 0px; }
@@ -2324,7 +2388,17 @@ export component MainWindow inherits Window {
                         height: 32px;
                         TopPill { label: "Pause all"; has-icon: true; icon: Icons.stopall; clicked => { root.pause-all(); } }
                         TopPill { label: "Queues"; has-icon: true; icon: Icons.threads; clicked => { root.queue-edit(); } }
-                        TopPill { label: "More"; has-icon: true; icon: Icons.dots; on: root.more-open; clicked => { root.more-open = !root.more-open; } }
+                        TopPill {
+                            label: "More";
+                            has-icon: true;
+                            icon: Icons.dots;
+                            on: root.more-open;
+                            clicked => {
+                                root.more-x = self.absolute-position.x;
+                                root.more-y = self.absolute-position.y;
+                                root.more-open = !root.more-open;
+                            }
+                        }
                         Rectangle { horizontal-stretch: 1; min-width: 0px; }
                         if root.rows.length > 0 : TopPill { label: "Select all"; h: 28px; clicked => { root.select-all(); } }
                     }
@@ -2481,7 +2555,7 @@ export component MainWindow inherits Window {
                                 Text {
                                     text: "No transfers match the current filter.";
                                     color: Tokens.muted;
-                                    font-size: 13px;
+                                    font-size: 13px; font-weight: 500;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
@@ -2516,6 +2590,7 @@ export component MainWindow inherits Window {
                                             selected: root.sel-id == r.id;
                                             pick => { root.sel-id = r.id; root.sel-index = i; }
                                             toggle => { root.toggle(r.id); }
+                                            check => { root.toggle-select(r.id); }
                                             menu(x, y) => { root.cm-id = r.id; root.cm-name = r.name; root.cm-x = x; root.cm-y = y; root.cm-trashed = r.trashed; root.cm-can-pause = r.can-pause; root.cm-can-resume = r.can-resume; root.cm-done = r.done; root.cm-limit = r.limit-text; root.cm-sched = r.sched; root.cm-torrent = r.torrent; root.cm-open = true; }
                                         }
                                     }
@@ -2553,7 +2628,7 @@ export component MainWindow inherits Window {
                                 horizontal-stretch: 1;
                                 min-width: 0px;
                                 color: Tokens.txt;
-                                font-size: 13.5px;
+                                font-size: 14px; font-weight: 500;
                                 vertical-alignment: center;
                                 single-line: true;
                                 accepted => {
@@ -2586,7 +2661,7 @@ export component MainWindow inherits Window {
                             width: parent.width - 200px;
                             text: "Paste an address or magnet link. Press Enter to add it.";
                             color: Tokens.muted;
-                            font-size: 13.5px;
+                            font-size: 14px; font-weight: 500;
                             vertical-alignment: center;
                             overflow: elide;
                             visible: omni.text == "";
@@ -2594,30 +2669,18 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // the "More" menu (the concept's small drop-down)
-                if root.more-open : Rectangle {
-                    x: parent.width - 260px;
-                    y: Math.min(118px, parent.height - 190px);
-                    width: 190px;
-                    height: mcol.preferred-height;
-                    border-radius: 12px;
-                    background: Tokens.surf;
-                    border-width: 1px;
-                    border-color: Tokens.brd;
-                    mcol := VerticalLayout {
-                        padding: 6px;
-                        spacing: 1px;
-                        MenuRow { label: "Resume all paused"; clicked => { root.resume-all(); root.more-open = false; } }
-                        MenuRow { label: "Pause all"; clicked => { root.pause-all(); root.more-open = false; } }
-                        MenuSep { }
-                        MenuRow { label: "Clear completed"; clicked => { root.more-open = false; root.ask-confirm("CLEAR COMPLETED", "Remove every completed download from the list? The files stay on your disk.", "Clear", "clear-completed", 0); } }
-                    }
-                }
             }
         }
     }
 
     // ======================= OVERLAYS =======================
+
+    // the field takes focus the moment the panel opens, so a paste lands without a click
+    changed grab-open => {
+        if (root.grab-open) {
+            grab-in.focus();
+        }
+    }
 
     // ---------- Batch URL queue (the Grab Link panel) ----------
     Rectangle {
@@ -2627,7 +2690,7 @@ export component MainWindow inherits Window {
         height: root.height;
         visible: root.grab-open;
         background: Tokens.scrim;
-        TouchArea { }
+        TouchArea { clicked => { root.grab-open = false; } }
         Rectangle {
             width: 560px;
             height: 430px;
@@ -2641,10 +2704,10 @@ export component MainWindow inherits Window {
                 padding: 16px;
                 spacing: 10px;
                 HorizontalLayout {
-                    Text { text: "Grab links"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: "Grab links"; color: Tokens.txt; font-size: 15px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                     IconBtn { d: Icons.close; clicked => { root.grab-open = false; } }
                 }
-                Text { text: "Paste multiple direct links (one per line) to queue them at once, or scan a page for its file links."; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
+                Text { text: "Paste multiple direct links (one per line) to queue them at once, or scan a page for its file links."; color: Tokens.txt2; font-size: 12px; font-weight: 500; wrap: word-wrap; }
                 Rectangle {
                     vertical-stretch: 1;
                     border-radius: Tokens.r-field;
@@ -2659,7 +2722,7 @@ export component MainWindow inherits Window {
                         height: parent.height - 20px;
                         text <=> root.grab-text;
                         color: Tokens.txt;
-                        font-size: 12.5px;
+                        font-size: 13px; font-weight: 500;
                         single-line: false;
                         wrap: word-wrap;
                     }
@@ -2670,12 +2733,15 @@ export component MainWindow inherits Window {
                         width: parent.width - 24px;
                         text: "One link per line, for example:\nhttps://example.com/files/part01.rar\nhttps://example.com/files/part02.rar";
                         color: Tokens.muted;
-                        font-size: 12.5px;
+                        font-size: 13px; font-weight: 500;
                         wrap: word-wrap;
                         visible: root.grab-text == "";
                     }
                 }
-                Text { text: root.grab-status; color: Tokens.ind-text; font-size: 12px; }
+                Text { text: root.grab-status; color: Tokens.ind-text; font-size: 12px; font-weight: 500; }
+                // Two rows, because seven buttons never fit one line inside a 560px panel: the
+                // sources stay on the first line, the actions on the second. Nothing shrinks, nothing
+                // is clipped, and the row is fixed-height so the panel keeps its proportions.
                 HorizontalLayout {
                     spacing: 6px;
                     GhostBtn { label: "Paste"; h: 28px; clicked => { root.grab-paste(); } }
@@ -2684,6 +2750,10 @@ export component MainWindow inherits Window {
                     GhostBtn { label: "Torrent file"; h: 28px; clicked => { root.grab-torrent-file(); } }
                     Rectangle { horizontal-stretch: 1; }
                     GhostBtn { label: "Clear"; h: 28px; clicked => { root.grab-text = ""; root.grab-status = ""; } }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle { horizontal-stretch: 1; }
                     GhostBtn { label: "Cancel"; h: 28px; clicked => { root.grab-open = false; } }
                     SolidBtn { label: "Queue all"; clicked => { root.grab-download(root.grab-text); } }
                 }
@@ -2725,13 +2795,13 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         alignment: center;
                         Text { text: "ShadowStep"; color: Tokens.txt; font-size: 18px; font-weight: 700; }
-                        Text { text: "v" + root.app-version; color: Tokens.muted; font-size: 12px; }
+                        Text { text: "v" + root.app-version; color: Tokens.muted; font-size: 12px; font-weight: 500; }
                     }
                 }
-                Text { text: "A light download manager for Windows: direct links, torrents, video and image galleries."; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
-                Text { text: "© 2026 yonechan09-hub. All rights reserved."; color: Tokens.muted; font-size: 12px; }
+                Text { text: "A light download manager for Windows: direct links, torrents, video and image galleries."; color: Tokens.txt2; font-size: 12px; font-weight: 500; wrap: word-wrap; }
+                Text { text: "© 2026 yonechan09-hub. All rights reserved."; color: Tokens.muted; font-size: 12px; font-weight: 500; }
                 Rectangle { height: 1px; background: Tokens.brd; }
-                Text { text: "Built with Slint (GPL/royalty-free licence)"; color: Tokens.muted; font-size: 11.5px; }
+                Text { text: "Built with Slint (GPL/royalty-free licence)"; color: Tokens.muted; font-size: 12px; font-weight: 500; }
                 HorizontalLayout {
                     alignment: end;
                     Pill { label: "Close"; solid: true; clicked => { root.about-open = false; } }
@@ -2768,9 +2838,9 @@ export component MainWindow inherits Window {
                     padding-right: 16px;
                     padding-top: 14px;
                     padding-bottom: 12px;
-                    Text { text: "Settings"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: "Settings"; color: Tokens.txt; font-size: 15px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                     GhostBtn { label: "About"; h: 26px; clicked => { root.about-open = true; } }
-                    IconBtn { d: Icons.close; clicked => { root.accent-kind = root.accent-saved; root.settings-open = false; } }
+                    IconBtn { d: Icons.close; clicked => { root.accent-kind = root.accent-saved; root.theme-pref = root.theme-saved; root.apply-theme(); root.settings-open = false; } }
                 }
                 Rectangle { height: 1px; background: Tokens.brd; }
                 // 2. content: takes every pixel the header and footer leave, nothing sits under the footer
@@ -2787,17 +2857,17 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         spacing: 5px;
                         alignment: start;
-                        Text { text: "Download folder"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Download folder"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                         Field { text <=> root.folder-text; }
-                        Text { text: "Temp folder (unfinished download data)"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Temp folder (unfinished download data)"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                         HorizontalLayout {
                             spacing: 8px;
                             Field { text <=> root.temp-text; horizontal-stretch: 1; }
                             GhostBtn { label: "Browse"; clicked => { root.temp-browse(); } }
                         }
-                        Text { text: "Proxy (optional, needs a restart)"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Proxy (optional, needs a restart)"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                         Field { text <=> root.proxy-text; placeholder: "http://127.0.0.1:8080"; }
-                        Text { text: "Max connections per file"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Max connections per file"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
@@ -2806,7 +2876,7 @@ export component MainWindow inherits Window {
                             Pill { label: "16"; hot: root.conns == 16; clicked => { root.conns = 16; } }
                             Pill { label: "24"; hot: root.conns == 24; clicked => { root.conns = 24; } }
                         }
-                        Text { text: "Speed limit (all downloads together)"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Speed limit (all downloads together)"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
@@ -2824,7 +2894,7 @@ export component MainWindow inherits Window {
                             Pill { label: "MB/s"; hot: root.limit-unit-mb; clicked => { root.limit-unit-mb = true; } }
                             Pill { label: "Set"; clicked => { root.limit-custom(); } }
                         }
-                        Text { text: "Video quality (YouTube and similar sites)"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Video quality (YouTube and similar sites)"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
@@ -2834,7 +2904,7 @@ export component MainWindow inherits Window {
                             Pill { label: "480p"; hot: root.opt-vq == 3; clicked => { root.opt-vq = 3; } }
                             Pill { label: "Audio"; hot: root.opt-vq == 4; clicked => { root.opt-vq = 4; } }
                         }
-                        Text { text: "When all downloads finish"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "When all downloads finish"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
@@ -2843,14 +2913,14 @@ export component MainWindow inherits Window {
                             Pill { label: "Sleep"; hot: root.finish == 2; clicked => { root.finish = 2; } }
                             Pill { label: "Shutdown"; hot: root.finish == 3; clicked => { root.finish = 3; } }
                         }
-                        Text { text: "Daily schedule (e.g. 9:30 PM, empty = off): start / stop"; color: Tokens.txt2; font-size: 12px; padding-top: 4px; }
+                        Text { text: "Daily schedule (e.g. 9:30 PM, empty = off): start / stop"; color: Tokens.txt2; font-size: 12px; font-weight: 500; padding-top: 4px; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 10px;
                             Field { width: 110px; text <=> root.sched-start; placeholder: "02:00"; }
                             Field { width: 110px; text <=> root.sched-stop; placeholder: "08:00"; }
                         }
-                        Text { text: "Torrent: max peers"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Torrent: max peers"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
@@ -2859,19 +2929,19 @@ export component MainWindow inherits Window {
                             Pill { label: "150"; hot: root.bt-peers == 150; clicked => { root.bt-peers = 150; } }
                             Pill { label: "200"; hot: root.bt-peers == 200; clicked => { root.bt-peers = 200; } }
                         }
-                        Text { text: "Videos and torrents use small helper tools that ShadowStep downloads the first time you need them."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
+                        Text { text: "Videos and torrents use small helper tools that ShadowStep downloads the first time you need them."; color: Tokens.muted; font-size: 11px; font-weight: 500; wrap: word-wrap; }
                     }
                     VerticalLayout {
                         spacing: 5px;
                         alignment: start;
                         // appearance: the theme switch and the accent
-                        Text { text: "Appearance"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Appearance"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                         // three short rows so the block always fits the column, whatever the window width
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
-                            Pill { label: "Light"; hot: !root.dark-mode; clicked => { root.dark-mode = false; root.theme-changed(0); } }
-                            Pill { label: "Dark"; hot: root.dark-mode; clicked => { root.dark-mode = true; root.theme-changed(1); } }
+                            Pill { label: "Light"; hot: !root.dark-mode; clicked => { root.theme-pref = 1; root.apply-theme(); } }
+                            Pill { label: "Dark"; hot: root.dark-mode; clicked => { root.theme-pref = 2; root.apply-theme(); } }
                         }
                         HorizontalLayout {
                             alignment: start;
@@ -2887,7 +2957,12 @@ export component MainWindow inherits Window {
                             AccentPill { swatch: Tokens.sw-4; label: "Cyan"; hot: root.accent-kind == 4; clicked => { root.accent-kind = 4; } }
                             AccentPill { swatch: Tokens.sw-5; label: "Slate"; hot: root.accent-kind == 5; clicked => { root.accent-kind = 5; } }
                         }
-                        Text { text: "Behaviour"; color: Tokens.txt2; font-size: 12px; padding-top: 4px; }
+                        Text { text: "Behaviour"; color: Tokens.txt2; font-size: 12px; font-weight: 500; padding-top: 4px; }
+                        enh := Toggle {
+                            label: "UI enhance";
+                            tip: "Draws the window on the graphics card instead of the CPU. If the graphics path cannot start, ShadowStep falls back to the software renderer on its own, so the window still comes up. Takes effect the next time ShadowStep starts.";
+                            checked <=> root.opt-enhance;
+                        }
                         Toggle { label: "Ask before adding downloads (new download window)"; checked <=> root.opt-ask; }
                         Toggle { label: "Sort new downloads into folders by type"; checked <=> root.opt-sort; }
                         Toggle { label: "Watch the clipboard for links"; checked <=> root.opt-clip; }
@@ -2909,8 +2984,8 @@ export component MainWindow inherits Window {
                     spacing: 8px;
                     padding: 16px;
                     Rectangle { horizontal-stretch: 1; }
-                    GhostBtn { label: "Cancel"; clicked => { root.accent-kind = root.accent-saved; root.settings-open = false; } }
-                    SolidBtn { label: "Save"; clicked => { root.save-settings(); root.settings-open = false; } }
+                    GhostBtn { label: "Cancel"; clicked => { root.accent-kind = root.accent-saved; root.theme-pref = root.theme-saved; root.apply-theme(); root.settings-open = false; } }
+                    SolidBtn { label: "Save"; clicked => { root.theme-saved = root.theme-pref; root.save-settings(); root.settings-open = false; } }
                 }
             }
             Rectangle {
@@ -2922,6 +2997,28 @@ export component MainWindow inherits Window {
                 border-radius: 2px;
                 background: Tokens.brd2;
             }
+        }
+    }
+
+    // ---------- the hover tip of a setting row ----------
+    // last layer before the dialogs, so it paints over the rows under it and nothing clips it
+    if enh.hot && enh.tip != "" && root.settings-open : Rectangle {
+        x: Math.max(8px, enh.absolute-position.x + enh.width - 330px);
+        y: Math.min(enh.absolute-position.y + 36px, root.height - 104px);
+        width: 330px;
+        height: tt.preferred-height + 16px;
+        border-radius: 8px;
+        background: Tokens.surf;
+        border-width: 1px;
+        border-color: Tokens.brd;
+        tt := Text {
+            x: 10px;
+            y: 8px;
+            width: 310px;
+            text: enh.tip;
+            color: Tokens.txt2;
+            font-size: 11px; font-weight: 500;
+            wrap: word-wrap;
         }
     }
 
@@ -2943,7 +3040,7 @@ export component MainWindow inherits Window {
             border-width: 1px;
             border-color: Tokens.brd;
             drop-shadow-blur: 44px;
-            drop-shadow-color: #40000000;
+            drop-shadow-color: #000000.transparentize(0.75);
             drop-shadow-offset-y: 18px;
             height: inner.preferred-height;
             inner := VerticalLayout {
@@ -2976,7 +3073,7 @@ export component MainWindow inherits Window {
                         horizontal-stretch: 1;
                         spacing: 2px;
                         Text { text: "New download"; color: Tokens.txt; font-size: 15px; font-weight: 700; }
-                        Text { text: "Check the link, then choose the name and the folder."; color: Tokens.txt2; font-size: 11.5px; overflow: elide; }
+                        Text { text: "Check the link, then choose the name and the folder."; color: Tokens.txt2; font-size: 12px; font-weight: 500; overflow: elide; }
                     }
                     VerticalLayout { alignment: center; IconBtn { d: Icons.close; clicked => { root.dlg-cancel(); } } }
                 }
@@ -2988,34 +3085,34 @@ export component MainWindow inherits Window {
                     padding-top: 16px;
                     padding-bottom: 16px;
                     spacing: 6px;
-                    Text { text: "Link"; color: Tokens.txt2; font-size: 11.5px; font-weight: 600; }
+                    Text { text: "Link"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
                     urlf := Field { text <=> root.dlg-url; placeholder: "https://... or magnet:?xt=..."; }
-                    Text { text: "File name"; color: Tokens.txt2; font-size: 11.5px; font-weight: 600; }
+                    Text { text: root.dlg-label; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
                     Field { text <=> root.dlg-name; placeholder: root.dlg-media ? ("The name is taken automatically") : ""; enabled: !root.dlg-media; }
-                    Text { text: "Save to"; color: Tokens.txt2; font-size: 11.5px; font-weight: 600; }
+                    Text { text: "Save to"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
                     HorizontalLayout {
                         spacing: 8px;
                         Field { text <=> root.dlg-folder; horizontal-stretch: 1; }
                         GhostBtn { label: "Change"; clicked => { root.dlg-change-folder(); } }
                     }
-                    Text { text: "Size"; color: Tokens.txt2; font-size: 11.5px; font-weight: 600; }
+                    Text { text: "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
                     Rectangle {
                         height: 34px;
                         border-radius: 10px;
                         background: Tokens.field;
                         border-width: 1px;
                         border-color: Tokens.brd;
-                        Text { x: 11px; y: 0px; height: parent.height; width: parent.width - 22px; text: root.dlg-size; color: Tokens.txt; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                        Text { x: 11px; y: 0px; height: parent.height; width: parent.width - 22px; text: root.dlg-size; color: Tokens.txt; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; }
                     }
                     Rectangle { height: 6px; background: transparent; }
                     HorizontalLayout {
                         spacing: 8px;
                         Pill { label: "Schedule download"; hot: root.dlg-sched-on; clicked => { root.dlg-sched-on = !root.dlg-sched-on; } }
                         if root.dlg-sched-on : Field { width: 124px; text <=> root.dlg-sched; placeholder: "9:30 PM"; }
-                        if root.dlg-sched-on : Text { text: "Starts at exactly this time"; color: Tokens.muted; font-size: 11px; vertical-alignment: center; }
+                        if root.dlg-sched-on : Text { text: "Starts at exactly this time"; color: Tokens.muted; font-size: 11px; font-weight: 500; vertical-alignment: center; }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    if root.dlg-more > 0 : Text { text: "\{root.dlg-more} more waiting after this one"; color: Tokens.ind-text; font-size: 11.5px; }
+                    if root.dlg-more > 0 : Text { text: "\{root.dlg-more} more waiting after this one"; color: Tokens.ind-text; font-size: 12px; font-weight: 500; }
                 }
                 Rectangle { height: 1px; background: Tokens.line; }
                 // footer: the actions
@@ -3055,9 +3152,9 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 18px;
                 spacing: 9px;
-                Text { text: "Remove download"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; }
+                Text { text: "Remove download"; color: Tokens.txt; font-size: 15px; font-weight: 700; }
                 Text { text: root.rm-name; color: Tokens.txt; font-size: 13px; font-weight: 600; overflow: elide; }
-                Text { text: "Remove it from the list only, or delete the downloaded file from the disk too?"; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
+                Text { text: "Remove it from the list only, or delete the downloaded file from the disk too?"; color: Tokens.txt2; font-size: 12px; font-weight: 500; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 8px;
@@ -3106,7 +3203,7 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 10px;
                 spacing: 8px;
-                Text { text: "Speed limit"; color: Tokens.txt2; font-size: 11.5px; }
+                Text { text: "Speed limit"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                 HorizontalLayout {
                     spacing: 6px;
                     Rectangle {
@@ -3123,7 +3220,7 @@ export component MainWindow inherits Window {
                             height: parent.height;
                             text <=> root.limit-edit-num;
                             color: Tokens.txt;
-                            font-size: 12.5px;
+                            font-size: 13px; font-weight: 500;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                             single-line: true;
@@ -3151,12 +3248,44 @@ export component MainWindow inherits Window {
             }
     }
 
+    // ---------- the "More" menu, hung under its own button ----------
+    if root.more-open : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: Tokens.scrim;
+        TouchArea { clicked => { root.more-open = false; } }
+        Rectangle {
+            width: 190px;
+            x: Math.max(8px, Math.min(root.more-x, root.width - 198px));
+            // 36px is the pill plus the gap under it, and the card never runs off the bottom
+            y: Math.max(8px, Math.min(root.more-y + 36px, root.height - mcol.preferred-height - 8px));
+            height: mcol.preferred-height;
+            border-radius: 12px;
+            background: Tokens.surf;
+            border-width: 1px;
+            border-color: Tokens.brd;
+            TouchArea { }
+            mcol := VerticalLayout {
+                padding: 6px;
+                spacing: 1px;
+                MenuRow { label: "Resume all paused"; clicked => { root.resume-all(); root.more-open = false; } }
+                MenuRow { label: "Pause all"; clicked => { root.pause-all(); root.more-open = false; } }
+                MenuSep { }
+                MenuRow { label: "Clear completed"; clicked => { root.more-open = false; root.ask-confirm("CLEAR COMPLETED", "Remove every completed download from the list? The files stay on your disk.", "Clear", "clear-completed", 0); } }
+            }
+        }
+    }
+
     // ---------- preferences menu (the gear at the top right) ----------
     if root.prefs-open : Rectangle {
         x: 0px;
         y: 0px;
         width: root.width;
         height: root.height;
+        // the gear menu had the same empty overlay as the More menu: dim the window behind it too
+        background: Tokens.scrim;
         TouchArea { clicked => { root.prefs-open = false; } }
         Rectangle {
             width: 210px;
@@ -3171,8 +3300,37 @@ export component MainWindow inherits Window {
             pcol := VerticalLayout {
                 padding: 6px;
                 spacing: 1px;
-                MenuRow { label: "Settings"; clicked => { root.prefs-open = false; root.settings-open = true; } }
+                MenuRow { label: "Settings"; clicked => { root.prefs-open = false; root.theme-saved = root.theme-pref; root.settings-open = true; } }
                 MenuRow { label: "About ShadowStep (Slint)"; clicked => { root.prefs-open = false; root.about-open = true; } }
+            }
+        }
+    }
+
+    // ---------- the update badge's dismiss menu ----------
+    if root.upd-menu : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        TouchArea { clicked => { root.upd-menu = false; } }
+        Rectangle {
+            width: 230px;
+            x: Math.max(8px, root.width - 246px);
+            y: 56px;
+            height: ucol.preferred-height;
+            border-radius: 12px;
+            background: Tokens.surf;
+            border-width: 1px;
+            border-color: Tokens.brd;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #000000.transparentize(0.8);
+            drop-shadow-offset-y: 8px;
+            TouchArea { }
+            ucol := VerticalLayout {
+                padding: 6px;
+                spacing: 1px;
+                MenuRow { label: "Later"; clicked => { root.upd-menu = false; root.upd-later(); } }
+                MenuRow { label: "Don't check for updates"; clicked => { root.upd-menu = false; root.upd-never(); } }
             }
         }
     }
@@ -3274,8 +3432,8 @@ export component MainWindow inherits Window {
                 padding: 18px;
                 spacing: 9px;
                 Text { text: "ADD TRACKERS"; color: Tokens.txt; font-size: 13px; font-weight: 800; letter-spacing: 2px; }
-                Text { text: root.trk-name; color: Tokens.muted; font-size: 11px; overflow: elide; }
-                Text { text: "Tracker URLs, separated by commas (http or udp). They are asked for more seeds for this torrent."; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
+                Text { text: root.trk-name; color: Tokens.muted; font-size: 11px; font-weight: 500; overflow: elide; }
+                Text { text: "Tracker URLs, separated by commas (http or udp). They are asked for more seeds for this torrent."; color: Tokens.txt2; font-size: 12px; font-weight: 500; wrap: word-wrap; }
                 Field { text <=> root.trk-text; placeholder: "https://tracker.example:443/announce, udp://tracker.example:1337"; }
                 HorizontalLayout {
                     alignment: end;
@@ -3287,7 +3445,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    // ---------- queue settings ----------
+    // ---------- queues: the list, the editor, and start / stop ----------
     Rectangle {
         x: 0px;
         y: 0px;
@@ -3297,8 +3455,8 @@ export component MainWindow inherits Window {
         background: Tokens.scrim;
         TouchArea { }
         Rectangle {
-            width: 460px;
-            height: 300px;
+            width: 520px;
+            height: 452px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: Tokens.r-dialog;
@@ -3307,11 +3465,71 @@ export component MainWindow inherits Window {
             border-color: Tokens.brd;
             VerticalLayout {
                 padding: 18px;
-                spacing: 9px;
-                Text { text: (root.qs-new ? "New queue" : "Edit queue"); color: Tokens.txt; font-size: 14.5px; font-weight: 700; }
-                Text { text: "Name"; color: Tokens.txt2; font-size: 12px; }
-                Field { text <=> root.qs-name; placeholder: "For example: Night downloads"; }
-                Text { text: "Downloads running at the same time"; color: Tokens.txt2; font-size: 12px; }
+                spacing: 8px;
+                Text { text: "Queues"; color: Tokens.txt; font-size: 15px; font-weight: 700; }
+                Text { text: "Pick a queue to edit it, or start and stop it from here."; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
+                // the queues themselves
+                Rectangle {
+                    height: 140px;
+                    border-radius: 10px;
+                    background: Tokens.field;
+                    border-width: 1px;
+                    border-color: Tokens.brd;
+                    Flickable {
+                        width: parent.width - 2px;
+                        height: parent.height - 2px;
+                        x: 1px;
+                        y: 1px;
+                        viewport-width: self.width;
+                        viewport-height: qlist.preferred-height + 8px;
+                        interactive: true;
+                        qlist := VerticalLayout {
+                            padding: 4px;
+                            spacing: 1px;
+                            for q in root.queues : Rectangle {
+                                height: 30px;
+                                border-radius: 7px;
+                                background: (q.id == root.qs-id && !root.qs-new) ? Tokens.ind-soft : (qh.has-hover ? Tokens.pill : transparent);
+                                // the tint alone is 16% indigo and reads as nothing; the bar marks the row
+                                if q.id == root.qs-id && !root.qs-new : Rectangle {
+                                    x: 0px;
+                                    y: 7px;
+                                    width: 3px;
+                                    height: parent.height - 14px;
+                                    border-radius: 2px;
+                                    background: Tokens.ind;
+                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    Text { text: q.name; color: (q.id == root.qs-id && !root.qs-new) ? Tokens.ind-text : Tokens.txt; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                    Text { text: "\{q.parallel} at a time"; color: Tokens.txt2; font-size: 11px; font-weight: 500; vertical-alignment: center; }
+                                }
+                                qh := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.qs-new = false;
+                                        root.qs-id = q.id;
+                                        root.qs-name = q.name;
+                                        root.qs-parallel = q.parallel;
+                                        root.qs-can-delete = q.id != 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    GhostBtn { label: "New queue"; h: 30px; clicked => { root.queue-new(); } }
+                    GhostBtn { label: "Start"; h: 30px; has-icon: true; icon: Icons.play; enabled: !root.qs-new && root.qs-id > 0; clicked => { root.queue-start(root.qs-id); } }
+                    GhostBtn { label: "Stop"; h: 30px; has-icon: true; icon: Icons.pause; enabled: !root.qs-new && root.qs-id > 0; clicked => { root.queue-stop(root.qs-id); } }
+                }
+                Rectangle { height: 1px; background: Tokens.line; }
+                Text { text: (root.qs-new ? "New queue" : "This queue"); color: Tokens.txt2; font-size: 12px; font-weight: 600; }
+                Field { text <=> root.qs-name; placeholder: "For example: Night downloads"; enabled: root.qs-id > 0 || root.qs-new; }
+                Text { text: "Downloads running at the same time"; color: Tokens.txt2; font-size: 12px; font-weight: 500; }
                 HorizontalLayout {
                     alignment: start;
                     spacing: 6px;
@@ -3320,14 +3538,14 @@ export component MainWindow inherits Window {
                     Pill { label: "3"; hot: root.qs-parallel == 3; clicked => { root.qs-parallel = 3; } }
                     Pill { label: "5"; hot: root.qs-parallel == 5; clicked => { root.qs-parallel = 5; } }
                 }
-                Text { text: "Downloads in this queue run in order; set 1 to run them one at a time, and use Priority + / - to change the order."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
+                Text { text: "Downloads in this queue run in order; set 1 to run them one at a time, and use Priority + / - to change the order."; color: Tokens.muted; font-size: 11px; font-weight: 500; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 8px;
                     GhostBtn { label: "Delete queue"; danger: true; visible: root.qs-can-delete; clicked => { root.queue-delete(); root.qs-open = false; } }
                     Rectangle { horizontal-stretch: 1; }
                     GhostBtn { label: "Cancel"; clicked => { root.qs-open = false; } }
-                    SolidBtn { label: "Save"; clicked => { root.queue-save(); root.qs-open = false; } }
+                    SolidBtn { label: "Save"; enabled: root.qs-id > 0 || root.qs-new; clicked => { root.queue-save(); root.qs-open = false; } }
                 }
             }
         }
@@ -3354,8 +3572,8 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 18px;
                 spacing: 10px;
-                Text { text: root.cf-title; color: Tokens.txt; font-size: 14.5px; font-weight: 700; }
-                Text { text: root.cf-text; color: Tokens.txt2; font-size: 12.5px; wrap: word-wrap; }
+                Text { text: root.cf-title; color: Tokens.txt; font-size: 15px; font-weight: 700; }
+                Text { text: root.cf-text; color: Tokens.txt2; font-size: 13px; font-weight: 500; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 8px;
@@ -3397,7 +3615,7 @@ export component MainWindow inherits Window {
             padding-right: 12px;
             spacing: 8px;
             Rectangle { width: 7px; height: 7px; border-radius: 4px; background: Tokens.ind; }
-            Text { text: root.toast; color: Tokens.txt; font-size: 12.5px; font-weight: 500; horizontal-alignment: left; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Text { text: root.toast; color: Tokens.txt; font-size: 13px; font-weight: 500; horizontal-alignment: left; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
         }
     }
 

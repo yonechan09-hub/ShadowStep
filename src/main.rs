@@ -62,17 +62,8 @@ fn fmt_size(n: f64) -> String {
     }
 }
 
-/// Text in the language chosen in Settings (English or Arabic).
-fn tr(ar: bool, en: &str, a: &str) -> String {
-    if ar {
-        a.to_string()
-    } else {
-        en.to_string()
-    }
-}
-
-/// The name shown for a queue (the built-in one is translated).
-fn qname(_id: i64, name: &str, _ar: bool) -> String {
+/// The name shown for a queue.
+fn qname(_id: i64, name: &str) -> String {
     name.to_string()
 }
 
@@ -158,7 +149,7 @@ struct Settings {
     magnet: bool,
     popup: bool,
     vq: i32,
-    lang_ar: bool,
+    ui_enhance: bool,
     accent: i32,
     theme: i32,
     bt_peers: i32,
@@ -201,7 +192,7 @@ fn load_settings(dir: &Path) -> Settings {
         magnet: b("magnet"),
         popup: v.get("popup").and_then(|x| x.as_bool()).unwrap_or(true),
         vq: n("vq", 0).clamp(0, 4) as i32,
-        lang_ar: false,
+        ui_enhance: v.get("ui_enhance").and_then(|x| x.as_bool()).unwrap_or(true),
         accent: n("accent", 0).clamp(0, 5) as i32,
         theme: n("theme", 1).clamp(1, 2) as i32,
         bt_peers: n("bt_peers", 150).clamp(10, 500) as i32,
@@ -220,6 +211,7 @@ fn push_settings(u: &MainWindow, s: &Settings, default_dir: &Path, tmp_default: 
     u.set_proxy_text(s.proxy.clone().into());
     u.set_conns(s.conns);
     u.set_limit_kb(s.limit_kb);
+    u.set_limit_on(s.limit_kb > 0);
     u.set_finish(s.finish);
     u.set_opt_ask(s.ask);
     u.set_opt_sort(s.sort);
@@ -238,6 +230,7 @@ fn push_settings(u: &MainWindow, s: &Settings, default_dir: &Path, tmp_default: 
     u.set_opt_donewin(s.done_win);
     u.set_opt_toast(s.toast);
     u.set_opt_btask(s.bt_ask);
+    u.set_opt_enhance(s.ui_enhance);
     u.set_sched_start(s.sched_start.clone().into());
     u.set_sched_stop(s.sched_stop.clone().into());
     apply_cols(u, &s.cols);
@@ -349,6 +342,7 @@ fn save_settings(dir: &Path, u: &MainWindow) {
         "magnet": u.get_opt_magnet(),
         "popup": u.get_opt_popup(),
         "vq": u.get_opt_vq(),
+        "ui_enhance": u.get_opt_enhance(),
         "lang": "en",
         "accent": u.get_accent_kind(),
         "theme": u.get_theme_pref(),
@@ -584,16 +578,12 @@ fn copy_to_clipboard(text: &str) {
 }
 
 /// Names of the queues in the sidebar panel and in the right-click menu, and where new downloads go.
-fn refresh_queues(u: &MainWindow, m: &Arc<Manager>, sel: i64, ar: bool) {
+fn refresh_queues(u: &MainWindow, m: &Arc<Manager>, sel: i64) {
     let qs = m.queues();
-    let all = ("All queues").to_string();
-    let name = if sel == 0 {
-        all
-    } else {
-        qs.iter().find(|q| q.id == sel).map(|q| qname(q.id, &q.name, ar)).unwrap_or(all)
-    };
-    u.set_queue_name(name.into());
-    let rows: Vec<QueueRow> = qs.iter().map(|q| QueueRow { id: q.id as i32, name: qname(q.id, &q.name, ar).into() }).collect();
+    let rows: Vec<QueueRow> = qs
+        .iter()
+        .map(|q| QueueRow { id: q.id as i32, name: qname(q.id, &q.name).into(), parallel: q.parallel as i32 })
+        .collect();
     u.set_queues(ModelRc::new(VecModel::from(rows)));
     m.set_cur_queue(if sel == 0 { 1 } else { sel });
 }
@@ -663,7 +653,6 @@ fn handle_dropped(
     m: &Arc<Manager>,
     q: &Rc<RefCell<VecDeque<(String, AddOpts)>>>,
     path: &Path,
-    ar: bool,
 ) {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let shown = path.to_string_lossy().to_string();
@@ -710,7 +699,7 @@ fn handle_dropped(
         }
     } else {
         dbg_log(&format!("drop: {} links, opening the list", links.len()));
-        u.set_grab_status(format!("{} {}", links.len(), ("links found in the file. Press Download all to start them").to_string()).into());
+        u.set_grab_status(format!("{} {}", links.len(), ("links found in the file. Press Queue all to start them").to_string()).into());
         u.set_grab_text(links.join("\n").into());
         u.set_grab_open(true);
     }
@@ -720,7 +709,7 @@ type Wins = Rc<RefCell<HashMap<i64, ProgressWindow>>>;
 type Cur = Rc<RefCell<Option<(String, AddOpts)>>>;
 
 /// Show the "new download" window for one link (file name and size are checked in the background).
-fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, more: usize, cur: &Cur, ar: bool) {
+fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, more: usize, cur: &Cur) {
     let torrent = is_torrent(&url);
     let gallery = !torrent && (opts.gallery || is_gallery_site(&url));
     let media = !torrent && !gallery && (opts.force_media || is_media_site(&url));
@@ -777,12 +766,28 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, start: b
     let Some(u) = w.upgrade() else { return };
     // "Schedule download" in this window: the time typed there decides when it starts, so it is added paused
     let sched_min = if u.get_dlg_sched_on() { engine::parse_hhmm(u.get_dlg_sched().as_str()) } else { -1 };
-    let sched_bad = u.get_dlg_sched_on() && !u.get_dlg_sched().trim().is_empty() && sched_min < 0;
+    // the switch is on, so a time is required: empty or unreadable refuses the download instead of
+    // silently starting it now (parse_hhmm gives -1 for both)
+    let sched_bad = u.get_dlg_sched_on() && sched_min < 0;
     if sched_bad {
         u.set_toast(("Write the time as HH:MM, for example 21:30").to_string().into());
         return;
     }
-    if let Some((url, mut opts)) = cur.borrow_mut().take() {
+    // the sidebar's Add URL / Torrent button opens this window with nothing queued, so the typed
+    // address has to be the one that is added; the omni bar queues an entry and takes this branch
+    let pending = cur.borrow_mut().take();
+    let (url, mut opts) = match pending {
+        Some(p) => p,
+        None => {
+            let t = u.get_dlg_url().trim().to_string();
+            if !(t.starts_with("http://") || t.starts_with("https://") || t.starts_with("magnet:")) {
+                u.set_toast(("Paste a link or a magnet address first").to_string().into());
+                return;
+            }
+            (t, AddOpts::default())
+        }
+    };
+    {
         let name = u.get_dlg_name().trim().to_string();
         if !name.is_empty() && !is_media_site(&url) && !is_gallery_site(&url) && !opts.gallery && !opts.force_media && !is_torrent(&url) {
             opts.filename = name;
@@ -806,7 +811,7 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, start: b
     u.set_dlg_open(false);
 }
 
-fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64, ar: bool) {
+fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64) {
     let st = it.status();
     let size = it.size.load(Relaxed) as f64;
     let done = it.done.load(Relaxed) as f64;
@@ -848,24 +853,26 @@ fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64, ar: bool) {
     let action = match st {
         DOWNLOADING | QUEUED => "Pause",
         COMPLETED => "Open",
-        ASSEMBLING => "...",
+        ASSEMBLING => "Assembling",
         _ => "Resume",
     };
     w.set_action(action.into());
+    w.set_assembling(st == ASSEMBLING);
     w.set_kind(kind);
 }
 
 /// A speed cap in KB/s as words: "Global" (0), "350 KB/s", "2 MB/s", "1.5 MB/s".
-fn limit_label(kb: u64, ar: bool) -> String {
+fn limit_label(kb: u64) -> String {
     if kb == 0 {
         return ("Global").to_string();
     }
-    if kb % 1000 == 0 {
-        format!("{} MB/s", kb / 1000)
-    } else if kb < 1000 {
+    // 1024, the same divisor the pill and the limit editor use, so the two never disagree
+    if kb % 1024 == 0 {
+        format!("{} MB/s", kb / 1024)
+    } else if kb < 1024 {
         format!("{} KB/s", kb)
     } else {
-        format!("{:.1} MB/s", kb as f64 / 1000.0)
+        format!("{:.1} MB/s", kb as f64 / 1024.0)
     }
 }
 
@@ -881,21 +888,21 @@ fn resolve_limit_kb(num: &str, mb: bool, pill_kb: u64) -> u64 {
 }
 
 /// The per-download schedule as words: "starts 21:30", "stops 23:00", both, or empty.
-fn sched_text(it: &Item, ar: bool) -> String {
+fn sched_text(it: &Item) -> String {
     let mut parts: Vec<String> = Vec::new();
     let st = *it.start_at.lock().unwrap();
     if st > 0 {
-        parts.push(format!("{} {}", ("starts").to_string(), engine::clock_text(st, ar)));
+        parts.push(format!("{} {}", ("starts").to_string(), engine::clock_text(st)));
     }
     let sp = *it.stop_at.lock().unwrap();
     if sp > 0 {
-        parts.push(format!("{} {}", ("stops").to_string(), engine::clock_text(sp, ar)));
+        parts.push(format!("{} {}", ("stops").to_string(), engine::clock_text(sp)));
     }
     parts.join("  ·  ")
 }
 
 /// Open (or bring forward) the separate progress window of one download.
-fn open_progress(m: &Arc<Manager>, wins: &Wins, did: i64, ar: bool, accent: i32, dark: bool) {
+fn open_progress(m: &Arc<Manager>, wins: &Wins, did: i64, accent: i32, dark: bool) {
     if let Some(w) = wins.borrow().get(&did) {
         w.set_dark_mode(dark);
         let _ = w.show();
@@ -954,7 +961,7 @@ fn open_progress(m: &Arc<Manager>, wins: &Wins, did: i64, ar: bool, accent: i32,
         w.on_limit_open(move || {
             if let Some(it) = m.get(did) {
                 if let Some(u) = ww.upgrade() {
-                    u.set_lim_current(limit_label(it.limit_kb.load(Relaxed), ar).into());
+                    u.set_lim_current(limit_label(it.limit_kb.load(Relaxed)).into());
                     u.set_lim_kb(it.limit_kb.load(Relaxed) as i32);
                     u.set_lim_num("".into());
                     u.set_lim_open(true);
@@ -970,19 +977,19 @@ fn open_progress(m: &Arc<Manager>, wins: &Wins, did: i64, ar: bool, accent: i32,
                 let k = resolve_limit_kb(num.as_str(), mb, kb.max(0) as u64);
                 m.set_item_limit(&it, k);
                 if let Some(u) = ww.upgrade() {
-                    u.set_lim_current(limit_label(k, ar).into());
+                    u.set_lim_current(limit_label(k).into());
                 }
             }
         });
     }
-    fill_progress(&w, &it, 0.0, ar);
+    fill_progress(&w, &it, 0.0);
     redraw_hook!(w);
     let _ = w.show();
     wins.borrow_mut().insert(did, w);
 }
 
 /// The small "Download complete" window (like IDM): Open file / Open folder location / Close.
-fn open_done(it: &Arc<Item>, ar: bool, more: usize, accent: i32, dark: bool) -> Option<DoneWindow> {
+fn open_done(it: &Arc<Item>, more: usize, accent: i32, dark: bool) -> Option<DoneWindow> {
     let w = DoneWindow::new().ok()?;
     w.set_accent_kind(accent);
     w.set_dark_mode(dark);
@@ -1028,7 +1035,7 @@ fn open_done(it: &Arc<Item>, ar: bool, more: usize, accent: i32, dark: bool) -> 
 
 /// Torrent with several files: this window opens BEFORE the torrent is added to the list. "Start download" adds it with
 /// exactly the ticked files; closing the window adds nothing.
-fn open_bt_preview(m: &Arc<Manager>, pv: &Arc<BtPreview>, ar: bool, accent: i32, dark: bool) -> Option<TorrentFilesWindow> {
+fn open_bt_preview(m: &Arc<Manager>, pv: &Arc<BtPreview>, accent: i32, dark: bool) -> Option<TorrentFilesWindow> {
     let w = TorrentFilesWindow::new().ok()?;
     w.set_accent_kind(accent);
     w.set_dark_mode(dark);
@@ -1139,7 +1146,7 @@ struct MenuIds {
 }
 
 /// Tray menu: running downloads on top, then Show / Pause all / Resume all / Copy token / Exit.
-fn rebuild_menu(tray: &TrayIcon, entries: &[(i64, String)], ar: bool) -> anyhow::Result<MenuIds> {
+fn rebuild_menu(tray: &TrayIcon, entries: &[(i64, String)]) -> anyhow::Result<MenuIds> {
     let menu = Menu::new();
     let mut items = HashMap::new();
     for (id, text) in entries {
@@ -1184,7 +1191,6 @@ struct Ctx {
     clip_on: Rc<Cell<bool>>,
     sound_on: Rc<Cell<bool>>,
     finish_on: Rc<Cell<i32>>,
-    ar: Rc<Cell<bool>>,
     done_on: Rc<Cell<bool>>,
     toast_on: Rc<Cell<bool>>,
     upd: Arc<update::State>, // in-app update: the newest release found on GitHub, if any
@@ -1195,6 +1201,19 @@ type UiSlot = Rc<RefCell<Option<(MainWindow, Rc<VecModel<Row>>)>>>;
 /// Ids of the downloads whose check box is ticked.
 fn selected_ids(md: &VecModel<Row>) -> Vec<i64> {
     (0..md.row_count()).filter_map(|i| md.row_data(i)).filter(|r| r.sel).map(|r| r.id as i64).collect()
+}
+
+/// The rows a bulk action applies to: the ticked ones, or the row that was clicked when nothing is
+/// ticked, so Pause / Resume / Progress / Remove work without a check box.
+fn bulk_ids(md: &VecModel<Row>, clicked: i32) -> Vec<i64> {
+    let ticked = selected_ids(md);
+    if !ticked.is_empty() {
+        return ticked;
+    }
+    if clicked != 0 {
+        return vec![clicked as i64];
+    }
+    Vec::new()
 }
 
 fn sel_count_refresh(w: &slint::Weak<MainWindow>, md: &VecModel<Row>) {
@@ -1219,7 +1238,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     let wins = ctx.wins.clone();
     let qsel = ctx.qsel.clone();
     let search = ctx.search.clone();
-    let ar = ctx.ar.clone();
     let settings = load_settings(&appdata);
     let default_dir = settings.dir.clone().unwrap_or_else(|| ctx.home.join("Downloads").join("ShadowStep"));
 
@@ -1235,7 +1253,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let s = search.clone();
         ui.on_search(move |t: SharedString| *s.borrow_mut() = t.trim().to_lowercase());
     }
-    refresh_queues(&ui, &mgr, qsel.get(), ar.get());
+    refresh_queues(&ui, &mgr, qsel.get());
     // ---- in-app update bar
     {
         let st = ctx.upd.clone();
@@ -1262,7 +1280,12 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         ui.on_theme_changed(move |dark: i32| {
             dk.set(dark == 1); // the open detached windows pick it up on the next tick
             if let Some(u) = w.upgrade() {
-                save_settings(&d, &u);
+                // while Settings is open the change is only a preview: Cancel and the X take it
+                // back, and the file is written by Save. Elsewhere the theme change is the
+                // whole edit, so it still goes to disk straight away.
+                if !u.get_settings_open() {
+                    save_settings(&d, &u);
+                }
             }
         });
         let st = ctx.upd.clone();
@@ -1391,6 +1414,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 apply_settings(&m, &u);
                 save_settings(&data, &u);
                 u.set_accent_saved(u.get_accent_kind());
+                u.set_theme_saved(u.get_theme_pref());
                 accent_save.set(u.get_accent_kind());
                 set_startup(u.get_opt_startup());
                 set_magnet_handler(u.get_opt_magnet());
@@ -1407,7 +1431,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let w = ui.as_weak();
-        let a2 = ar.clone();
         ui.on_trackers_save(move |id, text: SharedString| {
             let Some(it) = m.get(id as i64) else { return };
             let t = text.trim().to_string();
@@ -1425,24 +1448,21 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let w = ui.as_weak();
-        let ar3 = ar.clone();
         ui.on_schedule_open(move |id| {
             let Some(it) = m.get(id as i64) else { return };
-            let ar = ar3.get();
             if let Some(u) = w.upgrade() {
                 let st = *it.start_at.lock().unwrap();
                 let sp = *it.stop_at.lock().unwrap();
                 u.set_sched_id(id);
                 u.set_sched_name(it.name().into());
-                u.set_sched_start_text(if st > 0 { engine::clock_text(st, ar).into() } else { "".into() });
-                u.set_sched_stop_text(if sp > 0 { engine::clock_text(sp, ar).into() } else { "".into() });
+                u.set_sched_start_text(if st > 0 { engine::clock_text(st).into() } else { "".into() });
+                u.set_sched_stop_text(if sp > 0 { engine::clock_text(sp).into() } else { "".into() });
                 u.set_sched_open(true);
             }
         });
     }
     {
         let m = mgr.clone();
-        let ar2 = ar.clone();
         let w = ui.as_weak();
         ui.on_schedule_save(move |id, start: SharedString, stop: SharedString| {
             let Some(it) = m.get(id as i64) else { return };
@@ -1463,7 +1483,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     }
     {
         let m = mgr.clone();
-        let ar2 = ar.clone();
         let w = ui.as_weak();
         ui.on_schedule_clear(move |id| {
             if let Some(it) = m.get(id as i64) {
@@ -1494,15 +1513,13 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     // ---- per-download speed limit (the "..." menu and the detail window)
     {
         let m = mgr.clone();
-        let ar = ar.clone();
         let w = ui.as_weak();
         ui.on_limit_save(move |id, num, mb, kb| {
             let Some(it) = m.get(id as i64) else { return };
             let k = resolve_limit_kb(num.as_str(), mb, kb.max(0) as u64);
             m.set_item_limit(&it, k);
             if let Some(u) = w.upgrade() {
-                let a = ar.get();
-                u.set_toast(format!("{} {}", ("Speed limit:").to_string(), limit_label(k, a)).into());
+                u.set_toast(format!("{} {}", ("Speed limit:").to_string(), limit_label(k)).into());
             }
         });
     }
@@ -1519,7 +1536,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
 
     // ---- Grab Link dialog
     {
-        let ar = ar.clone();
         let w = ui.as_weak();
         ui.on_grab_paste(move || {
             if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -1536,7 +1552,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         });
     }
     {
-        let ar = ar.clone();
         let w = ui.as_weak();
         ui.on_grab_load_file(move || {
             if let Some(p) = rfd::FileDialog::new().add_filter("Text files", &["txt", "lst", "csv", "md"]).pick_file() {
@@ -1551,10 +1566,8 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     }
     {
         let m = mgr.clone();
-        let ar = ar.clone();
         let w = ui.as_weak();
         ui.on_grab_scan(move |text: SharedString| {
-            let a = ar.get();
             let Some(page) = extract_urls(&text).into_iter().next() else {
                 if let Some(u) = w.upgrade() {
                     u.set_grab_status(("Paste a page link first, then press Scan page").to_string().into());
@@ -1579,7 +1592,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     }
     {
         let m = mgr.clone();
-        let ar = ar.clone();
         let w = ui.as_weak();
         ui.on_grab_download(move |text: SharedString| {
             let links = extract_urls(&text);
@@ -1588,7 +1600,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             }
             if let Some(u) = w.upgrade() {
                 u.set_grab_text("".into());
-                let a = ar.get();
                 u.set_grab_status(if links.is_empty() {
                     ("No links found in the box").to_string().into()
                 } else {
@@ -1603,7 +1614,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
 
     {
         let m = mgr.clone();
-        let ar = ar.clone();
         let w = ui.as_weak();
         ui.on_grab_torrent_file(move || {
             if let Some(p) = rfd::FileDialog::new().add_filter("Torrent files", &["torrent"]).pick_file() {
@@ -1617,7 +1627,9 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                     Err(e) => format!("{}: {}", ("Could not read the file").to_string(), e),
                 };
                 if let Some(u) = w.upgrade() {
-                    u.set_grab_status(msg.into());
+                    // the grab panel is not open when this runs (the button lives in the closed panel),
+                    // so the result goes where every other add path puts it: the toast
+                    u.set_toast(msg.into());
                 }
             }
         });
@@ -1636,14 +1648,12 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     // ---- right-click menu on a download
     {
         let m = mgr.clone();
-        let ar = ar.clone();
         let accent = accent_cell.clone();
         let dark = dark_cell.clone();
         let wins = wins.clone();
         let w = ui.as_weak();
         ui.on_menu_action(move |id, action: SharedString| {
             let Some(it) = m.get(id as i64) else { return };
-            let a = ar.get();
             let toast = |msg: String| {
                 if let Some(u) = w.upgrade() {
                     u.set_toast(msg.into());
@@ -1709,7 +1719,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 }
                 "delete-files" => m.remove_files(id as i64),
                 // the toolbar's Progress button: the per-download progress window
-                "progress" => open_progress(&m, &wins, id as i64, a, accent.get(), dark.get()),
+                "progress" => open_progress(&m, &wins, id as i64, accent.get(), dark.get()),
                 "remove" => m.remove(id as i64),
                 _ => {}
             }
@@ -1717,7 +1727,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     }
     {
         let m = mgr.clone();
-        let ar = ar.clone();
         let w = ui.as_weak();
         ui.on_move_to_queue(move |id, qid| {
             if let Some(it) = m.get(id as i64) {
@@ -1731,34 +1740,49 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
 
     {
         let m = mgr.clone();
-        let ar = ar.clone();
         let w = ui.as_weak();
         let md = model.clone();
         ui.on_confirm_yes(move |action: SharedString, id| {
-            match action.as_str() {
+            // every branch says what it actually did; a confirm that touched nothing says so
+            let msg: String = match action.as_str() {
                 "sel-remove" | "sel-delete-files" => {
                     let files = action.as_str() == "sel-delete-files";
-                    for sid in selected_ids(&md) {
-                        if files {
-                            m.remove_files(sid);
-                        } else {
-                            m.remove(sid);
+                    let ids = bulk_ids(&md, id);
+                    if ids.is_empty() {
+                        ("Select a download first").to_string()
+                    } else {
+                        for sid in &ids {
+                            if files {
+                                m.remove_files(*sid);
+                            } else {
+                                m.remove(*sid);
+                            }
                         }
+                        format!("{}: {}", if files { ("Deleted with files") } else { ("Removed from the list") }, ids.len())
                     }
                 }
-                "delete-files" => m.remove_files(id as i64),
-                "remove" => m.remove(id as i64),
+                "delete-files" => {
+                    m.remove_files(id as i64);
+                    ("Deleted with files").to_string()
+                }
+                "remove" => {
+                    m.remove(id as i64);
+                    ("Removed from the list").to_string()
+                }
                 "clear-completed" => {
+                    let mut n = 0;
                     for it in m.snapshot() {
                         if it.status() == COMPLETED && !it.trashed.load(Relaxed) {
                             m.remove(it.id);
+                            n += 1;
                         }
                     }
+                    format!("{}: {}", ("Cleared the completed downloads").to_string(), n)
                 }
-                _ => {}
-            }
+                _ => ("Done").to_string(),
+            };
             if let Some(u) = w.upgrade() {
-                u.set_toast(("Done").to_string().into());
+                u.set_toast(msg.into());
             }
         });
     }
@@ -1801,8 +1825,10 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let md = model.clone();
+        let w = ui.as_weak();
         ui.on_sel_pause(move || {
-            for sid in selected_ids(&md) {
+            let clicked = w.upgrade().map(|u| u.get_sel_id()).unwrap_or(0);
+            for sid in bulk_ids(&md, clicked) {
                 if let Some(it) = m.get(sid) {
                     if matches!(it.status(), DOWNLOADING | QUEUED) {
                         m.pause(&it);
@@ -1814,8 +1840,25 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let md = model.clone();
+        let wins = wins.clone();
+        let accent = accent_cell.clone();
+        let dark = dark_cell.clone();
+        let w = ui.as_weak();
+        ui.on_sel_progress(move || {
+            let clicked = w.upgrade().map(|u| u.get_sel_id()).unwrap_or(0);
+            // one window, not one per ticked row: the first ticked download (else the clicked one)
+            if let Some(sid) = bulk_ids(&md, clicked).first() {
+                open_progress(&m, &wins, *sid, accent.get(), dark.get());
+            }
+        });
+    }
+    {
+        let m = mgr.clone();
+        let md = model.clone();
+        let w = ui.as_weak();
         ui.on_sel_resume(move || {
-            for sid in selected_ids(&md) {
+            let clicked = w.upgrade().map(|u| u.get_sel_id()).unwrap_or(0);
+            for sid in bulk_ids(&md, clicked) {
                 if let Some(it) = m.get(sid) {
                     if matches!(it.status(), PAUSED | FAILED) && !it.trashed.load(Relaxed) {
                         m.start(&it);
@@ -1828,24 +1871,9 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     // ---- queues
     {
         let m = mgr.clone();
-        let w = ui.as_weak();
-        let sel = qsel.clone();
-        let ar = ar.clone();
-        ui.on_queue_next(move || {
-            let ids: Vec<i64> = std::iter::once(0).chain(m.queues().iter().map(|q| q.id)).collect();
-            let pos = ids.iter().position(|x| *x == sel.get()).unwrap_or(0);
-            let next = ids[(pos + 1) % ids.len()];
-            sel.set(next);
-            if let Some(u) = w.upgrade() {
-                refresh_queues(&u, &m, next, ar.get());
-            }
-        });
-    }
-    {
-        let m = mgr.clone();
-        let sel = qsel.clone();
-        ui.on_queue_start(move || {
-            let s = sel.get();
+        ui.on_queue_start(move |id: i32| {
+            // the queue the dialog has selected; 0 (a queue that does not exist yet) matches nothing
+            let s = id as i64;
             for it in m.snapshot() {
                 if !it.trashed.load(Relaxed) && (s == 0 || it.queue.load(Relaxed) == s) && matches!(it.status(), PAUSED | FAILED) {
                     m.start(&it);
@@ -1855,9 +1883,8 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     }
     {
         let m = mgr.clone();
-        let sel = qsel.clone();
-        ui.on_queue_stop(move || {
-            let s = sel.get();
+        ui.on_queue_stop(move |id: i32| {
+            let s = id as i64;
             for it in m.snapshot() {
                 if (s == 0 || it.queue.load(Relaxed) == s) && matches!(it.status(), QUEUED | DOWNLOADING) {
                     m.pause(&it);
@@ -1881,18 +1908,19 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let w = ui.as_weak();
-        let sel = qsel.clone();
         ui.on_queue_edit(move || {
-            let target = if sel.get() == 0 { 1 } else { sel.get() };
-            if let Some(q) = m.queues().into_iter().find(|q| q.id == target) {
-                if let Some(u) = w.upgrade() {
-                    u.set_qs_new(false);
-                    u.set_qs_id(q.id as i32);
-                    u.set_qs_name(q.name.into());
-                    u.set_qs_parallel(q.parallel as i32);
-                    u.set_qs_can_delete(q.id != 1);
-                    u.set_qs_open(true);
-                }
+            let Some(u) = w.upgrade() else { return };
+            let qs = m.queues();
+            // the queue the dialog was last on, if it still exists, otherwise the first one
+            let want = u.get_qs_id();
+            let q = qs.iter().find(|q| q.id as i32 == want).or_else(|| qs.first());
+            if let Some(q) = q {
+                u.set_qs_new(false);
+                u.set_qs_id(q.id as i32);
+                u.set_qs_name(q.name.clone().into());
+                u.set_qs_parallel(q.parallel as i32);
+                u.set_qs_can_delete(q.id != 1);
+                u.set_qs_open(true);
             }
         });
     }
@@ -1900,7 +1928,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let m = mgr.clone();
         let w = ui.as_weak();
         let sel = qsel.clone();
-        let ar = ar.clone();
         ui.on_queue_save(move || {
             if let Some(u) = w.upgrade() {
                 let name = u.get_qs_name().to_string();
@@ -1908,10 +1935,13 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 if u.get_qs_new() {
                     let id = m.add_queue(&name, par);
                     sel.set(id);
+                    u.set_qs_new(false);
+                    u.set_qs_id(id as i32);
+                    u.set_qs_can_delete(id != 1);
                 } else {
                     m.update_queue(u.get_qs_id() as i64, &name, par);
                 }
-                refresh_queues(&u, &m, sel.get(), ar.get());
+                refresh_queues(&u, &m, sel.get());
             }
         });
     }
@@ -1919,7 +1949,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let m = mgr.clone();
         let w = ui.as_weak();
         let sel = qsel.clone();
-        let ar = ar.clone();
         ui.on_queue_delete(move || {
             if let Some(u) = w.upgrade() {
                 let id = u.get_qs_id() as i64;
@@ -1927,7 +1956,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 if sel.get() == id {
                     sel.set(0);
                 }
-                refresh_queues(&u, &m, sel.get(), ar.get());
+                refresh_queues(&u, &m, sel.get());
             }
         });
     }
@@ -1938,7 +1967,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let w = ui.as_weak();
         let m = mgr.clone();
         let q = confirm_q.clone();
-        let ar = ar.clone();
         ui.window().on_winit_window_event(move |_, ev| {
             match ev {
                 // coming back from minimized / covered / resized: draw the whole window again (no blank window)
@@ -1960,7 +1988,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 winit::event::WindowEvent::DroppedFile(path) => {
                     if let Some(u) = w.upgrade() {
                         u.set_drop_hover(false);
-                        handle_dropped(&u, &m, &q, path, ar.get());
+                        handle_dropped(&u, &m, &q, path);
                     }
                 }
                 _ => {}
@@ -2083,6 +2111,16 @@ fn main() -> anyhow::Result<()> {
     let first_run = !appdata.join("settings.json").exists();
     let tray_start = std::env::args().any(|a| a == "--tray");
     let settings = load_settings(&appdata);
+    // The renderer is chosen once, before the first window exists: the GPU path when UI enhance is on,
+    // the software renderer otherwise. Asking for femtovg is not a promise that it exists: the winit
+    // backend creates the window through try_create_window_with_fallback_renderer, which falls back to
+    // the software renderer when the GPU one cannot start, so a machine without a usable GPU still runs.
+    if settings.ui_enhance {
+        let _ = slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .renderer_name("femtovg".into())
+            .select();
+    }
     let default_dir = settings.dir.clone().unwrap_or_else(|| home.join("Downloads").join("ShadowStep"));
     let proxy = if settings.proxy.trim().is_empty() { None } else { Some(settings.proxy.trim().to_string()) };
 
@@ -2117,7 +2155,6 @@ fn main() -> anyhow::Result<()> {
         clip_on: Rc::new(Cell::new(settings.clip)),
         sound_on: Rc::new(Cell::new(settings.sound)),
         finish_on: Rc::new(Cell::new(settings.finish)),
-        ar: Rc::new(Cell::new(false)),
         done_on: Rc::new(Cell::new(settings.done_win)),
         toast_on: Rc::new(Cell::new(settings.toast)),
     };
@@ -2138,7 +2175,7 @@ fn main() -> anyhow::Result<()> {
         .with_tooltip("ShadowStep")
         .with_icon(make_icon())
         .build()?;
-    let mut ids = rebuild_menu(&tray, &[], settings.lang_ar)?;
+    let mut ids = rebuild_menu(&tray, &[])?;
     let mut last_entries: Vec<(i64, String)> = Vec::new();
     let mut last_rebuild = Instant::now();
     let token_c = token.clone();
@@ -2159,9 +2196,8 @@ fn main() -> anyhow::Result<()> {
         let qsel = ctx.qsel.clone();
         let search = ctx.search.clone();
         let (clip_on, sound_on, finish_on) = (ctx.clip_on.clone(), ctx.sound_on.clone(), ctx.finish_on.clone());
-        let (lang, done_on) = (ctx.ar.clone(), ctx.done_on.clone());
+        let done_on = ctx.done_on.clone();
         let notify_on = ctx.toast_on.clone();
-        let mut last_ar = settings.lang_ar;
         let mut last_tip = String::new();
         let mut done_q: VecDeque<i64> = VecDeque::new();
         let mut done_win: Option<DoneWindow> = None;
@@ -2175,6 +2211,8 @@ fn main() -> anyhow::Result<()> {
         let mut hist: VecDeque<f32> = VecDeque::from(vec![0.0f32; 30]);
         let mut was_busy = false;
         let mut done_seen: HashSet<i64> = HashSet::new();
+        // ids already seen failing, so a failure is noticed once and a retry that fails again is too
+        let mut failed_seen: HashSet<i64> = HashSet::new();
         let mut seen_init = false;
         let mut tick: u32 = 0;
         let mut last_accent = accent.get();
@@ -2183,7 +2221,6 @@ fn main() -> anyhow::Result<()> {
         let mut last_clip = String::new();
         timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
           let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let ar = lang.get();
             // the window was closed: free it completely (this is what keeps the tray-only memory tiny)
             let closed = slot.borrow().as_ref().map(|(w, _)| !w.window().is_visible()).unwrap_or(false);
             if closed {
@@ -2197,6 +2234,13 @@ fn main() -> anyhow::Result<()> {
             }
             if m.take_show() {
                 open_window(&ctx, &slot);
+            }
+            // the installer runs on its own thread and clears its busy flag when it gives up, so the
+            // badge can leave "Downloading..." instead of sticking there for the rest of the run
+            if let Some((w, _)) = slot.borrow().as_ref() {
+                if w.get_upd_busy() && !ctx.upd.busy.load(Relaxed) {
+                    w.set_upd_busy(false);
+                }
             }
             // the update check can land after the window opened: show the bar when it does
             if !ctx.upd.dismissed.load(Relaxed) {
@@ -2215,7 +2259,7 @@ fn main() -> anyhow::Result<()> {
             // tray events
             while let Ok(ev) = MenuEvent::receiver().try_recv() {
                 if let Some(did) = ids.items.get(&ev.id) {
-                    open_progress(&m, &wins, *did, ar, accent.get(), dark.get());
+                    open_progress(&m, &wins, *did, accent.get(), dark.get());
                 } else if ev.id == ids.show {
                     open_window(&ctx, &slot);
                 } else if ev.id == ids.pause {
@@ -2254,7 +2298,7 @@ fn main() -> anyhow::Result<()> {
                     let next = q.borrow_mut().pop_front();
                     if let Some((url, o)) = next {
                         let more = q.borrow().len();
-                        show_confirm(u, &m, url, o, more, &cur, ar);
+                        show_confirm(u, &m, url, o, more, &cur);
                     }
                 }
             }
@@ -2276,7 +2320,7 @@ fn main() -> anyhow::Result<()> {
                                 open_window(&ctx, &slot);
                                 if let Some((u, _)) = slot.borrow().as_ref() {
                                     if !u.get_grab_open() {
-                                        u.set_grab_status(format!("{} {}", links.len(), ("links copied. Press Download all to start them").to_string()).into());
+                                        u.set_grab_status(format!("{} {}", links.len(), ("links copied. Press Queue all to start them").to_string()).into());
                                         u.set_grab_text(links.join("\n").into());
                                         u.set_grab_open(true);
                                         bring_front(u);
@@ -2322,16 +2366,18 @@ fn main() -> anyhow::Result<()> {
             let searching = !sq.is_empty() && !sq.starts_with("http") && !sq.starts_with("magnet:");
             let qlist = m.queues();
             let multi_q = qlist.len() > 1;
-            let qnames: HashMap<i64, String> = qlist.iter().map(|q| (q.id, qname(q.id, &q.name, ar))).collect();
+            let qnames: HashMap<i64, String> = qlist.iter().map(|q| (q.id, qname(q.id, &q.name))).collect();
             let mut sp = speeds.borrow_mut();
             let mut total_speed = 0.0f64;
             let mut total_done = 0.0f64;
             let mut remaining = 0.0f64;
             let mut active = 0;
             let (mut n_all, mut n_busy, mut n_done, mut n_paused, mut n_paused_only) = (0, 0, 0, 0, 0);
+            let mut n_failed = 0;
             let mut n_trash = 0;
             let (mut n_http, mut n_torrent, mut n_video, mut n_gallery) = (0, 0, 0, 0);
             let mut new_done = false;
+            let mut new_failed = false;
             let mut new_done_ids: Vec<i64> = Vec::new();
             let mut new_done_names: Vec<String> = Vec::new();
             let mut rows: Vec<Row> = Vec::new();
@@ -2365,6 +2411,9 @@ fn main() -> anyhow::Result<()> {
                     e.1 = now;
                 }
                 let spd = if st == DOWNLOADING { e.2 } else { 0.0 };
+                if st != FAILED {
+                    failed_seen.remove(&it.id); // retried: a second failure is a new one
+                }
                 if st != COMPLETED {
                     done_seen.remove(&it.id); // downloaded again later: it counts as a new finish
                 } else if trashed {
@@ -2387,7 +2436,12 @@ fn main() -> anyhow::Result<()> {
                         n_paused += 1;
                         n_paused_only += 1;
                     }
-                    FAILED => n_paused += 1,
+                    FAILED => {
+                        n_failed += 1;
+                        if failed_seen.insert(it.id) && seen_init {
+                            new_failed = true;
+                        }
+                    }
                     _ => n_busy += 1,
                 }
                 }
@@ -2415,13 +2469,11 @@ fn main() -> anyhow::Result<()> {
                 // torrent has uploaded. It used to reuse the speed/eta string, which is why an HTTP
                 // row showed its own speed and progress in that column. Any other row leaves it blank.
                 let info = if it.torrent {
-                    format!(
-                        "{}S / {}P  ·  {} {}",
-                        it.seeds.load(Relaxed),
-                        it.peers.load(Relaxed),
-                        ("up").to_string(),
-                        fmt_size(it.uploaded.load(Relaxed) as f64)
-                    )
+                    // Compact on purpose: the wide layout's Peers cell is 143px and this must never
+                    // elide at that width, so no double spaces, no spaces around the slash, and a
+                    // whole number drops its ".0" (240.0 MB -> 240 MB).
+                    let up = fmt_size(it.uploaded.load(Relaxed) as f64).replace(".0 ", " ");
+                    format!("{}S/{}P · {} {}", it.seeds.load(Relaxed), it.peers.load(Relaxed), ("up").to_string(), up)
                 } else {
                     String::new()
                 };
@@ -2457,7 +2509,10 @@ fn main() -> anyhow::Result<()> {
                         && match fsel {
                             1 => matches!(st, QUEUED | DOWNLOADING | ASSEMBLING),
                             2 => st == COMPLETED,
-                            3 => matches!(st, PAUSED | FAILED),
+                            3 => st == PAUSED,
+                            // failed downloads keep their own view, so the Paused count and heading
+                            // never cover something that broke
+                            10 => st == FAILED,
                             // the type filters, through the same classification the counters use
                             5 => ttype_of(it.torrent, it.gallery, it.media) == 1,
                             7 => ttype_of(it.torrent, it.gallery, it.media) == 3,
@@ -2490,7 +2545,7 @@ fn main() -> anyhow::Result<()> {
                 let c_eta = if st == DOWNLOADING && spd > 1.0 && size > done { fmt_clock((size - done) / spd) } else { "-".to_string() };
                 let c_rem = if size > 0.0 { fmt_size((size - done).max(0.0)) } else { "?".to_string() };
                 // the Completed column: the stored finish time, and nothing at all for any other state
-                let c_fin = if st == COMPLETED { engine::done_text(it.done_at(), ar) } else { String::new() };
+                let c_fin = if st == COMPLETED { engine::done_text(it.done_at()) } else { String::new() };
                 rows.push(Row {
                     id: it.id as i32,
                     name: it.name().into(),
@@ -2513,8 +2568,8 @@ fn main() -> anyhow::Result<()> {
                     remaining: c_rem.into(),
                     sizes: size_txt.clone().into(),
                     limit_kb: it.limit_kb.load(Relaxed) as i32,
-                    limit_text: limit_label(it.limit_kb.load(Relaxed), ar).into(),
-                    sched: sched_text(&it, ar).into(),
+                    limit_text: limit_label(it.limit_kb.load(Relaxed)).into(),
+                    sched: sched_text(&it).into(),
                     finished: c_fin.into(),
                     host: host_of(&it.url).into(),
                 });
@@ -2530,7 +2585,7 @@ fn main() -> anyhow::Result<()> {
                     match m.get(*id) {
                         Some(it) => {
                             let spd = if it.status() == DOWNLOADING { sp.get(id).map(|e| e.2).unwrap_or(0.0) } else { 0.0 };
-                            fill_progress(w, &it, spd, ar);
+                            fill_progress(w, &it, spd);
                         }
                         None => {
                             let _ = w.hide();
@@ -2554,7 +2609,7 @@ fn main() -> anyhow::Result<()> {
                     }
                     1 => {
                         if !pv_wins.contains_key(&pv.id) {
-                            if let Some(w) = open_bt_preview(&m, &pv, ar, accent.get(), dark.get()) {
+                            if let Some(w) = open_bt_preview(&m, &pv, accent.get(), dark.get()) {
                                 pv_wins.insert(pv.id, w);
                             }
                         }
@@ -2607,7 +2662,7 @@ fn main() -> anyhow::Result<()> {
                 while let Some(id) = done_q.pop_front() {
                     if let Some(it) = m.get(id) {
                         if it.status() == COMPLETED && !it.trashed.load(Relaxed) {
-                            done_win = open_done(&it, ar, done_q.len(), accent.get(), dark.get());
+                            done_win = open_done(&it, done_q.len(), accent.get(), dark.get());
                             break;
                         }
                     }
@@ -2652,12 +2707,11 @@ fn main() -> anyhow::Result<()> {
                 }
             }
 
-            if ar != last_ar || (entries != last_entries && now.duration_since(last_rebuild) > Duration::from_secs(3)) {
-                if let Ok(n) = rebuild_menu(&tray, &entries, ar) {
+            if entries != last_entries && now.duration_since(last_rebuild) > Duration::from_secs(3) {
+                if let Ok(n) = rebuild_menu(&tray, &entries) {
                     ids = n;
                     last_entries = entries;
                     last_rebuild = now;
-                    last_ar = ar;
                 }
             }
 
@@ -2698,6 +2752,7 @@ fn main() -> anyhow::Result<()> {
                 u.set_count_active(n_busy);
                 u.set_count_done(n_done);
                 u.set_count_paused(n_paused);
+                u.set_count_failed(n_failed);
                 u.set_count_trash(n_trash);
                 let tt = u.get_toast().to_string();
                 if !tt.is_empty() {
@@ -2724,7 +2779,9 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             // everything finished (not just paused by the user) -> run the chosen action once
-            if n_busy == 0 && was_busy && n_paused_only == 0 {
+            // a download that broke is not a download that finished: Exit / Sleep / Shut down
+            // must not run because the last thing running failed
+            if n_busy == 0 && was_busy && n_paused_only == 0 && !new_failed {
                 run_finish(finish_on.get());
             }
             was_busy = n_busy > 0;
