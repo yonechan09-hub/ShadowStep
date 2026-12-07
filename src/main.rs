@@ -857,10 +857,11 @@ fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64) {
     let action = match st {
         DOWNLOADING | QUEUED => "Pause",
         COMPLETED => "Open",
-        ASSEMBLING => "...",
+        ASSEMBLING => "Assembling",
         _ => "Resume",
     };
     w.set_action(action.into());
+    w.set_assembling(st == ASSEMBLING);
     w.set_kind(kind);
 }
 

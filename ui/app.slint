@@ -248,11 +248,14 @@ component SolidBtn inherits Rectangle {
     in property <image> icon;
     in property <bool> has-icon: false;
     in property <length> h: 32px;
+    // Slint has no built-in enabled on a Rectangle, so the component carries its own
+    in property <bool> enabled: true;
     callback clicked();
     height: root.h;
     width: Math.max(96px, tx.preferred-width + (root.has-icon ? 54px : 32px));
     border-radius: Tokens.r-pill;
-    background: ta.has-hover ? Tokens.ind-hi : Tokens.ind;
+    // a disabled SolidBtn still says what it is; it just stops being a button
+    background: !root.enabled ? Tokens.pill : (ta.has-hover ? Tokens.ind-hi : Tokens.ind);
     HorizontalLayout {
         spacing: 6px;
         padding-left: 16px;
@@ -261,7 +264,7 @@ component SolidBtn inherits Rectangle {
         if root.has-icon : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: Tokens.on-ind; } }
         tx := Text {
             text: root.label;
-            color: Tokens.on-ind;
+            color: root.enabled ? Tokens.on-ind : Tokens.muted;
             font-size: 13px;
             font-weight: 600;
             horizontal-alignment: center;
@@ -270,7 +273,7 @@ component SolidBtn inherits Rectangle {
             overflow: elide;
         }
     }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 // Choice pill (the segmented choices in Settings and the confirm dialogs)
@@ -1257,6 +1260,9 @@ export component ProgressWindow inherits Window {
     in property <string> save-to;
     in property <string> action;
     in property <int> kind;
+    // the engine is finishing the file (joining parts, unpacking): there is nothing to pause and
+    // nothing to open yet, so the primary button is shown disabled with a word on it
+    in property <bool> assembling: false;
     // a download that is no longer running has nothing to pause or cancel: its row is Open / folder / Close
     property <bool> finished: root.kind == 2 || root.kind == 3;
     in property <bool> is-torrent: false;
@@ -1365,7 +1371,7 @@ export component ProgressWindow inherits Window {
         // running: pause/resume, the folder, the speed limit, cancel, hide
         if !root.finished : HorizontalLayout {
             spacing: 8px;
-            SolidBtn { label: root.action; clicked => { root.toggle(); } }
+            SolidBtn { label: root.action; enabled: !root.assembling; clicked => { root.toggle(); } }
             GhostBtn { label: "Open folder"; clicked => { root.open-folder(); } }
             GhostBtn { label: "Speed limit"; clicked => { root.limit-open(); } }
             Rectangle { horizontal-stretch: 1; }
@@ -1376,7 +1382,7 @@ export component ProgressWindow inherits Window {
         if root.finished : HorizontalLayout {
             spacing: 8px;
             SolidBtn { label: root.kind == 2 ? "Open" : "Retry"; clicked => { root.toggle(); } }
-            GhostBtn { label: root.kind == 2 ? "Open folder location" : "Open folder"; clicked => { root.open-folder(); } }
+            GhostBtn { label: "Open folder"; clicked => { root.open-folder(); } }
             Rectangle { horizontal-stretch: 1; }
             GhostBtn { label: "Close"; clicked => { root.hide-window(); } }
         }
@@ -3046,7 +3052,7 @@ export component MainWindow inherits Window {
                     spacing: 6px;
                     Text { text: "Link"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
                     urlf := Field { text <=> root.dlg-url; placeholder: "https://... or magnet:?xt=..."; }
-                    Text { text: "File name"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
+                    Text { text: root.dlg-label; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
                     Field { text <=> root.dlg-name; placeholder: root.dlg-media ? ("The name is taken automatically") : ""; enabled: !root.dlg-media; }
                     Text { text: "Save to"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
                     HorizontalLayout {
