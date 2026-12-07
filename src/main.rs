@@ -160,6 +160,7 @@ struct Settings {
     vq: i32,
     lang_ar: bool,
     accent: i32,
+    theme: i32,
     bt_peers: i32,
     done_win: bool,
     toast: bool,
@@ -200,6 +201,7 @@ fn load_settings(dir: &Path) -> Settings {
         vq: n("vq", 0).clamp(0, 4) as i32,
         lang_ar: false,
         accent: n("accent", 0).clamp(0, 5) as i32,
+        theme: n("theme", 1).clamp(1, 2) as i32,
         bt_peers: n("bt_peers", 150).clamp(10, 500) as i32,
         done_win: v.get("done_win").and_then(|x| x.as_bool()).unwrap_or(true),
         toast: v.get("toast").and_then(|x| x.as_bool()).unwrap_or(true),
@@ -227,6 +229,8 @@ fn push_settings(u: &MainWindow, s: &Settings, default_dir: &Path, tmp_default: 
     u.set_opt_vq(s.vq);
     u.set_accent_kind(s.accent);
     u.set_accent_saved(s.accent);
+    u.set_theme_pref(s.theme);
+    u.set_dark_mode(s.theme == 2);
     u.set_bt_peers(s.bt_peers);
     u.set_opt_donewin(s.done_win);
     u.set_opt_toast(s.toast);
@@ -293,6 +297,7 @@ fn save_settings(dir: &Path, u: &MainWindow) {
         "vq": u.get_opt_vq(),
         "lang": "en",
         "accent": u.get_accent_kind(),
+        "theme": u.get_theme_pref(),
         "bt_peers": u.get_bt_peers(),
         "done_win": u.get_opt_donewin(),
         "toast": u.get_opt_toast(),
@@ -1184,6 +1189,13 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             st.dismissed.store(true, Relaxed);
             if let Some(u) = w.upgrade() {
                 u.set_upd_show(false);
+            }
+        });
+        let d = ctx.appdata.clone();
+        let w = ui.as_weak();
+        ui.on_theme_changed(move |_| {
+            if let Some(u) = w.upgrade() {
+                save_settings(&d, &u);
             }
         });
         let st = ctx.upd.clone();
