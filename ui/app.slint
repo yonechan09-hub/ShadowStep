@@ -1507,8 +1507,9 @@ component ColGrip inherits Rectangle {
     callback finish();
     width: 11px;
     background: transparent;
+    // sits exactly on the column's own 1px rule, so an idle grip changes nothing on screen
     Rectangle {
-        x: 5px;
+        x: 4px;
         y: 6px;
         width: 1px;
         height: parent.height - 12px;
