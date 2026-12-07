@@ -1038,6 +1038,13 @@ component TypeTag inherits Text {
 component TRow inherits Rectangle {
     in property <Row> r;
     in property <bool> narrow: false;
+    // the header's column widths, so a row always lines up with the header it sits under
+    in property <length> cw-name: 170px;
+    in property <length> cw-status: 200px;
+    in property <length> cw-speed: 150px;
+    in property <length> cw-size: 142px;
+    in property <length> cw-peers: 143px;
+    in property <length> cw-eta: 150px;
     in property <bool> selected: false;
     callback pick();
     callback toggle();
@@ -1079,7 +1086,7 @@ component TRow inherits Rectangle {
         // Name
         HorizontalLayout {
             horizontal-stretch: 1;
-            min-width: 170px;
+            min-width: root.narrow ? 110px : root.cw-name;
             spacing: 10px;
             TypeTag { ext: root.r.torrent ? "P2P" : root.r.ext; fg: root.bfg; }
             Text {
@@ -1096,7 +1103,7 @@ component TRow inherits Rectangle {
 
         // Status / Progress
         HorizontalLayout {
-            width: root.narrow ? 150px : 200px;
+            width: root.narrow ? 150px : root.cw-status;
             padding-left: 12px;
             spacing: 8px;
             if root.done : Text { text: "Completed"; color: Tokens.em-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
@@ -1130,7 +1137,7 @@ component TRow inherits Rectangle {
 
         // Speed
         HorizontalLayout {
-            width: root.narrow ? 100px : 150px;
+            width: root.narrow ? 100px : root.cw-speed;
             padding-left: 12px;
             Text {
                 text: root.live && !root.stalled ? root.r.speed + " " + root.r.unit : "—";
@@ -1147,7 +1154,7 @@ component TRow inherits Rectangle {
 
         // Size
         HorizontalLayout {
-            width: root.narrow ? 96px : 142px;
+            width: root.narrow ? 96px : root.cw-size;
             padding-left: 12px;
             Text { text: root.r.sizes; color: Tokens.txt2; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
@@ -1155,7 +1162,7 @@ component TRow inherits Rectangle {
 
         // Peers / Quality
         HorizontalLayout {
-            width: root.narrow ? 0px : 143px;
+            width: root.narrow ? 0px : root.cw-peers;
             visible: !root.narrow;
             padding-left: 12px;
             Text { text: root.r.info; color: Tokens.txt2; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
@@ -1164,7 +1171,7 @@ component TRow inherits Rectangle {
 
         // ETA
         HorizontalLayout {
-            width: root.narrow ? 0px : 150px;
+            width: root.narrow ? 0px : root.cw-eta;
             visible: !root.narrow;
             padding-left: 12px;
             Text { text: root.live && root.r.eta != "-" ? root.r.eta : "—"; color: Tokens.txt2; font-family: "JetBrains Mono"; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
@@ -1491,6 +1498,32 @@ export component TorrentFilesWindow inherits Window {
     }
 }
 
+// The line between two column headers. It looks like the 1px rule it sits on, but it is an
+// 11px grab strip: drag it sideways and the column on its left grows while the one on its right shrinks.
+component ColGrip inherits Rectangle {
+    in property <bool> active: false;
+    callback start(length);
+    callback move-to(length);
+    callback finish();
+    width: 11px;
+    background: transparent;
+    Rectangle {
+        x: 5px;
+        y: 6px;
+        width: 1px;
+        height: parent.height - 12px;
+        background: root.active || g.has-hover ? Tokens.ind : Tokens.line;
+    }
+    g := TouchArea {
+        mouse-cursor: col-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.start(self.absolute-position.x + self.mouse-x); }
+            if (e.kind == PointerEventKind.up) { root.finish(); }
+        }
+        moved => { if (self.pressed) { root.move-to(self.absolute-position.x + self.mouse-x); } }
+    }
+}
+
 export component MainWindow inherits Window {
     in-out property <string> ui-font: "Manrope";
     default-font-family: root.ui-font;
@@ -1625,6 +1658,52 @@ export component MainWindow inherits Window {
     in-out property <string> limit-edit-num: "";
     in-out property <bool> limit-edit-mb: true;
     property <bool> narrow: root.width < 1100px;
+    // the download table's columns: the user drags the line between two headers to resize them.
+    // cw-name is the floor of the Name column, which takes whatever width is left over.
+    in-out property <length> cw-name: 170px;
+    in-out property <length> cw-status: 200px;
+    in-out property <length> cw-speed: 150px;
+    in-out property <length> cw-size: 142px;
+    in-out property <length> cw-peers: 143px;
+    in-out property <length> cw-eta: 150px;
+    property <int> drag-i: -1;   // which divider is being dragged, -1 for none
+    property <length> drag-x: 0px;  // pointer x of the last move, so a drag is a sum of small deltas
+    property <length> drag-tmp: 0px;
+    callback cols-changed();
+
+    function clamp-len(v: length, lo: length, hi: length) -> length {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    // One divider dragged sideways by d. i=0 is the Name line: Name is the column that stretches,
+    // so its line resizes Status and the Name floor follows, and the line stays under the pointer.
+    // The other lines move both of their neighbours, so the table keeps its total width.
+    function drag-cols(i: int, d: length) {
+        if (i == 0) {
+            root.cw-name = root.clamp-len(root.cw-name + d, 120px, 900px);
+            root.cw-status = root.clamp-len(root.cw-status - d, 110px, 520px);
+        }
+        if (i == 1) {
+            root.drag-tmp = root.clamp-len(root.cw-status + d, 110px, root.cw-status + root.cw-speed - 110px);
+            root.cw-speed = root.cw-speed - (root.drag-tmp - root.cw-status);
+            root.cw-status = root.drag-tmp;
+        }
+        if (i == 2) {
+            root.drag-tmp = root.clamp-len(root.cw-speed + d, 110px, root.cw-speed + root.cw-size - 110px);
+            root.cw-size = root.cw-size - (root.drag-tmp - root.cw-speed);
+            root.cw-speed = root.drag-tmp;
+        }
+        if (i == 3) {
+            root.drag-tmp = root.clamp-len(root.cw-size + d, 110px, root.cw-size + root.cw-peers - 110px);
+            root.cw-peers = root.cw-peers - (root.drag-tmp - root.cw-size);
+            root.cw-size = root.drag-tmp;
+        }
+        if (i == 4) {
+            root.drag-tmp = root.clamp-len(root.cw-peers + d, 110px, root.cw-peers + root.cw-eta - 110px);
+            root.cw-eta = root.cw-eta - (root.drag-tmp - root.cw-peers);
+            root.cw-peers = root.drag-tmp;
+        }
+    }
     in property <[QueueRow]> queues;
     in property <string> queue-name: "All queues";
     in-out property <string> toast;
@@ -2188,41 +2267,101 @@ export component MainWindow inherits Window {
                                     padding-left: 12px;
                                     padding-right: 12px;
                                     spacing: 0px;
-                                    HorizontalLayout {
+                                    hname := HorizontalLayout {
                                         horizontal-stretch: 1;
-                                        min-width: root.narrow ? 110px : 170px;
+                                        min-width: root.narrow ? 110px : root.cw-name;
                                         Text { text: "Name"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
-                                    HorizontalLayout {
-                                        width: root.narrow ? 150px : 200px;
+                                    hstatus := HorizontalLayout {
+                                        width: root.narrow ? 150px : root.cw-status;
                                         padding-left: 12px;
                                         Text { text: "Status / Progress"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
-                                    HorizontalLayout {
-                                        width: root.narrow ? 100px : 150px;
+                                    hspeed := HorizontalLayout {
+                                        width: root.narrow ? 100px : root.cw-speed;
                                         padding-left: 12px;
                                         Text { text: "Speed"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
-                                    HorizontalLayout {
-                                        width: root.narrow ? 96px : 142px;
+                                    hsize := HorizontalLayout {
+                                        width: root.narrow ? 96px : root.cw-size;
                                         padding-left: 12px;
                                         Text { text: "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
-                                    if !root.narrow : HorizontalLayout {
-                                        width: 143px;
+                                    hpeers := HorizontalLayout {
+                                        width: root.narrow ? 0px : root.cw-peers;
+                                        visible: !root.narrow;
                                         padding-left: 12px;
                                         Text { text: "Peers / Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
-                                    if !root.narrow : HorizontalLayout {
-                                        width: 150px;
+                                    heta := HorizontalLayout {
+                                        width: root.narrow ? 0px : root.cw-eta;
+                                        visible: !root.narrow;
                                         padding-left: 12px;
                                         Text { text: "ETA"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                     }
+                                }
+
+                                // the dividers themselves: 11px of grab strip on each column line.
+                                // Only in the wide layout - the narrow one hides two of the columns.
+                                if !root.narrow : ColGrip {
+                                    x: hname.x + hname.width - 5px;
+                                    y: 0px;
+                                    height: parent.height;
+                                    active: root.drag-i == 0;
+                                    start(abs) => { root.drag-i = 0; root.drag-x = abs; }
+                                    move-to(abs) => {
+                                        if (root.drag-i == 0) { root.drag-cols(0, abs - root.drag-x); root.drag-x = abs; }
+                                    }
+                                    finish => { if (root.drag-i == 0) { root.drag-i = -1; root.cols-changed(); } }
+                                }
+                                if !root.narrow : ColGrip {
+                                    x: hstatus.x + hstatus.width - 5px;
+                                    y: 0px;
+                                    height: parent.height;
+                                    active: root.drag-i == 1;
+                                    start(abs) => { root.drag-i = 1; root.drag-x = abs; }
+                                    move-to(abs) => {
+                                        if (root.drag-i == 1) { root.drag-cols(1, abs - root.drag-x); root.drag-x = abs; }
+                                    }
+                                    finish => { if (root.drag-i == 1) { root.drag-i = -1; root.cols-changed(); } }
+                                }
+                                if !root.narrow : ColGrip {
+                                    x: hspeed.x + hspeed.width - 5px;
+                                    y: 0px;
+                                    height: parent.height;
+                                    active: root.drag-i == 2;
+                                    start(abs) => { root.drag-i = 2; root.drag-x = abs; }
+                                    move-to(abs) => {
+                                        if (root.drag-i == 2) { root.drag-cols(2, abs - root.drag-x); root.drag-x = abs; }
+                                    }
+                                    finish => { if (root.drag-i == 2) { root.drag-i = -1; root.cols-changed(); } }
+                                }
+                                if !root.narrow : ColGrip {
+                                    x: hsize.x + hsize.width - 5px;
+                                    y: 0px;
+                                    height: parent.height;
+                                    active: root.drag-i == 3;
+                                    start(abs) => { root.drag-i = 3; root.drag-x = abs; }
+                                    move-to(abs) => {
+                                        if (root.drag-i == 3) { root.drag-cols(3, abs - root.drag-x); root.drag-x = abs; }
+                                    }
+                                    finish => { if (root.drag-i == 3) { root.drag-i = -1; root.cols-changed(); } }
+                                }
+                                if !root.narrow : ColGrip {
+                                    x: hpeers.x + hpeers.width - 5px;
+                                    y: 0px;
+                                    height: parent.height;
+                                    active: root.drag-i == 4;
+                                    start(abs) => { root.drag-i = 4; root.drag-x = abs; }
+                                    move-to(abs) => {
+                                        if (root.drag-i == 4) { root.drag-cols(4, abs - root.drag-x); root.drag-x = abs; }
+                                    }
+                                    finish => { if (root.drag-i == 4) { root.drag-i = -1; root.cols-changed(); } }
                                 }
                             }
 
@@ -2257,6 +2396,12 @@ export component MainWindow inherits Window {
                                         TRow {
                                             r: r;
                                             narrow: root.narrow;
+                                            cw-name: root.cw-name;
+                                            cw-status: root.cw-status;
+                                            cw-speed: root.cw-speed;
+                                            cw-size: root.cw-size;
+                                            cw-peers: root.cw-peers;
+                                            cw-eta: root.cw-eta;
                                             selected: root.sel-id == r.id;
                                             pick => { root.sel-id = r.id; root.sel-index = i; }
                                             toggle => { root.toggle(r.id); }

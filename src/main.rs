@@ -167,6 +167,8 @@ struct Settings {
     bt_ask: bool,
     sched_start: String,
     sched_stop: String,
+    // the download table's column widths, as "name,status,speed,size,peers,eta"
+    cols: String,
 }
 
 fn load_settings(dir: &Path) -> Settings {
@@ -208,6 +210,7 @@ fn load_settings(dir: &Path) -> Settings {
         bt_ask: v.get("bt_ask").and_then(|x| x.as_bool()).unwrap_or(true),
         sched_start: v.get("sched_start").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         sched_stop: v.get("sched_stop").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        cols: v.get("cols").and_then(|x| x.as_str()).unwrap_or("").to_string(),
     }
 }
 
@@ -237,6 +240,53 @@ fn push_settings(u: &MainWindow, s: &Settings, default_dir: &Path, tmp_default: 
     u.set_opt_btask(s.bt_ask);
     u.set_sched_start(s.sched_start.clone().into());
     u.set_sched_stop(s.sched_stop.clone().into());
+    apply_cols(u, &s.cols);
+}
+
+/// The column widths of the download table. Stored as "name,status,speed,size,peers,eta" in
+/// logical pixels; anything missing or out of range falls back to the default for that column.
+fn apply_cols(u: &MainWindow, spec: &str) {
+    let mut w = [170.0f32, 200.0, 150.0, 142.0, 143.0, 150.0];
+    for (i, part) in spec.split(',').take(6).enumerate() {
+        if let Ok(v) = part.trim().parse::<f32>() {
+            if (110.0..=900.0).contains(&v) {
+                w[i] = v;
+            }
+        }
+    }
+    u.set_cw_name(w[0]);
+    u.set_cw_status(w[1]);
+    u.set_cw_speed(w[2]);
+    u.set_cw_size(w[3]);
+    u.set_cw_peers(w[4]);
+    u.set_cw_eta(w[5]);
+}
+
+fn cols_spec(u: &MainWindow) -> String {
+    format!(
+        "{},{},{},{},{},{}",
+        u.get_cw_name().round() as i32,
+        u.get_cw_status().round() as i32,
+        u.get_cw_speed().round() as i32,
+        u.get_cw_size().round() as i32,
+        u.get_cw_peers().round() as i32,
+        u.get_cw_eta().round() as i32
+    )
+}
+
+/// A drag writes the column widths and nothing else: the Settings window may be open with fields
+/// the user has not saved yet, and those must not be committed by dragging a divider.
+fn save_cols(dir: &Path, u: &MainWindow) {
+    let p = dir.join("settings.json");
+    let mut j: serde_json::Value = std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !j.is_object() {
+        j = serde_json::json!({});
+    }
+    j["cols"] = serde_json::Value::String(cols_spec(u));
+    let _ = std::fs::write(p, j.to_string());
 }
 
 fn apply_settings(m: &Arc<Manager>, u: &MainWindow) {
@@ -304,6 +354,7 @@ fn save_settings(dir: &Path, u: &MainWindow) {
         "bt_ask": u.get_opt_btask(),
         "sched_start": u.get_sched_start().trim().to_string(),
         "sched_stop": u.get_sched_stop().trim().to_string(),
+        "cols": cols_spec(u),
     });
     // the update-check switch is written by the update bar, not by this window: keep whatever it says
     let p = dir.join("settings.json");
@@ -1899,6 +1950,17 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 _ => {}
             }
             EventResult::Propagate
+        });
+    }
+
+    // ---- column widths: the end of a drag on a header divider writes the settings file
+    {
+        let d = ctx.appdata.clone();
+        let w = ui.as_weak();
+        ui.on_cols_changed(move || {
+            if let Some(u) = w.upgrade() {
+                save_cols(&d, &u);
+            }
         });
     }
 
