@@ -1897,7 +1897,14 @@ export component MainWindow inherits Window {
                     padding-right: 4px;
                     VerticalLayout {
                         alignment: center;
-                        Image { source: @image-url("../assets/mark.png"); width: 28px; height: 28px; image-fit: contain; }
+                        // the mark's accent half, tinted from the one accent token at draw time:
+                        // no per-accent asset, nothing kept between frames
+                        Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            Image { x: 0px; y: 0px; width: 28px; height: 28px; image-fit: contain; source: @image-url("../assets/mark.png"); }
+                            Image { x: 0px; y: 0px; width: 28px; height: 28px; image-fit: contain; source: @image-url("../assets/mark-accent.png"); colorize: Tokens.ind; }
+                        }
                     }
                     Text {
                         text: "Shadowstep";
@@ -2709,7 +2716,12 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 14px;
                     alignment: start;
-                    Image { source: @image-url("../assets/logo.png"); width: 44px; height: 44px; }
+                    Rectangle {
+                        width: 44px;
+                        height: 44px;
+                        Image { x: 0px; y: 0px; width: 44px; height: 44px; source: @image-url("../assets/logo.png"); }
+                        Image { x: 0px; y: 0px; width: 44px; height: 44px; source: @image-url("../assets/logo-accent.png"); colorize: Tokens.ind; }
+                    }
                     VerticalLayout {
                         alignment: center;
                         Text { text: "ShadowStep"; color: Tokens.txt; font-size: 18px; font-weight: 700; }
