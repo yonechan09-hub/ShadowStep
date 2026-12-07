@@ -2003,7 +2003,9 @@ export component MainWindow inherits Window {
                 // a newer release: a badge in the bar itself, no banner and no window
                 if root.upd-show : Rectangle {
                     height: 30px;
-                    width: Math.max(44px, ubl.preferred-width + 50px);
+                    // the width is the content itself: padding 11 + arrow 14 + spacing 7 + word +
+                    // padding 11, with the same 22 on both sides, and no guessed extra
+                    width: Math.max(44px, ubl.preferred-width + 43px);
                     border-radius: 15px;
                     background: ubh.has-hover && !root.upd-busy ? Tokens.ind : Tokens.ind-soft;
                     border-width: 1px;
@@ -2011,12 +2013,14 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         alignment: center;
                         padding-left: 11px;
-                        padding-right: 13px;
+                        padding-right: 11px;
                         spacing: 7px;
                         Rectangle {
                             width: 14px;
                             height: 14px;
-                            Image { source: Icons.download; colorize: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; width: 14px; height: 14px; image-fit: contain; }
+                            // the arrow sits one pixel high against the word: a 12px line's optical
+                            // centre is above its box centre, so the glyph box alone reads low
+                            Image { x: 0px; y: -1px; source: Icons.download; colorize: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; width: 14px; height: 14px; image-fit: contain; }
                         }
                         ubl := Text { text: root.upd-busy ? "Downloading..." : root.upd-text; color: root.upd-busy ? Tokens.txt2 : Tokens.ind-text; font-size: 12px; font-weight: 700; vertical-alignment: center; }
                     }
@@ -2619,6 +2623,13 @@ export component MainWindow inherits Window {
 
     // ======================= OVERLAYS =======================
 
+    // the field takes focus the moment the panel opens, so a paste lands without a click
+    changed grab-open => {
+        if (root.grab-open) {
+            grab-in.focus();
+        }
+    }
+
     // ---------- Batch URL queue (the Grab Link panel) ----------
     Rectangle {
         x: 0px;
@@ -2627,7 +2638,7 @@ export component MainWindow inherits Window {
         height: root.height;
         visible: root.grab-open;
         background: Tokens.scrim;
-        TouchArea { }
+        TouchArea { clicked => { root.grab-open = false; } }
         Rectangle {
             width: 560px;
             height: 430px;
@@ -2676,6 +2687,9 @@ export component MainWindow inherits Window {
                     }
                 }
                 Text { text: root.grab-status; color: Tokens.ind-text; font-size: 12px; }
+                // Two rows, because seven buttons never fit one line inside a 560px panel: the
+                // sources stay on the first line, the actions on the second. Nothing shrinks, nothing
+                // is clipped, and the row is fixed-height so the panel keeps its proportions.
                 HorizontalLayout {
                     spacing: 6px;
                     GhostBtn { label: "Paste"; h: 28px; clicked => { root.grab-paste(); } }
@@ -2684,6 +2698,10 @@ export component MainWindow inherits Window {
                     GhostBtn { label: "Torrent file"; h: 28px; clicked => { root.grab-torrent-file(); } }
                     Rectangle { horizontal-stretch: 1; }
                     GhostBtn { label: "Clear"; h: 28px; clicked => { root.grab-text = ""; root.grab-status = ""; } }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle { horizontal-stretch: 1; }
                     GhostBtn { label: "Cancel"; h: 28px; clicked => { root.grab-open = false; } }
                     SolidBtn { label: "Queue all"; clicked => { root.grab-download(root.grab-text); } }
                 }

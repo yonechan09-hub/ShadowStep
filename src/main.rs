@@ -710,7 +710,7 @@ fn handle_dropped(
         }
     } else {
         dbg_log(&format!("drop: {} links, opening the list", links.len()));
-        u.set_grab_status(format!("{} {}", links.len(), ("links found in the file. Press Download all to start them").to_string()).into());
+        u.set_grab_status(format!("{} {}", links.len(), ("links found in the file. Press Queue all to start them").to_string()).into());
         u.set_grab_text(links.join("\n").into());
         u.set_grab_open(true);
     }
@@ -2276,7 +2276,7 @@ fn main() -> anyhow::Result<()> {
                                 open_window(&ctx, &slot);
                                 if let Some((u, _)) = slot.borrow().as_ref() {
                                     if !u.get_grab_open() {
-                                        u.set_grab_status(format!("{} {}", links.len(), ("links copied. Press Download all to start them").to_string()).into());
+                                        u.set_grab_status(format!("{} {}", links.len(), ("links copied. Press Queue all to start them").to_string()).into());
                                         u.set_grab_text(links.join("\n").into());
                                         u.set_grab_open(true);
                                         bring_front(u);
