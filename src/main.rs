@@ -829,14 +829,16 @@ fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64, ar: bool) {
         let (sd, pr) = if st == DOWNLOADING { (it.seeds.load(Relaxed), it.peers.load(Relaxed)) } else { (0, 0) };
         let upt = it.uploaded.load(Relaxed) as f64;
         let ratio = if done > 0.0 { upt / done } else { 0.0 };
-        // no arrow glyph here: the embedded fonts have none, so it would render as a blank gap
-        w.set_seeds_text(format!("{} {}  ·  {} {}  ·  {} {}  ·  {} {:.2}", ("Seeds").to_string(), sd, ("Peers").to_string(), pr, ("up").to_string(), fmt_size(upt), ("ratio").to_string(), ratio).into());
+        // two labelled rows, so a label never contradicts its value (no arrow glyph: the embedded
+        // fonts have none, it would render as a blank gap)
+        w.set_seeds_text(format!("{}S / {}P", sd, pr).into());
+        w.set_up_text(format!("{}  ·  {} {:.2}", fmt_size(upt), ("ratio").to_string(), ratio).into());
     }
     let size_txt = if size > 0.0 { fmt_size(size) } else { ("Unknown").to_string() };
     w.set_size_text(size_txt.into());
     w.set_done_text(format!("{}  ({}%)", fmt_size(done), (pct * 100.0) as u32).into());
-    w.set_speed_text(format!("{}/s", fmt_size(spd)).into());
-    let left = if st == DOWNLOADING && spd > 1.0 && size > done { fmt_eta((size - done) / spd) } else { "-".to_string() };
+    w.set_speed_text(if st == DOWNLOADING { format!("{}/s", fmt_size(spd)) } else { "—".to_string() }.into());
+    let left = if st == DOWNLOADING && spd > 1.0 && size > done { fmt_eta((size - done) / spd) } else { "—".to_string() };
     w.set_left_text(left.into());
     w.set_save_to(it.path().to_string_lossy().to_string().into());
     let action = match st {
@@ -2464,18 +2466,22 @@ fn main() -> anyhow::Result<()> {
                 if !show {
                     continue;
                 }
-                let ext: String = if it.torrent {
-                    "TOR".to_string()
-                } else if it.gallery {
-                    "IMG".to_string()
-                } else if it.media && st != COMPLETED {
-                    "VID".to_string()
-                } else {
+                // the tag is the file's own type on every row, torrent or not: the engine is readable
+                // from the Peers / Quality cell, it does not belong in the type tag
+                let ext: String = {
                     let nm = it.name();
-                    let guess = match nm.rsplit_once('.') {
-                        Some((_, e)) if !e.is_empty() && e.chars().count() <= 4 && e.chars().all(|c| c.is_ascii_alphanumeric()) => e.to_uppercase(),
-                        _ => "FILE".to_string(),
-                    };
+                    let low = nm.to_lowercase();
+                    // a double extension reads whole: something.tar.xz is TAR.XZ, not XZ
+                    let compound = [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.zstd", ".tar.lz4"];
+                    if let Some(sfx) = compound.iter().find(|x| low.ends_with(**x)) {
+                        sfx.trim_start_matches('.').to_uppercase()
+                    } else {
+                        match nm.rsplit_once('.') {
+                            Some((_, e)) if !e.is_empty() && e.chars().count() <= 4 && e.chars().all(|c| c.is_ascii_alphanumeric()) => e.to_uppercase(),
+                            _ => "FILE".to_string(),
+                        }
+                    }
+                };
                     guess
                 };
                 // values for the cards (active downloads); the list rows keep using `info`

@@ -1041,7 +1041,7 @@ component Switch inherits Rectangle {
 component TypeTag inherits Text {
     in property <string> ext;
     in property <color> fg: Tokens.ind;
-    width: 34px;
+    width: 46px;
     text: root.ext;
     color: root.fg;
     font-size: 10px;
@@ -1106,7 +1106,7 @@ component TRow inherits Rectangle {
             horizontal-stretch: 1;
             min-width: root.narrow ? 110px : root.cw-name;
             spacing: 10px;
-            TypeTag { ext: root.r.torrent ? "P2P" : root.r.ext; fg: root.bfg; }
+            TypeTag { ext: root.r.ext; fg: root.bfg; }
             Text {
                 text: root.r.name;
                 color: Tokens.txt;
@@ -1224,6 +1224,7 @@ export component ProgressWindow inherits Window {
     property <bool> finished: root.kind == 2 || root.kind == 3;
     in property <bool> is-torrent: false;
     in property <string> seeds-text;
+    in property <string> up-text;
     in property <string> lim-current: "";
     in-out property <bool> lim-open: false;
     in-out property <int> lim-kb: 0;
@@ -1315,7 +1316,8 @@ export component ProgressWindow inherits Window {
                         spacing: 2px;
                         InfoRow { label: "Speed"; value: root.speed-text; }
                         InfoRow { label: "Time left"; value: root.left-text; }
-                        if root.is-torrent : InfoRow { label: "Seeds"; value: root.seeds-text; }
+                        if root.is-torrent : InfoRow { label: "Seeds / Peers"; value: root.seeds-text; }
+                        if root.is-torrent : InfoRow { label: "Uploaded"; value: root.up-text; }
                     }
                 }
                 Rectangle { height: 1px; background: Tokens.line; }
@@ -3236,7 +3238,7 @@ export component MainWindow inherits Window {
                     Pill { label: "3"; hot: root.qs-parallel == 3; clicked => { root.qs-parallel = 3; } }
                     Pill { label: "5"; hot: root.qs-parallel == 5; clicked => { root.qs-parallel = 5; } }
                 }
-                Text { text: "With 1, the queue runs its downloads one after another. Use Priority + / - on a download to change the order."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
+                Text { text: "Downloads in this queue run one at a time, in order, and Priority + / - on a download changes that order."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 8px;
