@@ -589,7 +589,7 @@ fn sha256_file(p: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut f = std::fs::File::open(p)?;
     let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
+    let mut buf = vec![0u8; 256 << 10]; // 256 KB is enough to keep the disk busy; 1 MB was 768 KB of peak for nothing
     loop {
         let n = f.read(&mut buf)?;
         if n == 0 {
