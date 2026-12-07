@@ -1096,7 +1096,7 @@ component TRow inherits Rectangle {
 
         // Status / Progress
         HorizontalLayout {
-            width: 200px;
+            width: root.narrow ? 150px : 200px;
             padding-left: 12px;
             spacing: 8px;
             if root.done : Text { text: "Completed"; color: Tokens.em-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
@@ -1130,7 +1130,7 @@ component TRow inherits Rectangle {
 
         // Speed
         HorizontalLayout {
-            width: 150px;
+            width: root.narrow ? 100px : 150px;
             padding-left: 12px;
             Text {
                 text: root.live && !root.stalled ? root.r.speed + " " + root.r.unit : "—";
@@ -1147,7 +1147,7 @@ component TRow inherits Rectangle {
 
         // Size
         HorizontalLayout {
-            width: 142px;
+            width: root.narrow ? 96px : 142px;
             padding-left: 12px;
             Text { text: root.r.sizes; color: Tokens.txt2; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
@@ -2043,7 +2043,9 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // action toolbar
+                    // action toolbar - one row when there is space, two when the window is narrow
+                    VerticalLayout {
+                        spacing: 7px;
                     HorizontalLayout {
                         spacing: 7px;
                         height: 32px;
@@ -2082,13 +2084,13 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
-                        TopPill {
+                        if !root.narrow : TopPill {
                             label: "Pause all";
                             has-icon: true;
                             icon: Icons.stopall;
                             clicked => { root.pause-all(); }
                         }
-                        TopPill {
+                        if !root.narrow : TopPill {
                             label: ("Queues (") + "\{root.conns}T)";
                             has-icon: true;
                             icon: Icons.threads;
@@ -2097,7 +2099,7 @@ export component MainWindow inherits Window {
                                 root.save-settings();
                             }
                         }
-                        TopPill {
+                        if !root.narrow : TopPill {
                             label: "More";
                             has-icon: true;
                             icon: Icons.dots;
@@ -2116,6 +2118,16 @@ export component MainWindow inherits Window {
                         }
                         if root.rows.length > 0 && !root.narrow : TopPill { label: "Select all"; h: 28px; clicked => { root.select-all(); } }
                         if root.sel-count > 0 : TopPill { label: "Clear"; h: 28px; clicked => { root.select-none(); } }
+                    }
+                    if root.narrow : HorizontalLayout {
+                        spacing: 7px;
+                        height: 32px;
+                        TopPill { label: "Pause all"; has-icon: true; icon: Icons.stopall; clicked => { root.pause-all(); } }
+                        TopPill { label: ("Queues (") + "\{root.conns}T)"; has-icon: true; icon: Icons.threads; clicked => { root.conns = root.conns == 8 ? 16 : (root.conns == 16 ? 32 : 8); root.save-settings(); } }
+                        TopPill { label: "More"; has-icon: true; icon: Icons.dots; on: root.more-open; clicked => { root.more-open = !root.more-open; } }
+                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
+                        if root.rows.length > 0 : TopPill { label: "Select all"; h: 28px; clicked => { root.select-all(); } }
+                    }
                     }
 
                     // the table
@@ -2154,19 +2166,19 @@ export component MainWindow inherits Window {
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     HorizontalLayout {
-                                        width: 200px;
+                                        width: root.narrow ? 150px : 200px;
                                         padding-left: 12px;
                                         Text { text: "Status / Progress"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     HorizontalLayout {
-                                        width: 150px;
+                                        width: root.narrow ? 100px : 150px;
                                         padding-left: 12px;
                                         Text { text: "Speed"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     HorizontalLayout {
-                                        width: 142px;
+                                        width: root.narrow ? 96px : 142px;
                                         padding-left: 12px;
                                         Text { text: "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
