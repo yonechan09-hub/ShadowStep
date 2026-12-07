@@ -352,6 +352,21 @@ component Field inherits Rectangle {
         vertical-alignment: center;
         single-line: true;
         enabled: root.enabled;
+        visible: input.has-focus;
+    }
+    // a value longer than the field is elided, never cut through a letter: a path reads
+    // "C:\Users\You\AppData\Roaming\Shadow…" instead of stopping mid-word
+    Text {
+        x: 11px;
+        y: 0px;
+        height: parent.height;
+        width: parent.width - 22px;
+        text: root.text;
+        color: Tokens.txt;
+        font-size: 12.5px;
+        vertical-alignment: center;
+        overflow: elide;
+        visible: !input.has-focus;
     }
     Text {
         x: 11px;
@@ -363,7 +378,10 @@ component Field inherits Rectangle {
         font-size: 12.5px;
         vertical-alignment: center;
         overflow: elide;
-        visible: input.text == "";
+        visible: input.text == "" && !input.has-focus;
+    }
+    TouchArea {
+        clicked => { if (root.enabled) { input.focus(); } }
     }
 }
 
@@ -1062,10 +1080,10 @@ component TRow inherits Rectangle {
     }
     property <int> cat: root.cat-of(root.r.ext);
     property <color> bfg: root.cat == 1 ? Tokens.am-text : (root.cat == 2 ? Tokens.rs : (root.cat == 3 ? Tokens.em-text : Tokens.ind));
+    // kind: 0 downloading, 1 paused, 2 completed, 3 failed, 4 queued, 5 finding peers, 6 finishing, 7 stalled
     property <bool> live: root.r.kind == 0;
     property <bool> done: root.r.kind == 2;
-    // a live transfer that reports no speed and no time left is stalled: the reference shows that state
-    property <bool> stalled: root.live && root.r.eta == "-" && (root.r.speed == "0" || root.r.speed == "" || root.r.speed == "0.0");
+    property <bool> stalled: root.r.kind == 7;
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -1107,9 +1125,12 @@ component TRow inherits Rectangle {
             padding-left: 12px;
             spacing: 8px;
             if root.done : Text { text: "Completed"; color: Tokens.em-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.r.kind == 4 : Text { text: "Queued"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.r.kind == 5 : Text { text: "Finding peers…"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.r.kind == 6 : Text { text: "Finishing…"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             // the bar fills whatever the column has left after the percentage, so a wider
             // Status column gives a longer bar instead of a gap
-            if root.live && !root.stalled : Rectangle {
+            if root.live : Rectangle {
                 horizontal-stretch: 1;
                 min-width: 44px;
                 height: parent.height;
@@ -1132,7 +1153,7 @@ component TRow inherits Rectangle {
                 }
             }
             if root.stalled : Text { text: ("Stalled (") + root.r.pct-text + ")"; color: Tokens.am-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
-            if root.live && !root.stalled : Text { text: root.r.pct-text; color: Tokens.ind-text; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+            if root.live : Text { text: root.r.pct-text; color: Tokens.ind-text; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 600; vertical-alignment: center; }
             if root.r.kind == 1 : Text { text: ("Paused (") + root.r.pct-text + ")"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             if root.r.kind == 3 : Text { text: "Failed"; color: Tokens.rs; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
@@ -1143,7 +1164,7 @@ component TRow inherits Rectangle {
             width: root.narrow ? 100px : root.cw-speed;
             padding-left: 12px;
             Text {
-                text: root.live && !root.stalled ? root.r.speed + " " + root.r.unit : "—";
+                text: root.live ? root.r.speed + " " + root.r.unit : "—";
                 color: root.live ? Tokens.ind : Tokens.muted;
                 font-family: "JetBrains Mono";
                 font-size: 12.5px;
@@ -1199,6 +1220,8 @@ export component ProgressWindow inherits Window {
     in property <string> save-to;
     in property <string> action;
     in property <int> kind;
+    // a download that is no longer running has nothing to pause or cancel: its row is Open / folder / Close
+    property <bool> finished: root.kind == 2 || root.kind == 3;
     in property <bool> is-torrent: false;
     in property <string> seeds-text;
     in property <string> lim-current: "";
@@ -1300,7 +1323,8 @@ export component ProgressWindow inherits Window {
             }
         }
         Rectangle { vertical-stretch: 1; }
-        HorizontalLayout {
+        // running: pause/resume, the folder, the speed limit, cancel, hide
+        if !root.finished : HorizontalLayout {
             spacing: 8px;
             SolidBtn { label: root.action; clicked => { root.toggle(); } }
             GhostBtn { label: "Open folder"; clicked => { root.open-folder(); } }
@@ -1308,6 +1332,14 @@ export component ProgressWindow inherits Window {
             Rectangle { horizontal-stretch: 1; }
             GhostBtn { label: "Cancel"; clicked => { root.cancel(); } }
             GhostBtn { label: "Hide"; clicked => { root.hide-window(); } }
+        }
+        // finished or failed: exactly three buttons, Open (or Retry) first and primary
+        if root.finished : HorizontalLayout {
+            spacing: 8px;
+            SolidBtn { label: root.kind == 2 ? "Open" : "Retry"; clicked => { root.toggle(); } }
+            GhostBtn { label: root.kind == 2 ? "Open folder location" : "Open folder"; clicked => { root.open-folder(); } }
+            Rectangle { horizontal-stretch: 1; }
+            GhostBtn { label: "Close"; clicked => { root.hide-window(); } }
         }
     }
     LimitDlg {
@@ -2048,6 +2080,10 @@ export component MainWindow inherits Window {
                         Text { text: "STATE"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
                         NavItem { label: "Active & Queued"; count: "\{root.count-active}"; active: root.filter == 1; clicked => { root.set-filter(1); } }
                         NavItem { label: "Completed"; count: "\{root.count-done}"; active: root.filter == 2; clicked => { root.set-filter(2); } }
+                        // the paused and trash views existed in the filter and the heading but had no way in,
+                        // so "Move to Trash" hid a download with no route back to it
+                        NavItem { label: "Paused"; count: "\{root.count-paused}"; active: root.filter == 3; clicked => { root.set-filter(3); } }
+                        NavItem { label: "Trash"; count: "\{root.count-trash}"; active: root.filter == 4; clicked => { root.set-filter(4); } }
 
                     }
 
@@ -2113,25 +2149,31 @@ export component MainWindow inherits Window {
                             background: Tokens.surf;
                             border-width: 1px;
                             border-color: sbx.has-focus ? Tokens.ind : Tokens.brd;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 7px;
-                                Ico { d: Icons.search2; sz: 14px; tint: Tokens.txt2; }
-                                sbx := TextInput {
-                                    horizontal-stretch: 1;
-                                    color: Tokens.txt;
-                                    font-size: 13px;
-                                    vertical-alignment: center;
-                                    single-line: true;
-                                    changed text => { root.search(self.text); }
-                                }
+                            // the magnifier sits on the text's centre line, and the text (and the
+                            // caret) start to the right of it: 10px inset + 14px icon + 7px gap
+                            Ico {
+                                x: 10px;
+                                y: (parent.height - self.height) / 2;
+                                d: Icons.search2;
+                                sz: 14px;
+                                tint: Tokens.txt2;
+                            }
+                            sbx := TextInput {
+                                x: 31px;
+                                y: 0px;
+                                width: parent.width - 41px;
+                                height: parent.height;
+                                color: Tokens.txt;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                single-line: true;
+                                changed text => { root.search(self.text); }
                             }
                             Text {
-                                x: 30px;
+                                x: 31px;
                                 y: 0px;
                                 height: parent.height;
-                                width: parent.width - 38px;
+                                width: parent.width - 41px;
                                 text: "Search downloads...";
                                 color: Tokens.muted;
                                 font-size: 12.5px;
@@ -2717,6 +2759,23 @@ export component MainWindow inherits Window {
                             Pill { label: "Sleep"; hot: root.finish == 2; clicked => { root.finish = 2; } }
                             Pill { label: "Shutdown"; hot: root.finish == 3; clicked => { root.finish = 3; } }
                         }
+                        Text { text: "Daily schedule (e.g. 9:30 PM, empty = off): start / stop"; color: Tokens.txt2; font-size: 12px; padding-top: 4px; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 10px;
+                            Field { width: 110px; text <=> root.sched-start; placeholder: "02:00"; }
+                            Field { width: 110px; text <=> root.sched-stop; placeholder: "08:00"; }
+                        }
+                        Text { text: "Torrent: max peers"; color: Tokens.txt2; font-size: 12px; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            Pill { label: "25"; hot: root.bt-peers == 25; clicked => { root.bt-peers = 25; } }
+                            Pill { label: "100"; hot: root.bt-peers == 100; clicked => { root.bt-peers = 100; } }
+                            Pill { label: "150"; hot: root.bt-peers == 150; clicked => { root.bt-peers = 150; } }
+                            Pill { label: "200"; hot: root.bt-peers == 200; clicked => { root.bt-peers = 200; } }
+                        }
+                        Text { text: "Videos and torrents use small helper tools that ShadowStep downloads the first time you need them."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
                     }
                     VerticalLayout {
                         spacing: 5px;
@@ -2751,28 +2810,11 @@ export component MainWindow inherits Window {
                         Toggle { label: "Start with Windows"; checked <=> root.opt-startup; }
                         Toggle { label: "YouTube HD (downloads ffmpeg once, ~100 MB)"; checked <=> root.opt-hd; }
                         Toggle { label: "Play a sound when a download finishes"; checked <=> root.opt-sound; }
-                        Toggle { label: "Show a Windows notification when a download finishes"; checked <=> root.opt-toast; }
+                        Toggle { label: "Notify me when a download finishes"; checked <=> root.opt-toast; }
                         Toggle { label: "Open magnet links with ShadowStep"; checked <=> root.opt-magnet; }
                         Toggle { label: "Open ShadowStep when a browser download arrives"; checked <=> root.opt-popup; }
                         Toggle { label: "Show a window when a download finishes"; checked <=> root.opt-donewin; }
                         Toggle { label: "Ask which files to download in multi-file torrents"; checked <=> root.opt-btask; }
-                        Text { text: "Daily schedule (e.g. 9:30 PM, empty = off): start / stop"; color: Tokens.txt2; font-size: 12px; padding-top: 4px; }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: 10px;
-                            Field { width: 110px; text <=> root.sched-start; placeholder: "02:00"; }
-                            Field { width: 110px; text <=> root.sched-stop; placeholder: "08:00"; }
-                        }
-                        Text { text: "Torrent: max peers"; color: Tokens.txt2; font-size: 12px; }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: 6px;
-                            Pill { label: "25"; hot: root.bt-peers == 25; clicked => { root.bt-peers = 25; } }
-                            Pill { label: "100"; hot: root.bt-peers == 100; clicked => { root.bt-peers = 100; } }
-                            Pill { label: "150"; hot: root.bt-peers == 150; clicked => { root.bt-peers = 150; } }
-                            Pill { label: "200"; hot: root.bt-peers == 200; clicked => { root.bt-peers = 200; } }
-                        }
-                        Text { text: "Videos and torrents use small helper tools that ShadowStep downloads the first time you need them."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
                     }
                 }
                 }

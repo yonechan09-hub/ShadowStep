@@ -807,11 +807,12 @@ fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64, ar: bool) {
     let size = it.size.load(Relaxed) as f64;
     let done = it.done.load(Relaxed) as f64;
     let pct = if size > 0.0 { (done / size).min(1.0) } else if st == COMPLETED { 1.0 } else { 0.0 };
+    // the same state numbers the table rows use
     let (state, kind) = match st {
-        QUEUED => (("Queued").to_string(), 1),
-        DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (("Finding peers").to_string(), 0) } else if it.torrent && it.stalled.load(Relaxed) { (("Stalled").to_string(), 0) } else { (("Downloading").to_string(), 0) },
+        QUEUED => (("Queued").to_string(), 4),
+        DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (("Finding peers").to_string(), 5) } else if it.torrent && it.stalled.load(Relaxed) { (("Stalled").to_string(), 7) } else { (("Downloading").to_string(), 0) },
         PAUSED => (("Paused").to_string(), 1),
-        ASSEMBLING => (("Finishing").to_string(), 0),
+        ASSEMBLING => (("Finishing").to_string(), 6),
         COMPLETED => (("Completed").to_string(), 2),
         _ => (("Failed").to_string(), 3),
     };
@@ -826,10 +827,10 @@ fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64, ar: bool) {
     w.set_is_torrent(it.torrent);
     if it.torrent {
         let (sd, pr) = if st == DOWNLOADING { (it.seeds.load(Relaxed), it.peers.load(Relaxed)) } else { (0, 0) };
-        let up = it.up_speed.load(Relaxed) as f64;
         let upt = it.uploaded.load(Relaxed) as f64;
         let ratio = if done > 0.0 { upt / done } else { 0.0 };
-        w.set_seeds_text(format!("{} {}   ·   {} {}   ·   ↑ {}/s · {} ({} {:.2})", ("Seeds").to_string(), sd, ("Peers").to_string(), pr, fmt_size(up), fmt_size(upt), ("ratio").to_string(), ratio).into());
+        // no arrow glyph here: the embedded fonts have none, so it would render as a blank gap
+        w.set_seeds_text(format!("{} {}  ·  {} {}  ·  {} {}  ·  {} {:.2}", ("Seeds").to_string(), sd, ("Peers").to_string(), pr, ("up").to_string(), fmt_size(upt), ("ratio").to_string(), ratio).into());
     }
     let size_txt = if size > 0.0 { fmt_size(size) } else { ("Unknown").to_string() };
     w.set_size_text(size_txt.into());
@@ -888,14 +889,16 @@ fn sched_text(it: &Item, ar: bool) -> String {
 }
 
 /// Open (or bring forward) the separate progress window of one download.
-fn open_progress(m: &Arc<Manager>, wins: &Wins, did: i64, ar: bool, accent: i32) {
+fn open_progress(m: &Arc<Manager>, wins: &Wins, did: i64, ar: bool, accent: i32, dark: bool) {
     if let Some(w) = wins.borrow().get(&did) {
+        w.set_dark_mode(dark);
         let _ = w.show();
         return;
     }
     let Some(it) = m.get(did) else { return };
     let Ok(w) = ProgressWindow::new() else { return };
     w.set_accent_kind(accent);
+    w.set_dark_mode(dark);
     {
         let m = m.clone();
         w.on_toggle(move || {
@@ -973,9 +976,10 @@ fn open_progress(m: &Arc<Manager>, wins: &Wins, did: i64, ar: bool, accent: i32)
 }
 
 /// The small "Download complete" window (like IDM): Open file / Open folder location / Close.
-fn open_done(it: &Arc<Item>, ar: bool, more: usize, accent: i32) -> Option<DoneWindow> {
+fn open_done(it: &Arc<Item>, ar: bool, more: usize, accent: i32, dark: bool) -> Option<DoneWindow> {
     let w = DoneWindow::new().ok()?;
     w.set_accent_kind(accent);
+    w.set_dark_mode(dark);
     w.set_name(it.name().into());
     let sz = it.size.load(Relaxed) as f64;
     let size_txt = if sz > 0.0 { fmt_size(sz) } else { ("Unknown").to_string() };
@@ -1018,9 +1022,10 @@ fn open_done(it: &Arc<Item>, ar: bool, more: usize, accent: i32) -> Option<DoneW
 
 /// Torrent with several files: this window opens BEFORE the torrent is added to the list. "Start download" adds it with
 /// exactly the ticked files; closing the window adds nothing.
-fn open_bt_preview(m: &Arc<Manager>, pv: &Arc<BtPreview>, ar: bool, accent: i32) -> Option<TorrentFilesWindow> {
+fn open_bt_preview(m: &Arc<Manager>, pv: &Arc<BtPreview>, ar: bool, accent: i32, dark: bool) -> Option<TorrentFilesWindow> {
     let w = TorrentFilesWindow::new().ok()?;
     w.set_accent_kind(accent);
+    w.set_dark_mode(dark);
     w.set_name(pv.name.lock().unwrap().clone().into());
     let files = pv.files.lock().unwrap().clone();
     let total: u64 = files.iter().map(|f| f.size).sum();
@@ -1160,6 +1165,7 @@ fn rebuild_menu(tray: &TrayIcon, entries: &[(i64, String)], ar: bool) -> anyhow:
 #[derive(Clone)]
 struct Ctx {
     accent: Rc<Cell<i32>>,
+    dark: Rc<Cell<bool>>, // light or dark, shared by every window the app opens
     mgr: Arc<Manager>,
     appdata: PathBuf,
     home: PathBuf,
@@ -1201,6 +1207,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     let filter = ctx.filter.clone();
     let accent_cell = ctx.accent.clone();
     let accent_save = accent_cell.clone();
+    let dark_cell = ctx.dark.clone();
     let confirm_q = ctx.confirm_q.clone();
     let cur = ctx.cur.clone();
     let wins = ctx.wins.clone();
@@ -1245,7 +1252,9 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         });
         let d = ctx.appdata.clone();
         let w = ui.as_weak();
-        ui.on_theme_changed(move |_| {
+        let dk = ctx.dark.clone();
+        ui.on_theme_changed(move |dark: i32| {
+            dk.set(dark == 1); // the open detached windows pick it up on the next tick
             if let Some(u) = w.upgrade() {
                 save_settings(&d, &u);
             }
@@ -1623,6 +1632,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let m = mgr.clone();
         let ar = ar.clone();
         let accent = accent_cell.clone();
+        let dark = dark_cell.clone();
         let wins = wins.clone();
         let w = ui.as_weak();
         ui.on_menu_action(move |id, action: SharedString| {
@@ -1693,7 +1703,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 }
                 "delete-files" => m.remove_files(id as i64),
                 // the toolbar's Progress button: the per-download progress window
-                "progress" => open_progress(&m, &wins, id as i64, a, accent.get()),
+                "progress" => open_progress(&m, &wins, id as i64, a, accent.get(), dark.get()),
                 "remove" => m.remove(id as i64),
                 _ => {}
             }
@@ -2086,6 +2096,7 @@ fn main() -> anyhow::Result<()> {
     update::spawn(appdata.clone(), upd_state.clone());
     let ctx = Ctx {
         accent: Rc::new(Cell::new(settings.accent)),
+        dark: Rc::new(Cell::new(settings.theme == 2)),
         upd: upd_state,
         mgr: mgr.clone(),
         appdata: appdata.clone(),
@@ -2135,6 +2146,7 @@ fn main() -> anyhow::Result<()> {
         let ctx = ctx.clone();
         let filter = ctx.filter.clone();
         let accent = ctx.accent.clone();
+        let dark = ctx.dark.clone();
         let q = ctx.confirm_q.clone();
         let cur = ctx.cur.clone();
         let wins = ctx.wins.clone();
@@ -2160,6 +2172,7 @@ fn main() -> anyhow::Result<()> {
         let mut seen_init = false;
         let mut tick: u32 = 0;
         let mut last_accent = accent.get();
+        let mut last_dark = dark.get();
         let mut clip: Option<arboard::Clipboard> = None;
         let mut last_clip = String::new();
         timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
@@ -2196,7 +2209,7 @@ fn main() -> anyhow::Result<()> {
             // tray events
             while let Ok(ev) = MenuEvent::receiver().try_recv() {
                 if let Some(did) = ids.items.get(&ev.id) {
-                    open_progress(&m, &wins, *did, ar, accent.get());
+                    open_progress(&m, &wins, *did, ar, accent.get(), dark.get());
                 } else if ev.id == ids.show {
                     open_window(&ctx, &slot);
                 } else if ev.id == ids.pause {
@@ -2287,6 +2300,14 @@ fn main() -> anyhow::Result<()> {
                 if let Some(w) = done_win.as_ref() { w.set_accent_kind(acc_now); }
                 for (_, w) in pv_wins.iter() { w.set_accent_kind(acc_now); }
             }
+            // the theme reaches every detached window too, including one that is already open
+            let dark_now = dark.get();
+            if dark_now != last_dark {
+                last_dark = dark_now;
+                for (_, w) in wins.borrow().iter() { w.set_dark_mode(dark_now); }
+                if let Some(w) = done_win.as_ref() { w.set_dark_mode(dark_now); }
+                for (_, w) in pv_wins.iter() { w.set_dark_mode(dark_now); }
+            }
             let render_ui = ui_opt.is_some() && !minimized; // nothing to draw while minimized: save the work
             let now = Instant::now();
             let fsel = filter.get();
@@ -2372,42 +2393,32 @@ fn main() -> anyhow::Result<()> {
                 }
                 // a finished download is 100% whatever the byte counters say (a 0 B total used to draw an empty bar)
                 let pct = if st == COMPLETED { 1.0 } else if size > 0.0 { (done / size).min(1.0) } else { 0.0 };
+                // one number per state, so the table never has to guess a state from the speed or the
+                // eta: 0 downloading, 1 paused, 2 completed, 3 failed, 4 queued, 5 finding peers,
+                // 6 finishing, 7 stalled
                 let (state, kind) = match st {
-                    QUEUED => (("Queued").to_string(), 1),
-                    DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (("Finding peers").to_string(), 0) } else if it.torrent && it.stalled.load(Relaxed) { (("Stalled").to_string(), 0) } else { (("Downloading").to_string(), 0) },
+                    QUEUED => (("Queued").to_string(), 4),
+                    DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (("Finding peers").to_string(), 5) } else if it.torrent && it.stalled.load(Relaxed) { (("Stalled").to_string(), 7) } else { (("Downloading").to_string(), 0) },
                     PAUSED => (("Paused").to_string(), 1),
-                    ASSEMBLING => (("Finishing…").to_string(), 0),
+                    ASSEMBLING => (("Finishing…").to_string(), 6),
                     COMPLETED => (("Completed").to_string(), 2),
                     _ => (("Failed").to_string(), 3),
                 };
                 let size_txt = if size > 0.0 { fmt_size(size) } else { "?".to_string() };
-                let info = match st {
-                    DOWNLOADING => {
-                        let eta = if spd > 1.0 && size > done { format!("  ·  {} {}", fmt_eta((size - done) / spd), ("left").to_string()) } else { String::new() };
-                        let bt = if it.torrent {
-                            let up = it.up_speed.load(Relaxed) as f64;
-                            let upt = it.uploaded.load(Relaxed) as f64;
-                            let ratio = if done > 0.0 { upt / done } else { 0.0 };
-                            format!("  ·  {} {}  ·  {} {}  ·  ↑ {}/s · {} ({} {:.2})", ("Seeds").to_string(), it.seeds.load(Relaxed), ("Peers").to_string(), it.peers.load(Relaxed), fmt_size(up), fmt_size(upt), ("ratio").to_string(), ratio)
-                        } else {
-                            String::new()
-                        };
-                        format!("{}/s  ·  {} / {}{}{}", fmt_size(spd), fmt_size(done), size_txt, eta, bt)
-                    }
-                    COMPLETED => format!("{}  ·  {}", state, fmt_size(size)),
-                    FAILED => it.error(),
-                    _ => format!("{}  ·  {} / {}", state, fmt_size(done), size_txt),
+                // Peers / Quality is torrent telemetry and nothing else: seeds, peers and what the
+                // torrent has uploaded. It used to reuse the speed/eta string, which is why an HTTP
+                // row showed its own speed and progress in that column. Any other row leaves it blank.
+                let info = if it.torrent {
+                    format!(
+                        "{}S / {}P  ·  {} {}",
+                        it.seeds.load(Relaxed),
+                        it.peers.load(Relaxed),
+                        ("up").to_string(),
+                        fmt_size(it.uploaded.load(Relaxed) as f64)
+                    )
+                } else {
+                    String::new()
                 };
-                let mut info = info;
-                let pr = it.prio.load(Relaxed);
-                if pr != 0 {
-                    info.push_str(&format!("  ·  {} {:+}", ("priority").to_string(), pr));
-                }
-                if multi_q {
-                    if let Some(qn) = qnames.get(&it.queue.load(Relaxed)) {
-                        info.push_str(&format!("  ·  {}", qn));
-                    }
-                }
                 let action = match st {
                     DOWNLOADING | QUEUED => "Pause",
                     COMPLETED => "Open",
@@ -2420,10 +2431,8 @@ fn main() -> anyhow::Result<()> {
                     let tag = if matches!(st, DOWNLOADING | ASSEMBLING) { format!("{}%", ((pct * 100.0) as u32 / 2) * 2) } else { state.to_string() };
                     entries.push((it.id, format!("{}   {}", tag, short)));
                 }
-                if !render_ui {
-                    continue;
-                }
-                // the sidebar counts every live download, whatever filter is on
+                // the type counters belong to the same pass as n_all above, so they must not sit
+                // behind the render guard: a pass that skips drawing still has to count
                 if !trashed {
                     match ttype_of(it.torrent, it.gallery, it.media) {
                         2 => n_torrent += 1,
@@ -2431,6 +2440,9 @@ fn main() -> anyhow::Result<()> {
                         3 => n_video += 1,
                         _ => n_http += 1,
                     }
+                }
+                if !render_ui {
+                    continue;
                 }
                 let show = (if trashed {
                     fsel == 4
@@ -2489,7 +2501,7 @@ fn main() -> anyhow::Result<()> {
                     unit: format!("{}/s", fmt_size(spd).split(' ').nth(1).unwrap_or("B")).into(),
                     eta: c_eta.into(),
                     remaining: c_rem.into(),
-                    sizes: format!("{} {} {}", fmt_size(done), ("of").to_string(), size_txt).into(),
+                    sizes: size_txt.clone().into(),
                     limit_kb: it.limit_kb.load(Relaxed) as i32,
                     limit_text: limit_label(it.limit_kb.load(Relaxed), ar).into(),
                     sched: sched_text(&it, ar).into(),
@@ -2531,7 +2543,7 @@ fn main() -> anyhow::Result<()> {
                     }
                     1 => {
                         if !pv_wins.contains_key(&pv.id) {
-                            if let Some(w) = open_bt_preview(&m, &pv, ar, accent.get()) {
+                            if let Some(w) = open_bt_preview(&m, &pv, ar, accent.get(), dark.get()) {
                                 pv_wins.insert(pv.id, w);
                             }
                         }
@@ -2569,7 +2581,13 @@ fn main() -> anyhow::Result<()> {
 
             // "Download complete" window: one at a time, the next one appears when it is closed
             if done_on.get() {
-                done_q.extend(new_done_ids.iter().copied());
+                // a download whose own progress window is open shows its completion there, so the
+                // separate completion window is only for a download that has no progress window
+                for id in new_done_ids.iter().copied() {
+                    if !wins.borrow().contains_key(&id) {
+                        done_q.push_back(id);
+                    }
+                }
             }
             if done_win.as_ref().map(|w| !w.window().is_visible()).unwrap_or(false) {
                 done_win = None; // closed: free it
@@ -2578,7 +2596,7 @@ fn main() -> anyhow::Result<()> {
                 while let Some(id) = done_q.pop_front() {
                     if let Some(it) = m.get(id) {
                         if it.status() == COMPLETED && !it.trashed.load(Relaxed) {
-                            done_win = open_done(&it, ar, done_q.len(), accent.get());
+                            done_win = open_done(&it, ar, done_q.len(), accent.get(), dark.get());
                             break;
                         }
                     }
