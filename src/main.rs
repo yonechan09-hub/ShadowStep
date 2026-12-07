@@ -259,6 +259,20 @@ fn apply_settings(m: &Arc<Manager>, u: &MainWindow) {
     m.set_schedule(parse_hhmm(u.get_sched_start().as_str()), parse_hhmm(u.get_sched_stop().as_str()));
 }
 
+/// The type a download belongs to: 1 HTTP/file, 2 torrent, 3 video, 4 image gallery.
+/// The sidebar counters and the type filters both call this, so they cannot disagree.
+fn ttype_of(torrent: bool, gallery: bool, media: bool) -> i32 {
+    if torrent {
+        2
+    } else if gallery {
+        4
+    } else if media {
+        3
+    } else {
+        1
+    }
+}
+
 fn save_settings(dir: &Path, u: &MainWindow) {
     let j = serde_json::json!({
         "dir": u.get_folder_text().to_string(),
@@ -2332,14 +2346,11 @@ fn main() -> anyhow::Result<()> {
                 }
                 // the sidebar counts every live download, whatever filter is on
                 if !trashed {
-                    if it.torrent {
-                        n_torrent += 1;
-                    } else if it.gallery {
-                        n_gallery += 1;
-                    } else if it.media {
-                        n_video += 1;
-                    } else {
-                        n_http += 1;
+                    match ttype_of(it.torrent, it.gallery, it.media) {
+                        2 => n_torrent += 1,
+                        4 => n_gallery += 1,
+                        3 => n_video += 1,
+                        _ => n_http += 1,
                     }
                 }
                 let show = (if trashed {
@@ -2350,11 +2361,11 @@ fn main() -> anyhow::Result<()> {
                             1 => matches!(st, QUEUED | DOWNLOADING | ASSEMBLING),
                             2 => st == COMPLETED,
                             3 => matches!(st, PAUSED | FAILED),
-                            // the type filters: one engine each
-                            5 => !it.torrent && !it.gallery && !it.media,
-                            7 => it.media,
-                            8 => it.gallery,
-                            9 => it.torrent,
+                            // the type filters, through the same classification the counters use
+                            5 => ttype_of(it.torrent, it.gallery, it.media) == 1,
+                            7 => ttype_of(it.torrent, it.gallery, it.media) == 3,
+                            8 => ttype_of(it.torrent, it.gallery, it.media) == 4,
+                            9 => ttype_of(it.torrent, it.gallery, it.media) == 2,
                             _ => true,
                         }
                 }) && (qsel_v == 0 || it.queue.load(Relaxed) == qsel_v)
@@ -2562,6 +2573,7 @@ fn main() -> anyhow::Result<()> {
                     ("Idle").to_string()
                 };
                 u.set_footer(format!("{}\n{}", line, ext).into());
+                u.set_bridge_ok(api_ok);
                 let (spd_num, spd_unit) = speed_parts(total_speed);
                 u.set_speed_text(spd_num.into());
                 u.set_speed_unit(spd_unit.into());

@@ -1535,6 +1535,8 @@ export component MainWindow inherits Window {
     in property <string> total-text: "0 B";
     in property <string> eta-text: "-";
     in property <int> active-count;
+    // the local port the extension talks to: false when it could not be opened
+    in property <bool> bridge-ok: true;
     in property <int> count-all;
     in property <int> count-active;
     in property <int> count-done;
@@ -1560,7 +1562,6 @@ export component MainWindow inherits Window {
     in-out property <string> upd-text;
     in-out property <string> upd-notes;
     in-out property <bool> upd-busy: false;
-    callback upd-open();
     callback upd-install();
     callback upd-later();
     callback upd-never();
@@ -1981,8 +1982,8 @@ export component MainWindow inherits Window {
                             padding-left: 9px;
                             padding-right: 9px;
                             Text { text: "Extension Bridge"; color: Tokens.txt2; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
-                            Text { text: "●"; color: Tokens.em; font-size: 10px; vertical-alignment: center; }
-                            Text { text: " Ready"; color: Tokens.em-text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: "●"; color: root.bridge-ok ? Tokens.em : Tokens.rs; font-size: 10px; vertical-alignment: center; }
+                            Text { text: root.bridge-ok ? " Ready" : " Busy"; color: root.bridge-ok ? Tokens.em-text : Tokens.rs; font-size: 11px; font-weight: 600; vertical-alignment: center; }
                         }
                     }
                 }
