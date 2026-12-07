@@ -1629,7 +1629,9 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                     Err(e) => format!("{}: {}", ("Could not read the file").to_string(), e),
                 };
                 if let Some(u) = w.upgrade() {
-                    u.set_grab_status(msg.into());
+                    // the grab panel is not open when this runs (the button lives in the closed panel),
+                    // so the result goes where every other add path puts it: the toast
+                    u.set_toast(msg.into());
                 }
             }
         });
