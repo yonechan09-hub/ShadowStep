@@ -75,6 +75,8 @@
   .quiet:hover { background: var(--hover); border-color: var(--brd2); }
   .accent { background: var(--ind); color: var(--on-ind); }
   .accent:hover { filter: brightness(1.08); }
+  .soft { background: var(--ind-soft); color: var(--ind-text); }
+  .soft:hover { background: var(--ind); color: var(--on-ind); }
 
   .hint { color: var(--muted); font-size: 10.5px; line-height: 1.45; padding: 0 2px; }
   pre { margin: 0; max-height: 120px; overflow: auto; background: var(--subtle); border: 1px solid var(--brd);
@@ -99,7 +101,7 @@
     <label class="f">Port
       <input type="number" id="port" value="6819">
     </label>
-    <button class="primary" id="save">Save</button>
+    <button class="accent" id="save">Save</button>
   </div>
 
   <div class="card">
@@ -122,7 +124,7 @@
         <option value="4">Audio only</option>
       </select>
     </label>
-    <button class="accent" id="vid">Download this page's video</button>
+    <button class="soft" id="vid">Download this page's video</button>
   </div>
 
   <button class="quiet" id="resetpos">Reset the button position</button>
