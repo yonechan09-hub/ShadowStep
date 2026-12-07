@@ -72,12 +72,8 @@ fn tr(ar: bool, en: &str, a: &str) -> String {
 }
 
 /// The name shown for a queue (the built-in one is translated).
-fn qname(id: i64, name: &str, ar: bool) -> String {
-    if ar && id == 1 && name == "Main queue" {
-        "الطابور الرئيسي".to_string()
-    } else {
-        name.to_string()
-    }
+fn qname(_id: i64, name: &str, _ar: bool) -> String {
+    name.to_string()
 }
 
 fn fmt_eta(s: f64) -> String {
@@ -202,7 +198,7 @@ fn load_settings(dir: &Path) -> Settings {
         magnet: b("magnet"),
         popup: v.get("popup").and_then(|x| x.as_bool()).unwrap_or(true),
         vq: n("vq", 0).clamp(0, 4) as i32,
-        lang_ar: v.get("lang").and_then(|x| x.as_str()) == Some("ar"),
+        lang_ar: false,
         accent: n("accent", 0).clamp(0, 5) as i32,
         bt_peers: n("bt_peers", 150).clamp(10, 500) as i32,
         done_win: v.get("done_win").and_then(|x| x.as_bool()).unwrap_or(true),
@@ -229,7 +225,6 @@ fn push_settings(u: &MainWindow, s: &Settings, default_dir: &Path, tmp_default: 
     u.set_opt_magnet(s.magnet);
     u.set_opt_popup(s.popup);
     u.set_opt_vq(s.vq);
-    u.set_ar(s.lang_ar);
     u.set_accent_kind(s.accent);
     u.set_accent_saved(s.accent);
     u.set_bt_peers(s.bt_peers);
@@ -250,7 +245,7 @@ fn apply_settings(m: &Arc<Manager>, u: &MainWindow) {
     }
     let t = u.get_temp_text().trim().to_string();
     if !t.is_empty() && !m.set_tmp_dir(PathBuf::from(&t)) {
-        u.set_toast(tr(u.get_ar(), "That temp folder can not be used", "المجلد المؤقت ده مش متاح").into());
+        u.set_toast(("That temp folder can not be used").to_string().into());
     }
     m.set_connections(u.get_conns().max(1) as usize);
     m.set_limit_kb(u.get_limit_kb().max(0) as u64);
@@ -282,7 +277,7 @@ fn save_settings(dir: &Path, u: &MainWindow) {
         "magnet": u.get_opt_magnet(),
         "popup": u.get_opt_popup(),
         "vq": u.get_opt_vq(),
-        "lang": if u.get_ar() { "ar" } else { "en" },
+        "lang": "en",
         "accent": u.get_accent_kind(),
         "bt_peers": u.get_bt_peers(),
         "done_win": u.get_opt_donewin(),
@@ -301,16 +296,6 @@ fn save_settings(dir: &Path, u: &MainWindow) {
         }
     }
     let _ = std::fs::write(p, j.to_string());
-}
-
-/// Remember the interface language right away (the other settings are saved with the Save button).
-fn save_lang(dir: &Path, ar: bool) {
-    let p = dir.join("settings.json");
-    let mut v: serde_json::Value = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
-    if let Some(o) = v.as_object_mut() {
-        o.insert("lang".to_string(), serde_json::json!(if ar { "ar" } else { "en" }));
-        let _ = std::fs::write(&p, v.to_string());
-    }
 }
 
 fn set_startup(on: bool) {
@@ -527,7 +512,7 @@ fn copy_to_clipboard(text: &str) {
 /// Names of the queues in the sidebar panel and in the right-click menu, and where new downloads go.
 fn refresh_queues(u: &MainWindow, m: &Arc<Manager>, sel: i64, ar: bool) {
     let qs = m.queues();
-    let all = tr(ar, "All queues", "كل الطوابير");
+    let all = ("All queues").to_string();
     let name = if sel == 0 {
         all
     } else {
@@ -612,7 +597,7 @@ fn handle_dropped(
         Ok(b) => b,
         Err(e) => {
             dbg_log(&format!("drop: cannot read {}: {}", shown, e));
-            u.set_toast(format!("{}: {}", tr(ar, "Could not read the file", "تعذرت قراءة الملف"), e).into());
+            u.set_toast(format!("{}: {}", ("Could not read the file").to_string(), e).into());
             return;
         }
     };
@@ -622,9 +607,9 @@ fn handle_dropped(
     if ext == "torrent" || (bytes.first() == Some(&b'd') && (head.contains(":info") || head.contains("announce"))) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file.torrent".to_string());
         let msg = match m.add_torrent_file(bytes, &name, Some(path)) {
-            Ok(Some(_)) => tr(ar, "Torrent added", "تمت إضافة التورنت"),
-            Ok(None) => tr(ar, "Reading the torrent files...", "بقرا ملفات التورنت..."),
-            Err(e) => format!("{}: {}", tr(ar, "Could not add the torrent", "تعذرت إضافة التورنت"), e),
+            Ok(Some(_)) => ("Torrent added").to_string(),
+            Ok(None) => ("Reading the torrent files...").to_string(),
+            Err(e) => format!("{}: {}", ("Could not add the torrent").to_string(), e),
         };
         dbg_log(&format!("drop: torrent path taken ({})", msg));
         u.set_toast(msg.into());
@@ -634,7 +619,7 @@ fn handle_dropped(
     let links = links_in(&text);
     dbg_log(&format!("drop: {} link(s) in the file", links.len()));
     if links.is_empty() {
-        u.set_toast(tr(ar, "No links found in that file", "مفيش روابط في الملف ده").into());
+        u.set_toast(("No links found in that file").to_string().into());
     } else if links.len() == 1 {
         let link = links[0].clone();
         dbg_log(&format!("drop: adding {}", &link[..link.len().min(80)]));
@@ -647,11 +632,11 @@ fn handle_dropped(
                 dbg_log("drop: no torrent preview was created, adding directly");
                 m.add(link.clone(), None, true, AddOpts::default());
             }
-            u.set_toast(tr(ar, "Link added", "تمت إضافة الرابط").into());
+            u.set_toast(("Link added").to_string().into());
         }
     } else {
         dbg_log(&format!("drop: {} links, opening the list", links.len()));
-        u.set_grab_status(format!("{} {}", links.len(), tr(ar, "links found in the file. Press Download all to start them", "رابط في الملف. اضغط تحميل الكل للبدء")).into());
+        u.set_grab_status(format!("{} {}", links.len(), ("links found in the file. Press Download all to start them").to_string()).into());
         u.set_grab_text(links.join("\n").into());
         u.set_grab_open(true);
     }
@@ -670,22 +655,22 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     let first_name = if torrent { torrent_name(&url) } else if gallery { gallery_folder(&url) } else if media { String::new() } else { name_from_url(&url) };
     u.set_dlg_name(first_name.into());
     u.set_dlg_media(locked);
-    let label = if torrent { tr(ar, "Torrent", "تورنت") } else if gallery { tr(ar, "Gallery", "معرض صور") } else if media { tr(ar, "Video", "فيديو") } else { tr(ar, "File name", "اسم الملف") };
+    let label = if torrent { ("Torrent").to_string() } else if gallery { ("Gallery").to_string() } else if media { ("Video").to_string() } else { ("File name").to_string() };
     u.set_dlg_label(label.into());
     let first_size = if torrent {
-        tr(ar, "Torrent (the size shows once it connects)", "تورنت (الحجم بيظهر بعد الاتصال)")
+        ("Torrent (the size shows once it connects)").to_string()
     } else if gallery {
-        tr(ar, "Image gallery (all the pictures)", "معرض صور (كل الصور)")
+        ("Image gallery (all the pictures)").to_string()
     } else if media {
         match opts.vq {
-            Some(1) => tr(ar, "Video, up to 1080p", "فيديو، حتى 1080p"),
-            Some(2) => tr(ar, "Video, up to 720p", "فيديو، حتى 720p"),
-            Some(3) => tr(ar, "Video, up to 480p", "فيديو، حتى 480p"),
-            Some(4) => tr(ar, "Audio only", "صوت فقط"),
-            _ => tr(ar, "Video, best quality available", "فيديو، أعلى جودة متاحة"),
+            Some(1) => ("Video, up to 1080p").to_string(),
+            Some(2) => ("Video, up to 720p").to_string(),
+            Some(3) => ("Video, up to 480p").to_string(),
+            Some(4) => ("Audio only").to_string(),
+            _ => ("Video, best quality available").to_string(),
         }
     } else {
-        tr(ar, "Checking...", "جاري الفحص...")
+        ("Checking...").to_string()
     };
     u.set_dlg_size(first_size.into());
     u.set_dlg_folder(u.get_folder_text());
@@ -701,10 +686,10 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
                     match res {
                         Ok((name, size)) => {
                             u.set_dlg_name(name.into());
-                            let txt = if size > 0 { fmt_size(size as f64) } else { tr(ar, "Unknown", "غير معروف") };
+                            let txt = if size > 0 { fmt_size(size as f64) } else { ("Unknown").to_string() };
                             u.set_dlg_size(txt.into());
                         }
-                        Err(e) => u.set_dlg_size(format!("{}: {}", tr(ar, "Could not check the link", "تعذر فحص الرابط"), e).into()),
+                        Err(e) => u.set_dlg_size(format!("{}: {}", ("Could not check the link").to_string(), e).into()),
                     }
                 }
             });
@@ -720,7 +705,7 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, start: b
     let sched_min = if u.get_dlg_sched_on() { engine::parse_hhmm(u.get_dlg_sched().as_str()) } else { -1 };
     let sched_bad = u.get_dlg_sched_on() && !u.get_dlg_sched().trim().is_empty() && sched_min < 0;
     if sched_bad {
-        u.set_toast(tr(u.get_ar(), "Write the time as HH:MM, for example 21:30", "اكتب الوقت بالشكل 21:30 مثلا").into());
+        u.set_toast(("Write the time as HH:MM, for example 21:30").to_string().into());
         return;
     }
     if let Some((url, mut opts)) = cur.borrow_mut().take() {
@@ -753,12 +738,12 @@ fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64, ar: bool) {
     let done = it.done.load(Relaxed) as f64;
     let pct = if size > 0.0 { (done / size).min(1.0) } else if st == COMPLETED { 1.0 } else { 0.0 };
     let (state, kind) = match st {
-        QUEUED => (tr(ar, "Queued", "في الانتظار"), 1),
-        DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (tr(ar, "Finding peers", "بيدور على سيدز"), 0) } else if it.torrent && it.stalled.load(Relaxed) { (tr(ar, "Stalled", "متوقف"), 0) } else { (tr(ar, "Downloading", "جاري التحميل"), 0) },
-        PAUSED => (tr(ar, "Paused", "متوقف مؤقتاً"), 1),
-        ASSEMBLING => (tr(ar, "Finishing", "جاري الإنهاء"), 0),
-        COMPLETED => (tr(ar, "Completed", "مكتمل"), 2),
-        _ => (tr(ar, "Failed", "فشل"), 3),
+        QUEUED => (("Queued").to_string(), 1),
+        DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (("Finding peers").to_string(), 0) } else if it.torrent && it.stalled.load(Relaxed) { (("Stalled").to_string(), 0) } else { (("Downloading").to_string(), 0) },
+        PAUSED => (("Paused").to_string(), 1),
+        ASSEMBLING => (("Finishing").to_string(), 0),
+        COMPLETED => (("Completed").to_string(), 2),
+        _ => (("Failed").to_string(), 3),
     };
     let pct_txt = format!("{}%", (pct * 100.0) as u32);
     w.set_win_title(format!("{}  {}", pct_txt, it.name()).into());
@@ -768,16 +753,15 @@ fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64, ar: bool) {
     w.set_pct_text(pct_txt.into());
     let state_txt = if st == FAILED { format!("{}: {}", state, it.error()) } else { state.clone() };
     w.set_state(state_txt.into());
-    w.set_ar(ar);
     w.set_is_torrent(it.torrent);
     if it.torrent {
         let (sd, pr) = if st == DOWNLOADING { (it.seeds.load(Relaxed), it.peers.load(Relaxed)) } else { (0, 0) };
         let up = it.up_speed.load(Relaxed) as f64;
         let upt = it.uploaded.load(Relaxed) as f64;
         let ratio = if done > 0.0 { upt / done } else { 0.0 };
-        w.set_seeds_text(format!("{} {}   ·   {} {}   ·   ↑ {}/s · {} ({} {:.2})", tr(ar, "Seeds", "سيدز"), sd, tr(ar, "Peers", "بيرز"), pr, fmt_size(up), fmt_size(upt), tr(ar, "ratio", "نسبة"), ratio).into());
+        w.set_seeds_text(format!("{} {}   ·   {} {}   ·   ↑ {}/s · {} ({} {:.2})", ("Seeds").to_string(), sd, ("Peers").to_string(), pr, fmt_size(up), fmt_size(upt), ("ratio").to_string(), ratio).into());
     }
-    let size_txt = if size > 0.0 { fmt_size(size) } else { tr(ar, "Unknown", "غير معروف") };
+    let size_txt = if size > 0.0 { fmt_size(size) } else { ("Unknown").to_string() };
     w.set_size_text(size_txt.into());
     w.set_done_text(format!("{}  ({}%)", fmt_size(done), (pct * 100.0) as u32).into());
     w.set_speed_text(format!("{}/s", fmt_size(spd)).into());
@@ -797,7 +781,7 @@ fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64, ar: bool) {
 /// A speed cap in KB/s as words: "Global" (0), "350 KB/s", "2 MB/s", "1.5 MB/s".
 fn limit_label(kb: u64, ar: bool) -> String {
     if kb == 0 {
-        return tr(ar, "Global", "عام");
+        return ("Global").to_string();
     }
     if kb % 1000 == 0 {
         format!("{} MB/s", kb / 1000)
@@ -824,11 +808,11 @@ fn sched_text(it: &Item, ar: bool) -> String {
     let mut parts: Vec<String> = Vec::new();
     let st = *it.start_at.lock().unwrap();
     if st > 0 {
-        parts.push(format!("{} {}", tr(ar, "starts", "يبدأ"), engine::clock_text(st, ar)));
+        parts.push(format!("{} {}", ("starts").to_string(), engine::clock_text(st, ar)));
     }
     let sp = *it.stop_at.lock().unwrap();
     if sp > 0 {
-        parts.push(format!("{} {}", tr(ar, "stops", "يقف"), engine::clock_text(sp, ar)));
+        parts.push(format!("{} {}", ("stops").to_string(), engine::clock_text(sp, ar)));
     }
     parts.join("  ·  ")
 }
@@ -922,10 +906,9 @@ fn open_progress(m: &Arc<Manager>, wins: &Wins, did: i64, ar: bool, accent: i32)
 fn open_done(it: &Arc<Item>, ar: bool, more: usize, accent: i32) -> Option<DoneWindow> {
     let w = DoneWindow::new().ok()?;
     w.set_accent_kind(accent);
-    w.set_ar(ar);
     w.set_name(it.name().into());
     let sz = it.size.load(Relaxed) as f64;
-    let size_txt = if sz > 0.0 { fmt_size(sz) } else { tr(ar, "Unknown", "غير معروف") };
+    let size_txt = if sz > 0.0 { fmt_size(sz) } else { ("Unknown").to_string() };
     w.set_size_text(size_txt.into());
     let path = it.path();
     w.set_save_to(path.to_string_lossy().to_string().into());
@@ -968,11 +951,10 @@ fn open_done(it: &Arc<Item>, ar: bool, more: usize, accent: i32) -> Option<DoneW
 fn open_bt_preview(m: &Arc<Manager>, pv: &Arc<BtPreview>, ar: bool, accent: i32) -> Option<TorrentFilesWindow> {
     let w = TorrentFilesWindow::new().ok()?;
     w.set_accent_kind(accent);
-    w.set_ar(ar);
     w.set_name(pv.name.lock().unwrap().clone().into());
     let files = pv.files.lock().unwrap().clone();
     let total: u64 = files.iter().map(|f| f.size).sum();
-    w.set_summary(format!("{} {}  ·  {}", files.len(), tr(ar, "files", "ملف"), fmt_size(total as f64)).into());
+    w.set_summary(format!("{} {}  ·  {}", files.len(), ("files").to_string(), fmt_size(total as f64)).into());
     let rows: Vec<FileRow> = files
         .iter()
         .map(|f| {
@@ -1087,12 +1069,12 @@ fn rebuild_menu(tray: &TrayIcon, entries: &[(i64, String)], ar: bool) -> anyhow:
     if !entries.is_empty() {
         menu.append(&PredefinedMenuItem::separator())?;
     }
-    let show = MenuItem::new(tr(ar, "Show ShadowStep", "إظهار ShadowStep"), true, None);
-    let pause = MenuItem::new(tr(ar, "Pause all", "إيقاف الكل مؤقتاً"), true, None);
-    let resume = MenuItem::new(tr(ar, "Resume all", "استئناف الكل"), true, None);
-    let copy = MenuItem::new(tr(ar, "Copy browser-extension token", "نسخ توكن إضافة المتصفح"), true, None);
-    let about = MenuItem::new(tr(ar, "About ShadowStep", "عن ShadowStep"), true, None);
-    let quit = MenuItem::new(tr(ar, "Exit", "خروج"), true, None);
+    let show = MenuItem::new(("Show ShadowStep").to_string(), true, None);
+    let pause = MenuItem::new(("Pause all").to_string(), true, None);
+    let resume = MenuItem::new(("Resume all").to_string(), true, None);
+    let copy = MenuItem::new(("Copy browser-extension token").to_string(), true, None);
+    let about = MenuItem::new(("About ShadowStep").to_string(), true, None);
+    let quit = MenuItem::new(("Exit").to_string(), true, None);
     menu.append(&show)?;
     menu.append(&pause)?;
     menu.append(&resume)?;
@@ -1151,14 +1133,13 @@ fn show_whatsnew(dir: &Path, st: &Arc<update::State>, ar: bool, accent: i32) {
     }
     let Ok(w) = WhatsNewWindow::new() else { return };
     w.set_accent_kind(accent);
-    w.set_ar(ar);
     w.set_heading(if ar {
-        format!("الجديد في الإصدار {}", info.version)
+        format!("What is new in {}", info.version)
     } else {
         format!("What's new in v{}", info.version)
     }
     .into());
-    w.set_win_title(if ar { "تحديث متاح".into() } else { "Update available".into() });
+    w.set_win_title("Update available".into());
     w.set_notes(info.notes_full.clone().into());
     {
         let (d, s) = (dir.to_path_buf(), st.clone());
@@ -1416,7 +1397,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             }
             m.bt_add_trackers(&it, t);
             if let Some(u) = w.upgrade() {
-                u.set_toast(tr(a2.get(), "Trackers added", "اتضافت التراكرز").into());
+                u.set_toast(("Trackers added").to_string().into());
             }
         });
     }
@@ -1451,13 +1432,13 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             let bm = if b.is_empty() { -1 } else { parse_hhmm(&b) };
             if (!a.is_empty() && am < 0) || (!b.is_empty() && bm < 0) {
                 if let Some(u) = w.upgrade() {
-                    u.set_toast(tr(ar2.get(), "Write the time as HH:MM, for example 21:30", "اكتب الوقت بالشكل 21:30 مثلا").into());
+                    u.set_toast(("Write the time as HH:MM, for example 21:30").to_string().into());
                 }
                 return;
             }
             m.set_item_schedule(&it, if am >= 0 { engine::epoch_at(am) } else { 0 }, if bm >= 0 { engine::epoch_at(bm) } else { 0 });
             if let Some(u) = w.upgrade() {
-                u.set_toast(tr(ar2.get(), "Schedule saved", "اتحفظ الجدول").into());
+                u.set_toast(("Schedule saved").to_string().into());
             }
         });
     }
@@ -1469,7 +1450,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             if let Some(it) = m.get(id as i64) {
                 m.set_item_schedule(&it, 0, 0);
                 if let Some(u) = w.upgrade() {
-                    u.set_toast(tr(ar2.get(), "Schedule cleared", "اتشال الجدول").into());
+                    u.set_toast(("Schedule cleared").to_string().into());
                 }
             }
         });
@@ -1502,7 +1483,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             m.set_item_limit(&it, k);
             if let Some(u) = w.upgrade() {
                 let a = ar.get();
-                u.set_toast(format!("{} {}", tr(a, "Speed limit:", "حد السرعة:"), limit_label(k, a)).into());
+                u.set_toast(format!("{} {}", ("Speed limit:").to_string(), limit_label(k, a)).into());
             }
         });
     }
@@ -1513,22 +1494,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 let k = resolve_limit_kb(u.get_limit_num().as_str(), u.get_limit_unit_mb(), u.get_limit_kb().max(0) as u64);
                 u.set_limit_kb(k as i32);
                 u.set_limit_num("".into());
-            }
-        });
-    }
-
-    // ---- interface language (English / Arabic)
-    {
-        let ar = ar.clone();
-        let data = appdata.clone();
-        let m = mgr.clone();
-        let w = ui.as_weak();
-        let sel = qsel.clone();
-        ui.on_lang_changed(move |a| {
-            ar.set(a);
-            save_lang(&data, a);
-            if let Some(u) = w.upgrade() {
-                refresh_queues(&u, &m, sel.get(), a);
             }
         });
     }
@@ -1544,7 +1509,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                         let cur = u.get_grab_text().to_string();
                         let sep = if cur.is_empty() || cur.ends_with('\n') { "" } else { "\n" };
                         let all = format!("{}{}{}", cur, sep, t);
-                        u.set_grab_status(format!("{} {}", extract_urls(&all).len(), tr(ar.get(), "links in the box", "رابط في الصندوق")).into());
+                        u.set_grab_status(format!("{} {}", extract_urls(&all).len(), ("links in the box").to_string()).into());
                         u.set_grab_text(all.into());
                     }
                 }
@@ -1558,7 +1523,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             if let Some(p) = rfd::FileDialog::new().add_filter("Text files", &["txt", "lst", "csv", "md"]).pick_file() {
                 if let Ok(t) = std::fs::read_to_string(&p) {
                     if let Some(u) = w.upgrade() {
-                        u.set_grab_status(format!("{} {}", extract_urls(&t).len(), tr(ar.get(), "links loaded", "رابط اتحمّل")).into());
+                        u.set_grab_status(format!("{} {}", extract_urls(&t).len(), ("links loaded").to_string()).into());
                         u.set_grab_text(t.into());
                     }
                 }
@@ -1573,22 +1538,22 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             let a = ar.get();
             let Some(page) = extract_urls(&text).into_iter().next() else {
                 if let Some(u) = w.upgrade() {
-                    u.set_grab_status(tr(a, "Paste a page link first, then press Scan page", "الصق رابط صفحة الأول، وبعدين اضغط فحص الصفحة").into());
+                    u.set_grab_status(("Paste a page link first, then press Scan page").to_string().into());
                 }
                 return;
             };
             if let Some(u) = w.upgrade() {
-                u.set_grab_status(tr(a, "Scanning the page...", "جاري فحص الصفحة...").into());
+                u.set_grab_status(("Scanning the page...").to_string().into());
             }
             let w2 = w.clone();
             m.scan_page(page, move |res| {
                 let _ = w2.upgrade_in_event_loop(move |u| match res {
                     Ok(v) if !v.is_empty() => {
-                        u.set_grab_status(format!("{} {}", v.len(), tr(a, "links found. Remove the ones you don't want, then press Download all", "رابط اتلقى. شيل اللي مش عايزه وبعدين اضغط تحميل الكل")).into());
+                        u.set_grab_status(format!("{} {}", v.len(), ("links found. Remove the ones you don't want, then press Download all").to_string()).into());
                         u.set_grab_text(v.join("\n").into());
                     }
-                    Ok(_) => u.set_grab_status(tr(a, "No download links found on that page", "مفيش روابط تحميل في الصفحة دي").into()),
-                    Err(e) => u.set_grab_status(format!("{}: {}", tr(a, "Could not open the page", "تعذر فتح الصفحة"), e).into()),
+                    Ok(_) => u.set_grab_status(("No download links found on that page").to_string().into()),
+                    Err(e) => u.set_grab_status(format!("{}: {}", ("Could not open the page").to_string(), e).into()),
                 });
             });
         });
@@ -1606,9 +1571,9 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 u.set_grab_text("".into());
                 let a = ar.get();
                 u.set_grab_status(if links.is_empty() {
-                    tr(a, "No links found in the box", "مفيش روابط في الصندوق").into()
+                    ("No links found in the box").to_string().into()
                 } else {
-                    format!("{} {}", tr(a, "Added", "تمت إضافة"), links.len()).into()
+                    format!("{} {}", ("Added").to_string(), links.len()).into()
                 });
                 if !links.is_empty() {
                     u.set_grab_open(false);
@@ -1626,11 +1591,11 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file.torrent".to_string());
                 let msg = match std::fs::read(&p) {
                     Ok(bytes) => match m.add_torrent_file(bytes, &name, Some(p.as_path())) {
-                        Ok(Some(_)) => tr(ar.get(), "Torrent added", "تمت إضافة التورنت"),
-                        Ok(None) => tr(ar.get(), "Reading the torrent files...", "بقرا ملفات التورنت..."),
-                        Err(e) => format!("{}: {}", tr(ar.get(), "Could not add it", "تعذرت الإضافة"), e),
+                        Ok(Some(_)) => ("Torrent added").to_string(),
+                        Ok(None) => ("Reading the torrent files...").to_string(),
+                        Err(e) => format!("{}: {}", ("Could not add it").to_string(), e),
                     },
-                    Err(e) => format!("{}: {}", tr(ar.get(), "Could not read the file", "تعذرت قراءة الملف"), e),
+                    Err(e) => format!("{}: {}", ("Could not read the file").to_string(), e),
                 };
                 if let Some(u) = w.upgrade() {
                     u.set_grab_status(msg.into());
@@ -1676,23 +1641,23 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                     }
                 }
                 "copy" => match arboard::Clipboard::new().and_then(|mut c| c.set_text(it.link())) {
-                    Ok(_) => toast(tr(a, "Link copied", "تم نسخ الرابط")),
-                    Err(_) => toast(tr(a, "Could not copy the link", "تعذر نسخ الرابط")),
+                    Ok(_) => toast(("Link copied").to_string()),
+                    Err(_) => toast(("Could not copy the link").to_string()),
                 },
                 "sha" => {
                     let path = it.path();
                     if !path.is_file() {
-                        toast(tr(a, "SHA-256 works on a single finished file", "SHA-256 بيشتغل على ملف واحد مكتمل"));
+                        toast(("SHA-256 works on a single finished file").to_string());
                     } else {
-                        toast(tr(a, "Calculating SHA-256...", "جاري حساب SHA-256..."));
+                        toast(("Calculating SHA-256...").to_string());
                         let wk = w.clone();
                         std::thread::spawn(move || {
                             let msg = match sha256_file(&path) {
                                 Ok(h) => match arboard::Clipboard::new().and_then(|mut c| c.set_text(h.clone())) {
-                                    Ok(_) => format!("{}: {}...", tr(a, "SHA-256 copied", "تم نسخ SHA-256"), &h[..16]),
+                                    Ok(_) => format!("{}: {}...", ("SHA-256 copied").to_string(), &h[..16]),
                                     Err(_) => format!("SHA-256: {}", h),
                                 },
-                                Err(e) => format!("{}: {}", tr(a, "Could not read the file", "تعذرت قراءة الملف"), e),
+                                Err(e) => format!("{}: {}", ("Could not read the file").to_string(), e),
                             };
                             let _ = wk.upgrade_in_event_loop(move |u| u.set_toast(msg.into()));
                         });
@@ -1702,23 +1667,23 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 "resume" => m.start(&it),
                 "prio-up" => {
                     m.change_priority(&it, 1);
-                    toast(format!("{} {:+}", tr(a, "Priority", "الأولوية"), it.prio.load(Relaxed)));
+                    toast(format!("{} {:+}", ("Priority").to_string(), it.prio.load(Relaxed)));
                 }
                 "prio-down" => {
                     m.change_priority(&it, -1);
-                    toast(format!("{} {:+}", tr(a, "Priority", "الأولوية"), it.prio.load(Relaxed)));
+                    toast(format!("{} {:+}", ("Priority").to_string(), it.prio.load(Relaxed)));
                 }
                 "redownload" => {
                     m.redownload(&it);
-                    toast(tr(a, "Starting again from zero", "بيبدأ من الصفر تاني"));
+                    toast(("Starting again from zero").to_string());
                 }
                 "trash" => {
                     m.trash(&it);
-                    toast(tr(a, "Moved to Trash", "اتنقل لسلة المحذوفات"));
+                    toast(("Moved to Trash").to_string());
                 }
                 "restore" => {
                     m.restore(&it);
-                    toast(tr(a, "Restored", "تمت الاستعادة"));
+                    toast(("Restored").to_string());
                 }
                 "delete-files" => m.remove_files(id as i64),
                 "remove" => m.remove(id as i64),
@@ -1734,7 +1699,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             if let Some(it) = m.get(id as i64) {
                 m.set_item_queue(&it, qid as i64);
                 if let Some(u) = w.upgrade() {
-                    u.set_toast(tr(ar.get(), "Moved to the queue", "اتنقل للطابور").into());
+                    u.set_toast(("Moved to the queue").to_string().into());
                 }
             }
         });
@@ -1769,7 +1734,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 _ => {}
             }
             if let Some(u) = w.upgrade() {
-                u.set_toast(tr(ar.get(), "Done", "تم").into());
+                u.set_toast(("Done").to_string().into());
             }
         });
     }
@@ -2116,7 +2081,7 @@ fn main() -> anyhow::Result<()> {
         clip_on: Rc::new(Cell::new(settings.clip)),
         sound_on: Rc::new(Cell::new(settings.sound)),
         finish_on: Rc::new(Cell::new(settings.finish)),
-        ar: Rc::new(Cell::new(settings.lang_ar)),
+        ar: Rc::new(Cell::new(false)),
         done_on: Rc::new(Cell::new(settings.done_win)),
         toast_on: Rc::new(Cell::new(settings.toast)),
     };
@@ -2202,7 +2167,7 @@ fn main() -> anyhow::Result<()> {
                     if let Some(i) = pending {
                         if !w.get_upd_show() {
                             let txt = if ar {
-                                format!("الإصدار {} متاح — اللي عندك {}", i.version, env!("CARGO_PKG_VERSION"))
+                                format!("Version {} is available - you have {}", i.version, env!("CARGO_PKG_VERSION"))
                             } else {
                                 format!("Version {} is available — you have {}", i.version, env!("CARGO_PKG_VERSION"))
                             };
@@ -2280,7 +2245,7 @@ fn main() -> anyhow::Result<()> {
                                 open_window(&ctx, &slot);
                                 if let Some((u, _)) = slot.borrow().as_ref() {
                                     if !u.get_grab_open() {
-                                        u.set_grab_status(format!("{} {}", links.len(), tr(ar, "links copied. Press Download all to start them", "رابط اتنسخ. اضغط تحميل الكل للبدء")).into());
+                                        u.set_grab_status(format!("{} {}", links.len(), ("links copied. Press Download all to start them").to_string()).into());
                                         u.set_grab_text(links.join("\n").into());
                                         u.set_grab_open(true);
                                         bring_front(u);
@@ -2395,22 +2360,22 @@ fn main() -> anyhow::Result<()> {
                 // a finished download is 100% whatever the byte counters say (a 0 B total used to draw an empty bar)
                 let pct = if st == COMPLETED { 1.0 } else if size > 0.0 { (done / size).min(1.0) } else { 0.0 };
                 let (state, kind) = match st {
-                    QUEUED => (tr(ar, "Queued", "في الانتظار"), 1),
-                    DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (tr(ar, "Finding peers", "بيدور على سيدز"), 0) } else if it.torrent && it.stalled.load(Relaxed) { (tr(ar, "Stalled", "متوقف"), 0) } else { (tr(ar, "Downloading", "جاري التحميل"), 0) },
-                    PAUSED => (tr(ar, "Paused", "متوقف مؤقتاً"), 1),
-                    ASSEMBLING => (tr(ar, "Finishing…", "جاري الإنهاء…"), 0),
-                    COMPLETED => (tr(ar, "Completed", "مكتمل"), 2),
-                    _ => (tr(ar, "Failed", "فشل"), 3),
+                    QUEUED => (("Queued").to_string(), 1),
+                    DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (("Finding peers").to_string(), 0) } else if it.torrent && it.stalled.load(Relaxed) { (("Stalled").to_string(), 0) } else { (("Downloading").to_string(), 0) },
+                    PAUSED => (("Paused").to_string(), 1),
+                    ASSEMBLING => (("Finishing…").to_string(), 0),
+                    COMPLETED => (("Completed").to_string(), 2),
+                    _ => (("Failed").to_string(), 3),
                 };
                 let size_txt = if size > 0.0 { fmt_size(size) } else { "?".to_string() };
                 let info = match st {
                     DOWNLOADING => {
-                        let eta = if spd > 1.0 && size > done { format!("  ·  {} {}", fmt_eta((size - done) / spd), tr(ar, "left", "متبقي")) } else { String::new() };
+                        let eta = if spd > 1.0 && size > done { format!("  ·  {} {}", fmt_eta((size - done) / spd), ("left").to_string()) } else { String::new() };
                         let bt = if it.torrent {
                             let up = it.up_speed.load(Relaxed) as f64;
                             let upt = it.uploaded.load(Relaxed) as f64;
                             let ratio = if done > 0.0 { upt / done } else { 0.0 };
-                            format!("  ·  {} {}  ·  {} {}  ·  ↑ {}/s · {} ({} {:.2})", tr(ar, "Seeds", "سيدز"), it.seeds.load(Relaxed), tr(ar, "Peers", "بيرز"), it.peers.load(Relaxed), fmt_size(up), fmt_size(upt), tr(ar, "ratio", "نسبة"), ratio)
+                            format!("  ·  {} {}  ·  {} {}  ·  ↑ {}/s · {} ({} {:.2})", ("Seeds").to_string(), it.seeds.load(Relaxed), ("Peers").to_string(), it.peers.load(Relaxed), fmt_size(up), fmt_size(upt), ("ratio").to_string(), ratio)
                         } else {
                             String::new()
                         };
@@ -2423,7 +2388,7 @@ fn main() -> anyhow::Result<()> {
                 let mut info = info;
                 let pr = it.prio.load(Relaxed);
                 if pr != 0 {
-                    info.push_str(&format!("  ·  {} {:+}", tr(ar, "priority", "الأولوية"), pr));
+                    info.push_str(&format!("  ·  {} {:+}", ("priority").to_string(), pr));
                 }
                 if multi_q {
                     if let Some(qn) = qnames.get(&it.queue.load(Relaxed)) {
@@ -2497,7 +2462,7 @@ fn main() -> anyhow::Result<()> {
                     unit: format!("{}/s", fmt_size(spd).split(' ').nth(1).unwrap_or("B")).into(),
                     eta: c_eta.into(),
                     remaining: c_rem.into(),
-                    sizes: format!("{} {} {}", fmt_size(done), tr(ar, "of", "من"), size_txt).into(),
+                    sizes: format!("{} {} {}", fmt_size(done), ("of").to_string(), size_txt).into(),
                     limit_kb: it.limit_kb.load(Relaxed) as i32,
                     limit_text: limit_label(it.limit_kb.load(Relaxed), ar).into(),
                     sched: sched_text(&it, ar).into(),
@@ -2533,7 +2498,7 @@ fn main() -> anyhow::Result<()> {
                     0 => {
                         if pv_seen.insert(pv.id) {
                             if let Some((u, _)) = slot.borrow().as_ref() {
-                                u.set_toast(tr(ar, "Reading the torrent files...", "بقرا ملفات التورنت...").into());
+                                u.set_toast(("Reading the torrent files...").to_string().into());
                             }
                         }
                     }
@@ -2547,7 +2512,7 @@ fn main() -> anyhow::Result<()> {
                     2 => {
                         let e = pv.error.lock().unwrap().clone();
                         if let Some((u, _)) = slot.borrow().as_ref() {
-                            u.set_toast(format!("{}: {}", tr(ar, "Could not read the torrent", "تعذرت قراءة التورنت"), e).into());
+                            u.set_toast(format!("{}: {}", ("Could not read the torrent").to_string(), e).into());
                         }
                         m.bt_preview_cancel(pv.id);
                     }
@@ -2650,14 +2615,14 @@ fn main() -> anyhow::Result<()> {
 
             if let Some(u) = ui_opt.as_ref().filter(|_| render_ui) {
                 let ext = if api_ok {
-                    tr(ar, "extension ready (port 6819)", "إضافة المتصفح جاهزة (المنفذ 6819)")
+                    ("extension ready (port 6819)").to_string()
                 } else {
-                    tr(ar, "extension port 6819 is busy", "منفذ الإضافة 6819 مشغول")
+                    ("extension port 6819 is busy").to_string()
                 };
                 let line = if active > 0 {
-                    format!("{} {}  ·  {}/s", active, tr(ar, "active", "شغّال"), fmt_size(total_speed))
+                    format!("{} {}  ·  {}/s", active, ("active").to_string(), fmt_size(total_speed))
                 } else {
-                    tr(ar, "Idle", "خامل")
+                    ("Idle").to_string()
                 };
                 u.set_footer(format!("{}\n{}", line, ext).into());
                 let (spd_num, spd_unit) = speed_parts(total_speed);
@@ -2706,7 +2671,7 @@ fn main() -> anyhow::Result<()> {
                 play_done_sound();
             }
             if new_done && notify_on.get() {
-                let title = if ar { "التحميل خلص" } else { "Download complete" };
+                let title = "Download complete";
                 let body = if new_done_names.len() == 1 {
                     new_done_names[0].clone()
                 } else {

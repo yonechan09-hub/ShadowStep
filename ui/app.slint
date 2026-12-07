@@ -6,9 +6,6 @@ import "../assets/fonts/Manrope-ExtraBold.ttf";
 import "../assets/fonts/Manrope-Medium.ttf";
 import "../assets/fonts/JetBrainsMono-Regular.ttf";
 import "../assets/fonts/JetBrainsMono-Medium.ttf";
-import "../assets/fonts/Cairo-Medium.ttf";
-import "../assets/fonts/Cairo-SemiBold.ttf";
-import "../assets/fonts/Cairo-Bold.ttf";
 // Slint's own attribution widget: the Royalty-free 2.0 licence asks for it in an About screen.
 import { AboutSlint } from "std-widgets.slint";
 
@@ -96,6 +93,16 @@ global Tokens {
          : Tokens.accent == 3 ? (Tokens.dark ? #0B0B0D : #FFFFFF)
          : Tokens.accent == 4 ? #0B0B0D
          : (Tokens.dark ? #0B0B0D : #FFFFFF));
+    // the switch knob and the light card behind the Slint logo in About
+    out property <color> knob: #FFFFFF;
+    out property <color> logo-card: #F4F4F5;
+    // the six accent swatches, so Settings shows the colour each one applies
+    out property <color> sw-0: Tokens.dark ? #34D399 : #059669;
+    out property <color> sw-1: Tokens.dark ? #5D5FF0 : #4F46E5;
+    out property <color> sw-2: Tokens.dark ? #FBBF24 : #D97706;
+    out property <color> sw-3: Tokens.dark ? #FB7185 : #E11D48;
+    out property <color> sw-4: Tokens.dark ? #38BDF8 : #0284C7;
+    out property <color> sw-5: Tokens.dark ? #F4F4F5 : #18181B;
     // emerald (done, live numbers), amber (paused, archives), rose (failed, media)
     out property <color> em: Tokens.dark ? #22C55E : #16A34A;
     out property <color> em-text: Tokens.dark ? #22C55E : #15803D;
@@ -197,57 +204,105 @@ component Ico inherits Rectangle {
 }
 
 // btn-pill: a surface button with a hairline (the concept's secondary button)
+// Action button: one geometry for the whole app - height 32, 16px either side,
+// label centred both ways, never narrower than 96, grows with its text.
 component GhostBtn inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> has-icon: false;
     in property <bool> danger: false;
-    in property <length> h: 30px;
+    in property <length> h: 32px;
     callback clicked();
     height: root.h;
-    width: tx.preferred-width + (root.has-icon ? 34px : 20px);
+    width: Math.max(96px, tx.preferred-width + (root.has-icon ? 54px : 32px));
     border-radius: Tokens.r-pill;
     background: ta.has-hover ? Tokens.hover : Tokens.surf;
     border-width: 1px;
     border-color: ta.has-hover ? Tokens.brd2 : Tokens.brd;
     HorizontalLayout {
         spacing: 6px;
+        padding-left: 16px;
+        padding-right: 16px;
+        alignment: center;
         if root.has-icon : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: root.danger ? Tokens.rs : Tokens.txt2; } }
         tx := Text {
             text: root.label;
             color: root.danger ? Tokens.rs : Tokens.txt;
             font-size: 12.5px;
             font-weight: 500;
+            horizontal-alignment: center;
             vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
         }
     }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-// btn-obsidian: the one solid primary button
 component SolidBtn inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> has-icon: false;
-    in property <length> h: 30px;
+    in property <length> h: 32px;
     callback clicked();
     height: root.h;
-    width: tx.preferred-width + (root.has-icon ? 34px : 22px);
+    width: Math.max(96px, tx.preferred-width + (root.has-icon ? 54px : 32px));
     border-radius: Tokens.r-pill;
     background: ta.has-hover ? Tokens.pri-hi : Tokens.pri;
     HorizontalLayout {
         spacing: 6px;
+        padding-left: 16px;
+        padding-right: 16px;
+        alignment: center;
         if root.has-icon : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: Tokens.on-pri; } }
-        tx := Text { text: root.label; color: Tokens.on-pri; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+        tx := Text {
+            text: root.label;
+            color: Tokens.on-pri;
+            font-size: 12.5px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
     }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
+
+// Choice pill (the segmented choices in Settings and the confirm dialogs)
+component Pill inherits Rectangle {
+    in property <string> label;
+    in property <string> family: "Manrope";
+    in property <bool> hot: false;
+    in property <bool> solid: false;
+    callback clicked();
+    height: 30px;
+    width: Math.max(44px, tx.preferred-width + 32px);
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: root.hot ? Tokens.ind : Tokens.brd;
+    background: root.solid ? (ta.has-hover ? Tokens.pri-hi : Tokens.pri) : (root.hot ? Tokens.ind-soft : (ta.has-hover ? Tokens.hover : Tokens.surf));
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        alignment: center;
+        tx := Text {
+            text: root.label;
+            color: root.solid ? Tokens.on-pri : (root.hot ? Tokens.ind-text : Tokens.txt2);
+            font-family: root.family;
+            font-size: 12.5px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+
+// btn-obsidian: the one solid primary button
+
 
 // a square icon button (28px): the card's row actions and the header's gear
 component IconBtn inherits Rectangle {
@@ -258,7 +313,7 @@ component IconBtn inherits Rectangle {
     width: 28px;
     height: 28px;
     border-radius: 7px;
-    background: root.ghost ? (ta.has-hover ? Tokens.pill : #00000000) : (ta.has-hover ? Tokens.hover : Tokens.surf);
+    background: root.ghost ? (ta.has-hover ? Tokens.pill : transparent) : (ta.has-hover ? Tokens.hover : Tokens.surf);
     border-width: root.ghost ? 0px : 1px;
     border-color: Tokens.brd;
     Ico {
@@ -275,33 +330,7 @@ component IconBtn inherits Rectangle {
 }
 
 // A choice button: quiet by default, tinted when it is the current value.
-component Pill inherits Rectangle {
-    in property <string> label;
-    in property <string> family: "Manrope";
-    in property <bool> hot: false;
-    in property <bool> solid: false;
-    callback clicked();
-    height: 30px;
-    width: tx.preferred-width + 22px;
-    border-radius: 10px;
-    border-width: 1px;
-    border-color: root.hot ? Tokens.ind : Tokens.brd;
-    background: root.solid ? (ta.has-hover ? Tokens.pri-hi : Tokens.pri) : (root.hot ? Tokens.ind-soft : (ta.has-hover ? Tokens.hover : Tokens.surf));
-    tx := Text {
-        text: root.label;
-        color: root.solid ? Tokens.on-pri : (root.hot ? Tokens.ind : Tokens.txt2);
-        font-family: root.family;
-        font-size: 12.5px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
+
 
 component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
@@ -356,7 +385,7 @@ component Toggle inherits Rectangle {
                     width: 12px;
                     height: 12px;
                     border-radius: 6px;
-                    background: #FFFFFF;
+                    background: Tokens.knob;
                     animate x { duration: 120ms; }
                 }
             }
@@ -384,7 +413,7 @@ component Check inherits Rectangle {
         y: (parent.height - self.height) / 2;
         d: Icons.check;
         sz: 10px;
-        tint: #ffffff;
+        tint: Tokens.knob;
         visible: root.checked;
     }
     TouchArea {
@@ -437,21 +466,22 @@ component AccentPill inherits Rectangle {
     in property <string> label;
     in property <bool> hot: false;
     callback clicked();
-    width: 104px;
+    width: Math.max(96px, 28px + lbl.preferred-width + 14px);
     height: 30px;
     border-radius: 15px;
     border-width: 1px;
     border-color: root.hot ? Tokens.ind : (ta.has-hover ? Tokens.brd2 : Tokens.brd);
     background: root.hot ? Tokens.ind-soft : transparent;
-    Rectangle {
-        x: 10px;
-        y: 9px;
-        width: 12px;
-        height: 12px;
-        border-radius: 6px;
-        background: root.swatch;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle { width: 12px; height: 12px; border-radius: 6px; background: root.swatch; }
+        }
+        lbl := Text { text: root.label; color: Tokens.txt; font-size: 12px; font-weight: 500; vertical-alignment: center; overflow: elide; }
     }
-    Text { x: 28px; y: 0px; height: parent.height; text: root.label; color: Tokens.txt; font-size: 12px; font-weight: 500; vertical-alignment: center; overflow: elide; }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -558,7 +588,6 @@ component ExtBadge inherits Rectangle {
 component CardRow inherits Rectangle {
     in property <Row> r;
     in property <bool> selected: false;
-    in property <bool> ar: false;
     in property <bool> show-progress: true;
     callback pick();
     callback tick();
@@ -656,7 +685,7 @@ component CardRow inherits Rectangle {
                 alignment: center;
                 spacing: 6px;
                 Ico { d: Icons.check; sz: 13px; tint: Tokens.em-text; }
-                Text { text: root.ar ? "مكتمل" : "Completed"; color: Tokens.em-text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                Text { text: "Completed"; color: Tokens.em-text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
             }
             if root.failed : HorizontalLayout {
                 alignment: center;
@@ -681,7 +710,7 @@ component CardRow inherits Rectangle {
                     }
                 }
                 Text {
-                    text: root.paused ? (root.ar ? "متوقف " : "Paused ") + root.r.pct-text : root.r.pct-text;
+                    text: root.paused ? ("Paused ") + root.r.pct-text : root.r.pct-text;
                     color: root.paused ? Tokens.am-text : Tokens.ind;
                     font-size: 11.5px;
                     font-weight: 600;
@@ -718,7 +747,7 @@ component CardRow inherits Rectangle {
                 width: 28px;
                 height: 28px;
                 border-radius: 7px;
-                background: mta.has-hover ? Tokens.pill : #00000000;
+                background: mta.has-hover ? Tokens.pill : transparent;
                 Text { text: "···"; color: mta.has-hover ? Tokens.txt : Tokens.txt2; font-size: 13px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
                 mta := TouchArea {
                     mouse-cursor: pointer;
@@ -736,7 +765,6 @@ component Inspector inherits Rectangle {
     in property <string> host;
     in property <string> name;
     in property <int> segs: 16;
-    in property <bool> ar: false;
     callback copy-url();
     callback close();
     height: 88px;
@@ -755,7 +783,7 @@ component Inspector inherits Rectangle {
                 border-radius: 5px;
                 background: Tokens.ind-soft;
                 segt := Text {
-                    text: (root.segs) + (root.ar ? " مسار متوازي" : "-Thread Stream");
+                    text: (root.segs) + ("-Thread Stream");
                     color: Tokens.ind-text;
                     font-size: 11px;
                     font-weight: 700;
@@ -764,14 +792,14 @@ component Inspector inherits Rectangle {
                 }
             }
             Text { text: root.name; color: Tokens.txt; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-            GhostBtn { label: root.ar ? "نسخ الرابط" : "Copy URL"; clicked => { root.copy-url(); } }
+            GhostBtn { label: "Copy URL"; clicked => { root.copy-url(); } }
             IconBtn { d: Icons.close; clicked => { root.close(); } }
         }
         HorizontalLayout {
             spacing: 10px;
-            Text { text: (root.ar ? "توزيع الأجزاء (" : "Parallel chunk allocation (") + root.segs + (root.ar ? " جزء)" : " segments)"); color: Tokens.txt2; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: ("Parallel chunk allocation (") + root.segs + (" segments)"); color: Tokens.txt2; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
             Text {
-                text: root.r.kind == 2 ? (root.ar ? "مكتمل · " : "Completed · ") + root.r.sizes : root.r.pct-text + " · " + root.r.sizes;
+                text: root.r.kind == 2 ? ("Completed · ") + root.r.sizes : root.r.pct-text + " · " + root.r.sizes;
                 color: Tokens.muted;
                 font-size: 11px;
                 vertical-alignment: center;
@@ -802,7 +830,6 @@ component LimitDlg inherits Rectangle {
     in-out property <int> kb: 0;
     in-out property <string> num;
     in-out property <bool> mb: false;
-    in property <bool> ar: false;
     callback save(string, bool, int);
     callback cancel();
     visible: root.open;
@@ -820,33 +847,33 @@ component LimitDlg inherits Rectangle {
         VerticalLayout {
             padding: 20px;
             spacing: 10px;
-            Text { text: root.ar ? "حد السرعة" : "SPEED LIMIT"; color: Tokens.txt; font-size: 13px; font-weight: 800; letter-spacing: root.ar ? 0px : 2px; }
+            Text { text: "SPEED LIMIT"; color: Tokens.txt; font-size: 13px; font-weight: 800; letter-spacing: 2px; }
             Text { text: root.name; color: Tokens.txt2; font-size: 12.5px; overflow: elide; }
-            Text { text: root.ar ? ("الحالي: " + root.current) : ("Now: " + root.current); color: Tokens.muted; font-size: 12px; }
+            Text { text: ("Now: " + root.current); color: Tokens.muted; font-size: 12px; }
             HorizontalLayout {
                 alignment: start;
                 spacing: 6px;
-                Pill { label: root.ar ? "العام" : "Use global"; hot: root.kb == 0 && root.num == ""; clicked => { root.kb = 0; root.num = ""; } }
+                Pill { label: "Use global"; hot: root.kb == 0 && root.num == ""; clicked => { root.kb = 0; root.num = ""; } }
                 Pill { label: "1 MB/s"; hot: root.kb == 1000 && root.num == ""; clicked => { root.kb = 1000; root.num = ""; } }
                 Pill { label: "2 MB/s"; hot: root.kb == 2000 && root.num == ""; clicked => { root.kb = 2000; root.num = ""; } }
                 Pill { label: "5 MB/s"; hot: root.kb == 5000 && root.num == ""; clicked => { root.kb = 5000; root.num = ""; } }
                 Pill { label: "10 MB/s"; hot: root.kb == 10000 && root.num == ""; clicked => { root.kb = 10000; root.num = ""; } }
             }
-            Text { text: root.ar ? "أو اكتب قيمة (الكسر مسموح)" : "Or type a value (decimals work)"; color: Tokens.muted; font-size: 12px; }
+            Text { text: "Or type a value (decimals work)"; color: Tokens.muted; font-size: 12px; }
             HorizontalLayout {
                 alignment: start;
                 spacing: 6px;
-                Field { width: 110px; text <=> root.num; placeholder: root.ar ? "مثال 350" : "e.g. 350"; }
+                Field { width: 110px; text <=> root.num; placeholder: "e.g. 350"; }
                 Pill { label: "KB/s"; hot: !root.mb; clicked => { root.mb = false; } }
                 Pill { label: "MB/s"; hot: root.mb; clicked => { root.mb = true; } }
             }
-            Text { text: root.ar ? "حد الإعدادات العام بيفضل شغال: الأقل بينهم هو اللي بيتطبق." : "The global limit from Settings still applies: the lower of the two wins."; color: Tokens.dim; font-size: 11px; wrap: word-wrap; }
+            Text { text: "The global limit from Settings still applies: the lower of the two wins."; color: Tokens.dim; font-size: 11px; wrap: word-wrap; }
             Rectangle { vertical-stretch: 1; }
             HorizontalLayout {
                 spacing: 8px;
                 Rectangle { horizontal-stretch: 1; }
-                Pill { label: root.ar ? "إلغاء" : "Cancel"; clicked => { root.cancel(); } }
-                Pill { label: root.ar ? "حفظ" : "Save"; solid: true; clicked => { root.save(root.num, root.mb, root.kb); } }
+                Pill { label: "Cancel"; clicked => { root.cancel(); } }
+                Pill { label: "Save"; solid: true; clicked => { root.save(root.num, root.mb, root.kb); } }
             }
         }
     }
@@ -858,7 +885,6 @@ component ScheduleDlg inherits Rectangle {
     in property <string> name;
     in-out property <string> start;
     in-out property <string> stop;
-    in property <bool> ar: false;
     callback save(string, string);
     callback clear();
     callback cancel();
@@ -877,20 +903,20 @@ component ScheduleDlg inherits Rectangle {
         VerticalLayout {
             padding: 20px;
             spacing: 10px;
-            Text { text: root.ar ? "جدولة التحميل" : "SCHEDULE"; color: Tokens.txt; font-size: 13px; font-weight: 800; letter-spacing: root.ar ? 0px : 2px; }
+            Text { text: "SCHEDULE"; color: Tokens.txt; font-size: 13px; font-weight: 800; letter-spacing: 2px; }
             Text { text: root.name; color: Tokens.txt2; font-size: 12.5px; overflow: elide; }
-            Text { text: root.ar ? "يبدأ الساعة (مثال 9:30 م)" : "Start at (e.g. 9:30 PM)"; color: Tokens.muted; font-size: 12px; }
-            Field { width: 130px; text <=> root.start; placeholder: root.ar ? "9:30 م" : "9:30 PM"; }
-            Text { text: root.ar ? "يقف الساعة (اختياري)" : "Stop at (optional)"; color: Tokens.muted; font-size: 12px; }
-            Field { width: 130px; text <=> root.stop; placeholder: root.ar ? "11:00 م" : "11:00 PM"; }
-            Text { text: root.ar ? "الوقت اللي عدّى النهاردة معناه بكرة. الجدول بيشتغل مرة واحدة وبيتشال لوحده بعد ما ينفّذ." : "A time that already went by today means tomorrow. Each time fires once and then clears itself."; color: Tokens.dim; font-size: 11px; wrap: word-wrap; }
+            Text { text: "Start at (e.g. 9:30 PM)"; color: Tokens.muted; font-size: 12px; }
+            Field { width: 130px; text <=> root.start; placeholder: "9:30 PM"; }
+            Text { text: "Stop at (optional)"; color: Tokens.muted; font-size: 12px; }
+            Field { width: 130px; text <=> root.stop; placeholder: "11:00 PM"; }
+            Text { text: "A time that already went by today means tomorrow. Each time fires once and then clears itself."; color: Tokens.dim; font-size: 11px; wrap: word-wrap; }
             Rectangle { vertical-stretch: 1; }
             HorizontalLayout {
                 spacing: 8px;
-                Pill { label: root.ar ? "مسح الجدول" : "Clear"; clicked => { root.clear(); } }
+                Pill { label: "Clear"; clicked => { root.clear(); } }
                 Rectangle { horizontal-stretch: 1; }
-                Pill { label: root.ar ? "إلغاء" : "Cancel"; clicked => { root.cancel(); } }
-                Pill { label: root.ar ? "حفظ" : "Save"; solid: true; clicked => { root.save(root.start, root.stop); } }
+                Pill { label: "Cancel"; clicked => { root.cancel(); } }
+                Pill { label: "Save"; solid: true; clicked => { root.save(root.start, root.stop); } }
             }
         }
     }
@@ -912,24 +938,28 @@ component TopPill inherits Rectangle {
     in property <color> icon-tint: transparent;
     callback clicked();
     height: root.h;
+    width: Math.max(44px, tx.preferred-width + (root.has-icon ? 52px : 32px));
     border-radius: 11px;
     opacity: root.enabled ? 1.0 : 0.42;
-    background: root.solid ? Tokens.ind : (root.solid-soft ? (ta.has-hover ? Tokens.ind.transparentize(0.8) : Tokens.ind-soft) : (root.on && root.enabled ? Tokens.pill : (ta.has-hover && root.enabled ? Tokens.hover : transparent)));
+    background: root.solid ? (ta.has-hover ? Tokens.pri-hi : Tokens.pri) : (root.solid-soft ? (ta.has-hover ? Tokens.ind.transparentize(0.8) : Tokens.ind-soft) : (root.on && root.enabled ? Tokens.pill : (ta.has-hover && root.enabled ? Tokens.hover : transparent)));
     border-width: 1px;
-    border-color: root.solid ? Tokens.ind : (root.solid-soft ? Tokens.ind.transparentize(0.7) : (ta.has-hover && root.enabled ? Tokens.brd2 : Tokens.brd));
+    border-color: root.solid ? Tokens.pri : (root.solid-soft ? Tokens.ind.transparentize(0.7) : (ta.has-hover && root.enabled ? Tokens.brd2 : Tokens.brd));
     HorizontalLayout {
-        padding-left: root.has-icon ? 9px : 11px;
-        padding-right: root.has-icon ? 11px : 11px;
+        padding-left: 16px;
+        padding-right: 16px;
         spacing: 6px;
-        if root.has-icon && !root.icon-after : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: root.icon-tint == transparent ? (root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt2)) : root.icon-tint; } }
-        Text {
+        alignment: center;
+        if root.has-icon && !root.icon-after : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: root.icon-tint == transparent ? (root.solid ? Tokens.on-pri : (root.solid-soft ? Tokens.ind : Tokens.txt2)) : root.icon-tint; } }
+        tx := Text {
             text: root.label;
-            color: root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt);
+            color: root.solid ? Tokens.on-pri : (root.solid-soft ? Tokens.ind-text : Tokens.txt);
             font-size: 12.5px;
             font-weight: 600;
+            horizontal-alignment: center;
             vertical-alignment: center;
+            overflow: elide;
         }
-        if root.has-icon && root.icon-after : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: root.icon-tint == transparent ? (root.solid ? white : (root.solid-soft ? Tokens.ind : Tokens.txt2)) : root.icon-tint; } }
+        if root.has-icon && root.icon-after : VerticalLayout { alignment: center; Ico { d: root.icon; sz: 12px; tint: root.icon-tint == transparent ? (root.solid ? Tokens.on-pri : Tokens.txt2) : root.icon-tint; } }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { if (root.enabled) { root.clicked(); } } }
 }
@@ -940,7 +970,7 @@ component SegBtn inherits Rectangle {
     in property <bool> active: false;
     callback clicked();
     height: 26px;
-    width: 54px;
+    width: Math.max(54px, txt.preferred-width + 24px);
     border-radius: 9px;
     background: root.active ? Tokens.surf : transparent;
     border-width: 1px;
@@ -982,7 +1012,7 @@ component Switch inherits Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.on ? parent.width - 14px : 2px;
         border-radius: 6px;
-        background: white;
+        background: Tokens.knob;
         animate x { duration: 120ms; }
     }
     TouchArea { mouse-cursor: pointer; clicked => { root.on = !root.on; root.toggled(); } }
@@ -1008,7 +1038,6 @@ component TRow inherits Rectangle {
     in property <Row> r;
     in property <bool> narrow: false;
     in property <bool> selected: false;
-    in property <bool> ar: false;
     callback pick();
     callback toggle();
     callback menu(length, length);
@@ -1069,7 +1098,7 @@ component TRow inherits Rectangle {
             width: 200px;
             padding-left: 12px;
             spacing: 8px;
-            if root.done : Text { text: root.ar ? "مكتمل" : "Completed"; color: Tokens.em-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.done : Text { text: "Completed"; color: Tokens.em-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             if root.live && !root.stalled : Rectangle {
                 width: 66px;
                 height: parent.height;
@@ -1091,10 +1120,10 @@ component TRow inherits Rectangle {
                     }
                 }
             }
-            if root.stalled : Text { text: (root.ar ? "واقف (" : "Stalled (") + root.r.pct-text + ")"; color: Tokens.am-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.stalled : Text { text: ("Stalled (") + root.r.pct-text + ")"; color: Tokens.am-text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             if root.live && !root.stalled : Text { text: root.r.pct-text; color: Tokens.ind-text; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-            if root.r.kind == 1 : Text { text: (root.ar ? "متوقف (" : "Paused (") + root.r.pct-text + ")"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
-            if root.r.kind == 3 : Text { text: root.ar ? "فشل" : "Failed"; color: Tokens.rs; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+            if root.r.kind == 1 : Text { text: ("Paused (") + root.r.pct-text + ")"; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.r.kind == 3 : Text { text: "Failed"; color: Tokens.rs; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
         }
 
@@ -1159,7 +1188,6 @@ export component ProgressWindow inherits Window {
     in property <string> save-to;
     in property <string> action;
     in property <int> kind;
-    in property <bool> ar: false;
     in property <bool> is-torrent: false;
     in property <string> seeds-text;
     in property <string> lim-current: "";
@@ -1200,26 +1228,26 @@ export component ProgressWindow inherits Window {
             }
             Text { text: root.pct-text; color: Tokens.txt; font-size: 11.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
         }
-        InfoRow { label: root.ar ? "الحالة" : "Status"; value: root.state; }
-        InfoRow { label: root.ar ? "حجم الملف" : "File size"; value: root.size-text; }
-        InfoRow { label: root.ar ? "تم تحميل" : "Downloaded"; value: root.done-text; }
-        InfoRow { label: root.ar ? "السرعة" : "Speed"; value: root.speed-text; }
-        InfoRow { label: root.ar ? "الوقت المتبقي" : "Time left"; value: root.left-text; }
-        if root.is-torrent : InfoRow { label: root.ar ? "سيدز / بيرز" : "Seeds / Peers"; value: root.seeds-text; }
-        InfoRow { label: root.ar ? "الحفظ في" : "Save to"; value: root.save-to; }
+        InfoRow { label: "Status"; value: root.state; }
+        InfoRow { label: "File size"; value: root.size-text; }
+        InfoRow { label: "Downloaded"; value: root.done-text; }
+        InfoRow { label: "Speed"; value: root.speed-text; }
+        InfoRow { label: "Time left"; value: root.left-text; }
+        if root.is-torrent : InfoRow { label: "Seeds / Peers"; value: root.seeds-text; }
+        InfoRow { label: "Save to"; value: root.save-to; }
         Rectangle { vertical-stretch: 1; }
         HorizontalLayout {
             spacing: 8px;
             Pill {
-                label: root.ar ? (root.action == "Pause" ? "إيقاف مؤقت" : (root.action == "Open" ? "فتح" : (root.action == "..." ? "..." : "استئناف"))) : root.action;
+                label: root.action;
                 solid: true;
                 clicked => { root.toggle(); }
             }
-            Pill { label: root.ar ? "فتح المجلد" : "Open folder"; clicked => { root.open-folder(); } }
-            Pill { label: root.ar ? "إلغاء التحميل" : "Cancel download"; clicked => { root.cancel(); } }
-            Pill { label: root.ar ? "حد السرعة" : "Speed limit"; clicked => { root.limit-open(); } }
+            Pill { label: "Open folder"; clicked => { root.open-folder(); } }
+            Pill { label: "Cancel download"; clicked => { root.cancel(); } }
+            Pill { label: "Speed limit"; clicked => { root.limit-open(); } }
             Rectangle { horizontal-stretch: 1; }
-            Pill { label: root.ar ? "إخفاء" : "Hide"; clicked => { root.hide-window(); } }
+            Pill { label: "Hide"; clicked => { root.hide-window(); } }
         }
     }
     LimitDlg {
@@ -1233,7 +1261,6 @@ export component ProgressWindow inherits Window {
         kb <=> root.lim-kb;
         num <=> root.lim-num;
         mb <=> root.lim-unit-mb;
-        ar: root.ar;
         save(n, mb, kb) => { root.limit-save(n, mb, kb); root.lim-open = false; }
         cancel() => { root.lim-open = false; }
     }
@@ -1244,7 +1271,6 @@ export component DoneWindow inherits Window {
     default-font-family: "Manrope";
     in-out property <int> accent-kind <=> Tokens.accent;
     in-out property <bool> dark-mode <=> Tokens.dark;
-    in property <bool> ar: false;
     in property <string> name;
     in property <string> size-text;
     in property <string> save-to;
@@ -1253,7 +1279,7 @@ export component DoneWindow inherits Window {
     callback open-file();
     callback open-folder();
     callback close-window();
-    title: root.ar ? "اكتمل التحميل" : "Download complete";
+    title: "Download complete";
     icon: @image-url("../assets/logo.png");
     always-on-top: true;
     background: Tokens.bg;
@@ -1287,20 +1313,20 @@ export component DoneWindow inherits Window {
             VerticalLayout {
                 alignment: center;
                 spacing: 2px;
-                Text { text: root.ar ? "اكتمل التحميل" : "Download complete"; color: Tokens.txt; font-size: 15px; font-weight: 700; }
-                Text { text: root.more > 0 ? ("+\{root.more} " + (root.ar ? "تحميلات كمان خلصت" : "more finished")) : ""; color: Tokens.ind-text; font-size: 11px; }
+                Text { text: "Download complete"; color: Tokens.txt; font-size: 15px; font-weight: 700; }
+                Text { text: root.more > 0 ? ("+\{root.more} " + ("more finished")) : ""; color: Tokens.ind-text; font-size: 11px; }
             }
         }
         Text { text: root.name; color: Tokens.txt; font-size: 13.5px; font-weight: 600; overflow: elide; }
-        InfoRow { label: root.ar ? "حجم الملف" : "File size"; value: root.size-text; }
-        InfoRow { label: root.ar ? "الحفظ في" : "Save to"; value: root.save-to; }
+        InfoRow { label: "File size"; value: root.size-text; }
+        InfoRow { label: "Save to"; value: root.save-to; }
         Rectangle { vertical-stretch: 1; }
         HorizontalLayout {
             spacing: 8px;
-            Pill { label: root.ar ? "فتح الملف" : "Open file"; solid: true; clicked => { root.open-file(); } }
-            Pill { label: root.ar ? "فتح مكان الملف" : "Open folder location"; clicked => { root.open-folder(); } }
+            Pill { label: "Open file"; solid: true; clicked => { root.open-file(); } }
+            Pill { label: "Open folder location"; clicked => { root.open-folder(); } }
             Rectangle { horizontal-stretch: 1; }
-            Pill { label: root.ar ? "إغلاق" : "Close"; clicked => { root.close-window(); } }
+            Pill { label: "Close"; clicked => { root.close-window(); } }
         }
     }
 }
@@ -1313,7 +1339,6 @@ export component WhatsNewWindow inherits Window {
     in property <string> win-title;
     in property <string> heading;
     in property <string> notes;
-    in property <bool> ar: false;
     callback install();
     callback later();
     callback never();
@@ -1345,10 +1370,10 @@ export component WhatsNewWindow inherits Window {
         }
         HorizontalLayout {
             spacing: 8px;
-            VerticalLayout { alignment: center; Pill { label: root.ar ? "مش عايز أشوفها تاني" : "Don't show this again"; clicked => { root.never(); } } }
+            VerticalLayout { alignment: center; Pill { label: "Don't show this again"; clicked => { root.never(); } } }
             Rectangle { horizontal-stretch: 1; }
-            VerticalLayout { alignment: center; Pill { label: root.ar ? "بعدين" : "Later"; clicked => { root.later(); } } }
-            VerticalLayout { alignment: center; Pill { label: root.ar ? "حمّل وثبّت" : "Download & install"; solid: true; clicked => { root.install(); } } }
+            VerticalLayout { alignment: center; Pill { label: "Later"; clicked => { root.later(); } } }
+            VerticalLayout { alignment: center; Pill { label: "Download & install"; solid: true; clicked => { root.install(); } } }
         }
     }
 }
@@ -1357,7 +1382,6 @@ export component TorrentFilesWindow inherits Window {
     default-font-family: "Manrope";
     in-out property <int> accent-kind <=> Tokens.accent;
     in-out property <bool> dark-mode <=> Tokens.dark;
-    in property <bool> ar: false;
     in property <string> name;
     in property <string> summary;
     in property <[FileRow]> files;
@@ -1368,7 +1392,7 @@ export component TorrentFilesWindow inherits Window {
     callback select-none();
     callback change-folder();
     callback begin();
-    title: root.ar ? "اختيار الملفات" : "Choose files";
+    title: "Choose files";
     icon: @image-url("../assets/logo.png");
     background: Tokens.bg;
     min-width: 600px;
@@ -1383,9 +1407,9 @@ export component TorrentFilesWindow inherits Window {
         HorizontalLayout {
             spacing: 8px;
             height: 32px;
-            Text { text: root.ar ? "الحفظ في" : "Save to"; color: Tokens.muted; font-size: 12px; vertical-alignment: center; }
+            Text { text: "Save to"; color: Tokens.muted; font-size: 12px; vertical-alignment: center; }
             Text { text: root.folder; color: Tokens.txt; font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-            Pill { label: root.ar ? "تغيير" : "Change"; clicked => { root.change-folder(); } }
+            Pill { label: "Change"; clicked => { root.change-folder(); } }
         }
         Rectangle {
             vertical-stretch: 1;
@@ -1407,7 +1431,7 @@ export component TorrentFilesWindow inherits Window {
                     width: parent.width - 12px;
                     height: 32px;
                     border-radius: 8px;
-                    background: fta.has-hover ? Tokens.hover : #00000000;
+                    background: fta.has-hover ? Tokens.hover : transparent;
                     HorizontalLayout {
                         padding-left: 8px;
                         padding-right: 8px;
@@ -1420,13 +1444,13 @@ export component TorrentFilesWindow inherits Window {
                                 border-radius: 5px;
                                 border-width: 1px;
                                 border-color: f.sel ? Tokens.ind : Tokens.brd2;
-                                background: f.sel ? Tokens.ind : #00000000;
+                                background: f.sel ? Tokens.ind : transparent;
                                 Ico {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
                                     d: Icons.check;
                                     sz: 10px;
-                                    tint: #ffffff;
+                                    tint: Tokens.knob;
                                     visible: f.sel;
                                 }
                             }
@@ -1443,10 +1467,10 @@ export component TorrentFilesWindow inherits Window {
         }
         HorizontalLayout {
             spacing: 8px;
-            Pill { label: root.ar ? "تحديد الكل" : "Select all"; clicked => { root.select-all(); } }
-            Pill { label: root.ar ? "إلغاء التحديد" : "Select none"; clicked => { root.select-none(); } }
+            Pill { label: "Select all"; clicked => { root.select-all(); } }
+            Pill { label: "Select none"; clicked => { root.select-none(); } }
             Rectangle { horizontal-stretch: 1; }
-            Pill { label: root.ar ? "ابدأ التحميل" : "Start download"; solid: true; clicked => { root.begin(); } }
+            Pill { label: "Start download"; solid: true; clicked => { root.begin(); } }
         }
     }
 }
@@ -1548,7 +1572,6 @@ export component MainWindow inherits Window {
     in-out property <bool> opt-magnet: false;
     in-out property <bool> opt-popup: true;
     in-out property <int> opt-vq: 0;
-    in-out property <bool> ar: false;
     in-out property <int> accent-kind <=> Tokens.accent;
     in-out property <int> accent-saved: 1;
     in-out property <int> bt-peers: 150;
@@ -1556,7 +1579,6 @@ export component MainWindow inherits Window {
     in-out property <bool> opt-btask: true;
     in-out property <string> sched-start;
     in-out property <string> sched-stop;
-    callback lang-changed(bool);
     in-out property <bool> cf-open: false;
     in-out property <string> cf-title;
     in-out property <string> cf-text;
@@ -1677,7 +1699,7 @@ export component MainWindow inherits Window {
     in-out property <int> sel-index: -1;
     property <Row> cur: root.rows[Math.max(0, Math.min(root.sel-index, root.rows.length - 1))];
     property <bool> cur-ok: root.sel-id != 0 && root.sel-index >= 0 && root.rows.length > 0 && root.cur.id == root.sel-id;
-    out property <string> heading: root.ar ? (root.filter == 0 ? "كل التحميلات" : (root.filter == 1 ? "التحميلات النشطة" : (root.filter == 2 ? "الملفات المكتملة" : (root.filter == 3 ? "المتوقفة" : (root.filter == 4 ? "المحذوفات" : (root.filter == 5 ? "البرامج و ISO" : (root.filter == 6 ? "الملفات المضغوطة" : (root.filter == 7 ? "فيديو وصوت" : "مستندات")))))))) : (root.filter == 0 ? "All downloads" : (root.filter == 1 ? "Active transfers" : (root.filter == 2 ? "Completed files" : (root.filter == 3 ? "Paused transfers" : (root.filter == 4 ? "Trash" : (root.filter == 5 ? "Programs & ISOs" : (root.filter == 6 ? "Compressed archives" : (root.filter == 7 ? "Video & Audio" : "Documents"))))))));
+    out property <string> heading: (root.filter == 0 ? "All downloads" : (root.filter == 1 ? "Active transfers" : (root.filter == 2 ? "Completed files" : (root.filter == 3 ? "Paused transfers" : (root.filter == 4 ? "Trash" : (root.filter == 5 ? "Programs & ISOs" : (root.filter == 6 ? "Compressed archives" : (root.filter == 7 ? "Video & Audio" : "Documents"))))))));
 
     function set-filter(i: int) {
         root.filter = i;
@@ -1698,9 +1720,9 @@ export component MainWindow inherits Window {
                 padding-bottom: 6px;
                 spacing: 10px;
                 Text { text: root.upd-text; color: Tokens.txt; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                if !root.upd-busy : TopPill { label: root.ar ? "حمّل وثبّت" : "Download & install"; h: 26px; solid: true; clicked => { root.upd-install(); } }
-                if root.upd-busy : Text { text: root.ar ? "بيحمّل..." : "Downloading..."; color: Tokens.txt2; font-size: 12px; vertical-alignment: center; }
-                TopPill { label: root.ar ? "بعدين" : "Later"; h: 26px; clicked => { root.upd-later(); } }
+                if !root.upd-busy : TopPill { label: "Download & install"; h: 26px; solid: true; clicked => { root.upd-install(); } }
+                if root.upd-busy : Text { text: "Downloading..."; color: Tokens.txt2; font-size: 12px; vertical-alignment: center; }
+                TopPill { label: "Later"; h: 26px; clicked => { root.upd-later(); } }
             }
         }
 
@@ -1747,45 +1769,34 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                TopPill { label: root.ar ? "تحميل جديد" : "New download"; h: 30px; has-icon: true; icon: Icons.plus; icon-tint: Tokens.ind-text; clicked => { root.dlg-open = true; } }
+                TopPill { label: "New download"; h: 30px; has-icon: true; icon: Icons.plus; icon-tint: Tokens.ind-text; clicked => { root.dlg-open = true; } }
 
                 Rectangle { horizontal-stretch: 1; min-width: 0px; }
 
-                // language
-                Rectangle {
-                    height: 30px;
-                    width: 58px;
-                    border-radius: 12px;
-                    background: lg.has-hover ? Tokens.hover : Tokens.surf;
-                    border-width: 1px;
-                    border-color: lg.has-hover ? Tokens.brd2 : Tokens.brd;
-                    Text {
-                        text: root.ar ? "EN" : "عربي";
-                        color: Tokens.txt;
-                        font-family: "Cairo";
-                        font-size: 12.5px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    lg := TouchArea { mouse-cursor: pointer; clicked => { root.lang-changed(!root.ar); } }
-                }
-
                 // speed limit: a switch plus a label that opens the value editor
                 Rectangle {
-                    width: root.limit-on && root.limit-kb > 0 ? 186px : 132px;
+                    width: root.limit-on && root.limit-kb > 0 ? 196px : 140px;
                     height: 32px;
                     border-radius: 11px;
-                    background: Tokens.surf;
+                    background: lim.has-hover ? Tokens.hover : Tokens.surf;
                     border-width: 1px;
-                    border-color: root.limit-on ? Tokens.ind : Tokens.brd;
+                    border-color: root.limit-on ? Tokens.ind : (lim.has-hover ? Tokens.brd2 : Tokens.brd);
+                    // the whole pill opens the editor; the switch is drawn after this and keeps its own clicks
+                    lim := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.limit-edit-num = root.limit-kb >= 1024 ? (root.limit-kb / 1024) + "" : root.limit-kb + "";
+                            root.limit-edit-mb = root.limit-kb == 0 || root.limit-kb >= 1024;
+                            root.limit-pop-open = !root.limit-pop-open;
+                        }
+                    }
                     HorizontalLayout {
                         padding-left: 10px;
                         padding-right: 10px;
                         spacing: 6px;
                         VerticalLayout { alignment: center; Ico { d: Icons.limit; sz: 14px; tint: root.limit-on ? Tokens.ind : Tokens.txt2; } }
                         Text {
-                            text: root.limit-on && root.limit-kb > 0 ? ((root.ar ? "الحد · " : "Limit · ") + (root.limit-kb >= 1024 ? (root.limit-kb / 1024) + " MB/s" : root.limit-kb + " KB/s")) : (root.ar ? "الحد" : "Limit");
+                            text: root.limit-on && root.limit-kb > 0 ? (("Limit · ") + (root.limit-kb >= 1024 ? (root.limit-kb / 1024) + " MB/s" : root.limit-kb + " KB/s")) : ("Limit");
                             color: Tokens.txt;
                             font-size: 12.5px;
                             font-weight: 600;
@@ -1794,30 +1805,36 @@ export component MainWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; min-width: 0px; }
                         VerticalLayout {
                             alignment: center;
-                            Switch {
-                                on <=> root.limit-on;
-                                toggled => {
-                                    root.limit-on = !root.limit-on;
-                                    if (!root.limit-on) { root.limit-kb = 0; }
-                                    root.save-settings();
+                            Rectangle {
+                                width: 32px;
+                                height: 32px;
+                                background: transparent;
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Switch { on <=> root.limit-on; }
+                                    }
+                                }
+                                // a full 32x32 hit target over the 28x16 switch: turns the limit on and opens the value field
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.limit-on = !root.limit-on;
+                                        if (root.limit-on) {
+                                            root.limit-edit-num = root.limit-kb >= 1024 ? (root.limit-kb / 1024) + "" : root.limit-kb + "";
+                                            root.limit-edit-mb = root.limit-kb == 0 || root.limit-kb >= 1024;
+                                            root.limit-pop-open = true;
+                                        } else {
+                                            root.limit-kb = 0;
+                                            root.limit-pop-open = false;
+                                        }
+                                        root.save-settings();
+                                    }
                                 }
                             }
                         }
                     }
-                    // the label half opens the editor
-                    TouchArea {
-                        x: 0px;
-                        y: 0px;
-                        width: parent.width - 42px;
-                        height: parent.height;
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.limit-edit-num = root.limit-kb >= 1024 ? (root.limit-kb / 1024) + "" : root.limit-kb + "";
-                            root.limit-edit-mb = root.limit-kb == 0 || root.limit-kb >= 1024;
-                            root.limit-pop-open = !root.limit-pop-open;
-                        }
-                    }
-
                 }
 
                 // theme: Light / Dark
@@ -1830,8 +1847,8 @@ export component MainWindow inherits Window {
                     border-color: Tokens.brd;
                     HorizontalLayout {
                         padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px;
-                        SegBtn { label: root.ar ? "فاتح" : "Light"; width: 55px; active: !root.dark-mode; clicked => { root.theme-pref = 1; root.apply-theme(); } }
-                        SegBtn { label: root.ar ? "غامق" : "Dark"; width: 55px; active: root.dark-mode; clicked => { root.theme-pref = 2; root.apply-theme(); } }
+                        SegBtn { label: "Light"; width: 55px; active: !root.dark-mode; clicked => { root.theme-pref = 1; root.apply-theme(); } }
+                        SegBtn { label: "Dark"; width: 55px; active: root.dark-mode; clicked => { root.theme-pref = 2; root.apply-theme(); } }
                     }
                 }
 
@@ -1892,29 +1909,29 @@ export component MainWindow inherits Window {
                                     Image { source: Icons.plus; colorize: Tokens.on-ind; width: 16px; height: 16px; image-fit: contain; }
                                 }
                             }
-                            Text { text: root.ar ? "أضف رابط / تورنت" : "Add URL / Torrent"; color: Tokens.on-ind; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: "Add URL / Torrent"; color: Tokens.on-ind; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                         }
                         at := TouchArea { mouse-cursor: pointer; clicked => { root.dlg-open = true; } }
                     }
-                    NavItem { label: root.ar ? "افتح ملف .torrent" : "Open .torrent file"; icon: Icons.doc; clicked => { root.grab-torrent-file(); } }
+                    NavItem { label: "Open .torrent file"; icon: Icons.doc; clicked => { root.grab-torrent-file(); } }
 
                     // engines
                     VerticalLayout {
                         spacing: 1px;
-                        Text { text: root.ar ? "المحرّكات" : "ENGINES"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: root.ar ? 0px : 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
-                        NavItem { label: root.ar ? "كل التحميلات" : "All downloads"; icon: Icons.all; count: "\{root.count-all}"; active: root.filter == 0; clicked => { root.set-filter(0); } }
-                        NavItem { label: root.ar ? "HTTP / ملفات" : "HTTP / Files"; icon: Icons.download; count: "\{root.count-programs}"; active: root.filter == 5; clicked => { root.set-filter(5); } }
-                        NavItem { label: root.ar ? "تورنت" : "Torrents"; icon: Icons.p2p; count: "aria2"; count-fg: Tokens.ind; count-bg: Tokens.ind-soft; active: root.filter == 9; clicked => { root.set-filter(9); } }
-                        NavItem { label: root.ar ? "مواقع فيديو" : "Video sites"; icon: Icons.play2; count: "yt-dlp"; active: root.filter == 7; clicked => { root.set-filter(7); } }
-                        NavItem { label: root.ar ? "معارض صور" : "Image gallery"; icon: Icons.media; count: "gallery-dl"; active: root.filter == 8; clicked => { root.set-filter(8); } }
+                        Text { text: "ENGINES"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
+                        NavItem { label: "All downloads"; icon: Icons.all; count: "\{root.count-all}"; active: root.filter == 0; clicked => { root.set-filter(0); } }
+                        NavItem { label: "HTTP / Files"; icon: Icons.download; count: "\{root.count-programs}"; active: root.filter == 5; clicked => { root.set-filter(5); } }
+                        NavItem { label: "Torrents"; icon: Icons.p2p; count: "aria2"; count-fg: Tokens.ind; count-bg: Tokens.ind-soft; active: root.filter == 9; clicked => { root.set-filter(9); } }
+                        NavItem { label: "Video sites"; icon: Icons.play2; count: "yt-dlp"; active: root.filter == 7; clicked => { root.set-filter(7); } }
+                        NavItem { label: "Image gallery"; icon: Icons.media; count: "gallery-dl"; active: root.filter == 8; clicked => { root.set-filter(8); } }
                     }
 
                     // state
                     VerticalLayout {
                         spacing: 1px;
-                        Text { text: root.ar ? "الحالة" : "STATE"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: root.ar ? 0px : 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
-                        NavItem { label: root.ar ? "نشط وفي الانتظار" : "Active & Queued"; count: "\{root.count-active}"; active: root.filter == 1; clicked => { root.set-filter(1); } }
-                        NavItem { label: root.ar ? "مكتمل" : "Completed"; count: "\{root.count-done}"; active: root.filter == 2; clicked => { root.set-filter(2); } }
+                        Text { text: "STATE"; color: Tokens.muted; font-size: 11.5px; font-weight: 600; letter-spacing: 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
+                        NavItem { label: "Active & Queued"; count: "\{root.count-active}"; active: root.filter == 1; clicked => { root.set-filter(1); } }
+                        NavItem { label: "Completed"; count: "\{root.count-done}"; active: root.filter == 2; clicked => { root.set-filter(2); } }
 
                     }
 
@@ -1931,9 +1948,9 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             padding-left: 9px;
                             padding-right: 9px;
-                            Text { text: root.ar ? "جسر الإضافة" : "Extension Bridge"; color: Tokens.txt2; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: "Extension Bridge"; color: Tokens.txt2; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
                             Text { text: "●"; color: Tokens.em; font-size: 10px; vertical-alignment: center; }
-                            Text { text: root.ar ? " جاهز" : " Ready"; color: Tokens.em-text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                            Text { text: " Ready"; color: Tokens.em-text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
                         }
                     }
                 }
@@ -1999,7 +2016,7 @@ export component MainWindow inherits Window {
                                 y: 0px;
                                 height: parent.height;
                                 width: parent.width - 38px;
-                                text: root.ar ? "ابحث في التحميلات..." : "Search downloads...";
+                                text: "Search downloads...";
                                 color: Tokens.muted;
                                 font-size: 12.5px;
                                 vertical-alignment: center;
@@ -2018,9 +2035,9 @@ export component MainWindow inherits Window {
                             border-color: Tokens.brd;
                             HorizontalLayout {
                                 padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px;
-                                SegBtn { label: root.ar ? "الكل" : "All"; active: root.status-filter == 0; clicked => { root.set-status(0); } }
-                                SegBtn { label: root.ar ? "نشط" : "Active"; active: root.status-filter == 1; clicked => { root.set-status(1); } }
-                                SegBtn { label: root.ar ? "مكتمل" : "Done"; active: root.status-filter == 2; clicked => { root.set-status(2); } }
+                                SegBtn { label: "All"; active: root.status-filter == 0; clicked => { root.set-status(0); } }
+                                SegBtn { label: "Active"; active: root.status-filter == 1; clicked => { root.set-status(1); } }
+                                SegBtn { label: "Done"; active: root.status-filter == 2; clicked => { root.set-status(2); } }
                             }
                         }
                     }
@@ -2031,47 +2048,47 @@ export component MainWindow inherits Window {
                         height: 32px;
 
                         TopPill {
-                            label: root.ar ? "استئناف" : "Resume";
+                            label: "Resume";
                             has-icon: true;
                             icon: Icons.play2;
                             enabled: root.sel-count > 0;
                             clicked => { root.sel-resume(); }
                         }
                         TopPill {
-                            label: root.ar ? "إيقاف مؤقت" : "Pause";
+                            label: "Pause";
                             has-icon: true;
                             icon: Icons.stop;
                             enabled: root.sel-count > 0;
                             clicked => { root.sel-pause(); }
                         }
                         TopPill {
-                            label: root.ar ? "تقدم" : "Progress";
+                            label: "Progress";
                             has-icon: true;
                             icon: Icons.limit;
                             enabled: root.sel-count > 0;
                             clicked => { root.menu-action(root.sel-id, "progress"); }
                         }
                         TopPill {
-                            label: root.ar ? "إزالة" : "Remove";
+                            label: "Remove";
                             has-icon: true;
                             icon: Icons.x2;
                             enabled: root.sel-count > 0;
                             clicked => {
                                 if (root.sel-count > 0) {
-                                    root.ask-confirm(root.ar ? "حذف المحدد" : "DELETE SELECTED", root.ar ? "عايز تعمل إيه في \{root.sel-count} عنصر؟ \"إزالة من القائمة بس\" بتسيب الملفات على جهازك. \"حذف مع الملفات\" بتمسحها من جهازك كمان ومفيش رجوع." : "What to do with \{root.sel-count} items? \"Remove from list only\" keeps the files on your disk. \"Delete with files\" also deletes them from your disk (no undo).", root.ar ? "حذف مع الملفات" : "Delete with files", "sel-delete-files", 0);
-                                    root.cf-label2 = root.ar ? "إزالة من القائمة بس" : "Remove from list only";
+                                    root.ask-confirm("DELETE SELECTED", "What to do with \{root.sel-count} items? \"Remove from list only\" keeps the files on your disk. \"Delete with files\" also deletes them from your disk (no undo).", "Delete with files", "sel-delete-files", 0);
+                                    root.cf-label2 = "Remove from list only";
                                     root.cf-action2 = "sel-remove";
                                 }
                             }
                         }
                         TopPill {
-                            label: root.ar ? "إيقاف الكل" : "Pause all";
+                            label: "Pause all";
                             has-icon: true;
                             icon: Icons.stopall;
                             clicked => { root.pause-all(); }
                         }
                         TopPill {
-                            label: (root.ar ? "الطوابير (" : "Queues (") + "\{root.conns}T)";
+                            label: ("Queues (") + "\{root.conns}T)";
                             has-icon: true;
                             icon: Icons.threads;
                             clicked => {
@@ -2080,7 +2097,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         TopPill {
-                            label: root.ar ? "المزيد" : "More";
+                            label: "More";
                             has-icon: true;
                             icon: Icons.dots;
                             on: root.more-open;
@@ -2090,14 +2107,14 @@ export component MainWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; min-width: 0px; }
 
                         if root.sel-count > 0 : Text {
-                            text: root.ar ? "\{root.sel-count} محدد" : "\{root.sel-count} selected";
+                            text: "\{root.sel-count} selected";
                             color: Tokens.ind-text;
                             font-size: 12px;
                             font-weight: 600;
                             vertical-alignment: center;
                         }
-                        if root.rows.length > 0 && !root.narrow : TopPill { label: root.ar ? "تحديد الكل" : "Select all"; h: 28px; clicked => { root.select-all(); } }
-                        if root.sel-count > 0 : TopPill { label: root.ar ? "إلغاء التحديد" : "Clear"; h: 28px; clicked => { root.select-none(); } }
+                        if root.rows.length > 0 && !root.narrow : TopPill { label: "Select all"; h: 28px; clicked => { root.select-all(); } }
+                        if root.sel-count > 0 : TopPill { label: "Clear"; h: 28px; clicked => { root.select-none(); } }
                     }
 
                     // the table
@@ -2132,37 +2149,37 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         horizontal-stretch: 1;
                                         min-width: root.narrow ? 110px : 170px;
-                                        Text { text: root.ar ? "الاسم" : "Name"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
+                                        Text { text: "Name"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     HorizontalLayout {
                                         width: 200px;
                                         padding-left: 12px;
-                                        Text { text: root.ar ? "الحالة / التقدم" : "Status / Progress"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
+                                        Text { text: "Status / Progress"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     HorizontalLayout {
                                         width: 150px;
                                         padding-left: 12px;
-                                        Text { text: root.ar ? "السرعة" : "Speed"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
+                                        Text { text: "Speed"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     HorizontalLayout {
                                         width: 142px;
                                         padding-left: 12px;
-                                        Text { text: root.ar ? "الحجم" : "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
+                                        Text { text: "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     if !root.narrow : HorizontalLayout {
                                         width: 143px;
                                         padding-left: 12px;
-                                        Text { text: root.ar ? "الأقران / الجودة" : "Peers / Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
+                                        Text { text: "Peers / Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     if !root.narrow : HorizontalLayout {
                                         width: 150px;
                                         padding-left: 12px;
-                                        Text { text: root.ar ? "الوقت" : "ETA"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
+                                        Text { text: "ETA"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                     }
                                 }
                             }
@@ -2171,7 +2188,7 @@ export component MainWindow inherits Window {
                             if root.rows.length == 0 : Rectangle {
                                 vertical-stretch: 1;
                                 Text {
-                                    text: root.ar ? "مفيش حاجة مطابقة للفلتر الحالي." : "No transfers match the current filter.";
+                                    text: "No transfers match the current filter.";
                                     color: Tokens.muted;
                                     font-size: 13px;
                                     horizontal-alignment: center;
@@ -2197,7 +2214,6 @@ export component MainWindow inherits Window {
                                         }
                                         TRow {
                                             r: r;
-                                            ar: root.ar;
                                             narrow: root.narrow;
                                             selected: root.sel-id == r.id;
                                             pick => { root.sel-id = r.id; root.sel-index = i; }
@@ -2247,7 +2263,7 @@ export component MainWindow inherits Window {
                                     self.text = "";
                                 }
                             }
-                            TopPill { label: root.ar ? "خيارات..." : "Options..."; h: 30px; clicked => { root.dlg-open = true; } }
+                            TopPill { label: "Options..."; h: 30px; clicked => { root.dlg-open = true; } }
                             Rectangle {
                                 width: 34px;
                                 height: 34px;
@@ -2268,7 +2284,7 @@ export component MainWindow inherits Window {
                             y: 0px;
                             height: parent.height;
                             width: parent.width - 200px;
-                            text: root.ar ? "الصق رابط أو magnet، و Enter عشان تضيفه." : "Paste an address or magnet link. Press Enter to add it.";
+                            text: "Paste an address or magnet link. Press Enter to add it.";
                             color: Tokens.muted;
                             font-size: 13.5px;
                             vertical-alignment: center;
@@ -2291,10 +2307,10 @@ export component MainWindow inherits Window {
                     mcol := VerticalLayout {
                         padding: 6px;
                         spacing: 1px;
-                        MenuRow { label: root.ar ? "استئناف الكل" : "Resume all paused"; clicked => { root.resume-all(); root.more-open = false; } }
-                        MenuRow { label: root.ar ? "إيقاف الكل" : "Pause all"; clicked => { root.pause-all(); root.more-open = false; } }
+                        MenuRow { label: "Resume all paused"; clicked => { root.resume-all(); root.more-open = false; } }
+                        MenuRow { label: "Pause all"; clicked => { root.pause-all(); root.more-open = false; } }
                         MenuSep { }
-                        MenuRow { label: root.ar ? "مسح المكتملة" : "Clear completed"; clicked => { root.more-open = false; root.ask-confirm(root.ar ? "مسح المكتملة" : "CLEAR COMPLETED", root.ar ? "تشيل كل التحميلات المكتملة من القائمة؟ الملفات هتفضل على جهازك." : "Remove every completed download from the list? The files stay on your disk.", root.ar ? "مسح" : "Clear", "clear-completed", 0); } }
+                        MenuRow { label: "Clear completed"; clicked => { root.more-open = false; root.ask-confirm("CLEAR COMPLETED", "Remove every completed download from the list? The files stay on your disk.", "Clear", "clear-completed", 0); } }
                     }
                 }
             }
@@ -2325,10 +2341,10 @@ export component MainWindow inherits Window {
                 padding: 16px;
                 spacing: 10px;
                 HorizontalLayout {
-                    Text { text: root.ar ? "دفعة روابط" : "Batch URL queue"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: "Batch URL queue"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                     IconBtn { d: Icons.close; clicked => { root.grab-open = false; } }
                 }
-                Text { text: root.ar ? "الصق روابط كتير (رابط في كل سطر) عشان تتحمّل كلها مرة واحدة. أو الصق رابط صفحة واضغط فحص الصفحة، أو حمّل روابط من ملف txt." : "Paste multiple direct links (one per line) to queue them at once, or scan a page for its file links."; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
+                Text { text: "Paste multiple direct links (one per line) to queue them at once, or scan a page for its file links."; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
                 Rectangle {
                     vertical-stretch: 1;
                     border-radius: Tokens.r-field;
@@ -2351,14 +2367,14 @@ export component MainWindow inherits Window {
                 Text { text: root.grab-status; color: Tokens.ind-text; font-size: 12px; }
                 HorizontalLayout {
                     spacing: 6px;
-                    GhostBtn { label: root.ar ? "لصق" : "Paste"; h: 28px; clicked => { root.grab-paste(); } }
-                    GhostBtn { label: root.ar ? "من ملف txt" : "Load .txt"; h: 28px; clicked => { root.grab-load-file(); } }
-                    GhostBtn { label: root.ar ? "فحص الصفحة" : "Scan page"; h: 28px; clicked => { root.grab-scan(root.grab-text); } }
-                    GhostBtn { label: root.ar ? "ملف تورنت" : "Torrent file"; h: 28px; clicked => { root.grab-torrent-file(); } }
+                    GhostBtn { label: "Paste"; h: 28px; clicked => { root.grab-paste(); } }
+                    GhostBtn { label: "Load .txt"; h: 28px; clicked => { root.grab-load-file(); } }
+                    GhostBtn { label: "Scan page"; h: 28px; clicked => { root.grab-scan(root.grab-text); } }
+                    GhostBtn { label: "Torrent file"; h: 28px; clicked => { root.grab-torrent-file(); } }
                     Rectangle { horizontal-stretch: 1; }
-                    GhostBtn { label: root.ar ? "مسح" : "Clear"; h: 28px; clicked => { root.grab-text = ""; root.grab-status = ""; } }
-                    GhostBtn { label: root.ar ? "إغلاق" : "Cancel"; h: 28px; clicked => { root.grab-open = false; } }
-                    SolidBtn { label: root.ar ? "تحميل الكل" : "Queue all"; clicked => { root.grab-download(root.grab-text); } }
+                    GhostBtn { label: "Clear"; h: 28px; clicked => { root.grab-text = ""; root.grab-status = ""; } }
+                    GhostBtn { label: "Cancel"; h: 28px; clicked => { root.grab-open = false; } }
+                    SolidBtn { label: "Queue all"; clicked => { root.grab-download(root.grab-text); } }
                 }
             }
         }
@@ -2396,18 +2412,18 @@ export component MainWindow inherits Window {
                         Text { text: "v" + root.app-version; color: Tokens.muted; font-size: 12px; }
                     }
                 }
-                Text { text: root.ar ? "مدير تحميل خفيف لويندوز: روابط مباشرة، تورنت، فيديو، ومعارض صور." : "A light download manager for Windows: direct links, torrents, video and image galleries."; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
-                Text { text: root.ar ? "© 2026 yonechan09-hub. كل الحقوق محفوظة." : "© 2026 yonechan09-hub. All rights reserved."; color: Tokens.muted; font-size: 12px; }
+                Text { text: "A light download manager for Windows: direct links, torrents, video and image galleries."; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
+                Text { text: "© 2026 yonechan09-hub. All rights reserved."; color: Tokens.muted; font-size: 12px; }
                 Rectangle { height: 1px; background: Tokens.brd; }
                 // the widget draws its own logo and text, so it sits on a light card to stay readable
                 Rectangle {
                     border-radius: 12px;
-                    background: #f4f4f5;
+                    background: Tokens.logo-card;
                     VerticalLayout { padding: 8px; AboutSlint { } }
                 }
                 HorizontalLayout {
                     alignment: end;
-                    Pill { label: root.ar ? "إغلاق" : "Close"; solid: true; clicked => { root.about-open = false; } }
+                    Pill { label: "Close"; solid: true; clicked => { root.about-open = false; } }
                 }
             }
         }
@@ -2424,7 +2440,7 @@ export component MainWindow inherits Window {
         TouchArea { }
         Rectangle {
             width: Math.min(820px, parent.width - 40px);
-            height: Math.min(setcols.preferred-height + 128px, parent.height - 40px);
+            height: Math.min(setcols.preferred-height + 124px, parent.height - 40px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: Tokens.r-dialog;
@@ -2432,34 +2448,45 @@ export component MainWindow inherits Window {
             border-width: 1px;
             border-color: Tokens.brd;
             VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
+                padding: 0px;
+                spacing: 0px;
+                // 1. fixed header
                 HorizontalLayout {
                     spacing: 10px;
-                    Text { text: root.ar ? "الإعدادات" : "Settings"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
-                    GhostBtn { label: root.ar ? "عن البرنامج" : "About"; h: 26px; clicked => { root.about-open = true; } }
+                    padding-left: 20px;
+                    padding-right: 16px;
+                    padding-top: 14px;
+                    padding-bottom: 12px;
+                    Text { text: "Settings"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    GhostBtn { label: "About"; h: 26px; clicked => { root.about-open = true; } }
                     IconBtn { d: Icons.close; clicked => { root.accent-kind = root.accent-saved; root.settings-open = false; } }
                 }
                 Rectangle { height: 1px; background: Tokens.brd; }
+                // 2. content: takes every pixel the header and footer leave, nothing sits under the footer
                 setfl := Flickable {
                     vertical-stretch: 1;
+                    min-height: 0px;
                     viewport-height: setcols.preferred-height;
                     setcols := HorizontalLayout {
                     spacing: 26px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 14px;
+                    padding-bottom: 16px;
                     VerticalLayout {
                         spacing: 5px;
                         alignment: start;
-                        Text { text: root.ar ? "مجلد التحميل" : "Download folder"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Download folder"; color: Tokens.txt2; font-size: 12px; }
                         Field { text <=> root.folder-text; }
-                        Text { text: root.ar ? "المجلد المؤقت (بيانات التحميل غير المكتمل)" : "Temp folder (unfinished download data)"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Temp folder (unfinished download data)"; color: Tokens.txt2; font-size: 12px; }
                         HorizontalLayout {
                             spacing: 8px;
                             Field { text <=> root.temp-text; horizontal-stretch: 1; }
-                            GhostBtn { label: root.ar ? "اختيار" : "Browse"; clicked => { root.temp-browse(); } }
+                            GhostBtn { label: "Browse"; clicked => { root.temp-browse(); } }
                         }
-                        Text { text: root.ar ? "بروكسي (اختياري، يحتاج إعادة تشغيل)" : "Proxy (optional, needs a restart)"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Proxy (optional, needs a restart)"; color: Tokens.txt2; font-size: 12px; }
                         Field { text <=> root.proxy-text; placeholder: "http://127.0.0.1:8080"; }
-                        Text { text: root.ar ? "عدد الاتصالات لكل تحميل" : "Max connections per file"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Max connections per file"; color: Tokens.txt2; font-size: 12px; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
@@ -2468,11 +2495,11 @@ export component MainWindow inherits Window {
                             Pill { label: "16"; hot: root.conns == 16; clicked => { root.conns = 16; } }
                             Pill { label: "24"; hot: root.conns == 24; clicked => { root.conns = 24; } }
                         }
-                        Text { text: root.ar ? "حد السرعة (لكل التحميلات معاً)" : "Speed limit (all downloads together)"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Speed limit (all downloads together)"; color: Tokens.txt2; font-size: 12px; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
-                            Pill { label: root.ar ? "بدون" : "Off"; hot: root.limit-kb == 0; clicked => { root.limit-kb = 0; root.limit-num = ""; } }
+                            Pill { label: "Off"; hot: root.limit-kb == 0; clicked => { root.limit-kb = 0; root.limit-num = ""; } }
                             Pill { label: "1 MB/s"; hot: root.limit-kb == 1000; clicked => { root.limit-kb = 1000; root.limit-num = ""; } }
                             Pill { label: "2 MB/s"; hot: root.limit-kb == 2000; clicked => { root.limit-kb = 2000; root.limit-num = ""; } }
                             Pill { label: "5 MB/s"; hot: root.limit-kb == 5000; clicked => { root.limit-kb = 5000; root.limit-num = ""; } }
@@ -2481,84 +2508,77 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
-                            Field { width: 104px; text <=> root.limit-num; placeholder: root.ar ? "قيمة مخصصة" : "Custom value"; }
+                            Field { width: 104px; text <=> root.limit-num; placeholder: "Custom value"; }
                             Pill { label: "KB/s"; hot: !root.limit-unit-mb; clicked => { root.limit-unit-mb = false; } }
                             Pill { label: "MB/s"; hot: root.limit-unit-mb; clicked => { root.limit-unit-mb = true; } }
-                            Pill { label: root.ar ? "تطبيق" : "Set"; clicked => { root.limit-custom(); } }
+                            Pill { label: "Set"; clicked => { root.limit-custom(); } }
                         }
-                        Text { text: root.ar ? "جودة الفيديو (يوتيوب والمواقع المشابهة)" : "Video quality (YouTube and similar sites)"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Video quality (YouTube and similar sites)"; color: Tokens.txt2; font-size: 12px; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
-                            Pill { label: root.ar ? "الأعلى" : "Best"; hot: root.opt-vq == 0; clicked => { root.opt-vq = 0; } }
+                            Pill { label: "Best"; hot: root.opt-vq == 0; clicked => { root.opt-vq = 0; } }
                             Pill { label: "1080p"; hot: root.opt-vq == 1; clicked => { root.opt-vq = 1; } }
                             Pill { label: "720p"; hot: root.opt-vq == 2; clicked => { root.opt-vq = 2; } }
                             Pill { label: "480p"; hot: root.opt-vq == 3; clicked => { root.opt-vq = 3; } }
-                            Pill { label: root.ar ? "صوت" : "Audio"; hot: root.opt-vq == 4; clicked => { root.opt-vq = 4; } }
+                            Pill { label: "Audio"; hot: root.opt-vq == 4; clicked => { root.opt-vq = 4; } }
                         }
-                        Text { text: root.ar ? "لما كل التحميلات تخلص" : "When all downloads finish"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "When all downloads finish"; color: Tokens.txt2; font-size: 12px; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
-                            Pill { label: root.ar ? "لا شيء" : "Nothing"; hot: root.finish == 0; clicked => { root.finish = 0; } }
-                            Pill { label: root.ar ? "خروج" : "Exit"; hot: root.finish == 1; clicked => { root.finish = 1; } }
-                            Pill { label: root.ar ? "سكون" : "Sleep"; hot: root.finish == 2; clicked => { root.finish = 2; } }
-                            Pill { label: root.ar ? "إغلاق" : "Shutdown"; hot: root.finish == 3; clicked => { root.finish = 3; } }
+                            Pill { label: "Nothing"; hot: root.finish == 0; clicked => { root.finish = 0; } }
+                            Pill { label: "Exit"; hot: root.finish == 1; clicked => { root.finish = 1; } }
+                            Pill { label: "Sleep"; hot: root.finish == 2; clicked => { root.finish = 2; } }
+                            Pill { label: "Shutdown"; hot: root.finish == 3; clicked => { root.finish = 3; } }
                         }
                     }
                     VerticalLayout {
                         spacing: 5px;
                         alignment: start;
                         // appearance: the theme switch and the accent
-                        Text { text: root.ar ? "المظهر" : "Appearance"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Appearance"; color: Tokens.txt2; font-size: 12px; }
+                        // three short rows so the block always fits the column, whatever the window width
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
-                            Pill {
-                                label: root.ar ? "فاتح" : "Light";
-                                hot: !root.dark-mode;
-                                clicked => { root.dark-mode = false; root.theme-changed(0); }
-                            }
-                            Pill {
-                                label: root.ar ? "غامق" : "Dark";
-                                hot: root.dark-mode;
-                                clicked => { root.dark-mode = true; root.theme-changed(1); }
-                            }
-                            Rectangle { width: 10px; }
-                            AccentPill { swatch: Tokens.dark ? #34D399 : #059669; label: root.ar ? "زمردي" : "Emerald"; hot: root.accent-kind == 0; clicked => { root.accent-kind = 0; } }
-                            AccentPill { swatch: Tokens.dark ? #5D5FF0 : #4F46E5; label: root.ar ? "أنديجو" : "Indigo"; hot: root.accent-kind == 1; clicked => { root.accent-kind = 1; } }
-                            AccentPill { swatch: Tokens.dark ? #FBBF24 : #D97706; label: root.ar ? "عسلي" : "Amber"; hot: root.accent-kind == 2; clicked => { root.accent-kind = 2; } }
+                            Pill { label: "Light"; hot: !root.dark-mode; clicked => { root.dark-mode = false; root.theme-changed(0); } }
+                            Pill { label: "Dark"; hot: root.dark-mode; clicked => { root.dark-mode = true; root.theme-changed(1); } }
                         }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
-                            AccentPill { swatch: Tokens.dark ? #FB7185 : #E11D48; label: root.ar ? "وردي" : "Rose"; hot: root.accent-kind == 3; clicked => { root.accent-kind = 3; } }
-                            AccentPill { swatch: Tokens.dark ? #38BDF8 : #0284C7; label: root.ar ? "سماوي" : "Cyan"; hot: root.accent-kind == 4; clicked => { root.accent-kind = 4; } }
-                            AccentPill { swatch: Tokens.dark ? #F4F4F5 : #18181B; label: root.ar ? "رمادي" : "Slate"; hot: root.accent-kind == 5; clicked => { root.accent-kind = 5; } }
-                            Rectangle { width: 10px; }
-                            Pill { label: "English"; hot: !root.ar; clicked => { root.ar = false; root.lang-changed(false); } }
-                            Pill { label: "العربية"; family: "Cairo"; hot: root.ar; clicked => { root.ar = true; root.lang-changed(true); } }
+                            AccentPill { swatch: Tokens.sw-0; label: "Emerald"; hot: root.accent-kind == 0; clicked => { root.accent-kind = 0; } }
+                            AccentPill { swatch: Tokens.sw-1; label: "Indigo"; hot: root.accent-kind == 1; clicked => { root.accent-kind = 1; } }
+                            AccentPill { swatch: Tokens.sw-2; label: "Amber"; hot: root.accent-kind == 2; clicked => { root.accent-kind = 2; } }
                         }
-                        Text { text: root.ar ? "السلوك" : "Behaviour"; color: Tokens.txt2; font-size: 12px; padding-top: 4px; }
-                        Toggle { label: root.ar ? "اسأل قبل إضافة التحميل (نافذة تحميل جديد)" : "Ask before adding downloads (new download window)"; checked <=> root.opt-ask; }
-                        Toggle { label: root.ar ? "رتّب التحميلات الجديدة في مجلدات حسب النوع" : "Sort new downloads into folders by type"; checked <=> root.opt-sort; }
-                        Toggle { label: root.ar ? "راقب الحافظة لالتقاط الروابط" : "Watch the clipboard for links"; checked <=> root.opt-clip; }
-                        Toggle { label: root.ar ? "ابدأ مع ويندوز" : "Start with Windows"; checked <=> root.opt-startup; }
-                        Toggle { label: root.ar ? "يوتيوب HD (بينزّل ffmpeg مرة، حوالي 100 ميجا)" : "YouTube HD (downloads ffmpeg once, ~100 MB)"; checked <=> root.opt-hd; }
-                        Toggle { label: root.ar ? "شغّل صوت لما التحميل يخلص" : "Play a sound when a download finishes"; checked <=> root.opt-sound; }
-                        Toggle { label: root.ar ? "اعرض إشعار ويندوز لما التحميل يخلص" : "Show a Windows notification when a download finishes"; checked <=> root.opt-toast; }
-                        Toggle { label: root.ar ? "افتح روابط magnet بـ ShadowStep" : "Open magnet links with ShadowStep"; checked <=> root.opt-magnet; }
-                        Toggle { label: root.ar ? "افتح ShadowStep لما يوصل تحميل من المتصفح" : "Open ShadowStep when a browser download arrives"; checked <=> root.opt-popup; }
-                        Toggle { label: root.ar ? "اعرض نافذة لما التحميل يخلص" : "Show a window when a download finishes"; checked <=> root.opt-donewin; }
-                        Toggle { label: root.ar ? "اسأل عن الملفات المطلوبة في التورنت المتعدد" : "Ask which files to download in multi-file torrents"; checked <=> root.opt-btask; }
-                        Text { text: root.ar ? "جدولة يومية (مثال 9:30 م، فاضي = متوقف): ابدأ / أوقف" : "Daily schedule (e.g. 9:30 PM, empty = off): start / stop"; color: Tokens.txt2; font-size: 12px; padding-top: 4px; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            AccentPill { swatch: Tokens.sw-3; label: "Rose"; hot: root.accent-kind == 3; clicked => { root.accent-kind = 3; } }
+                            AccentPill { swatch: Tokens.sw-4; label: "Cyan"; hot: root.accent-kind == 4; clicked => { root.accent-kind = 4; } }
+                            AccentPill { swatch: Tokens.sw-5; label: "Slate"; hot: root.accent-kind == 5; clicked => { root.accent-kind = 5; } }
+                        }
+                        Text { text: "Behaviour"; color: Tokens.txt2; font-size: 12px; padding-top: 4px; }
+                        Toggle { label: "Ask before adding downloads (new download window)"; checked <=> root.opt-ask; }
+                        Toggle { label: "Sort new downloads into folders by type"; checked <=> root.opt-sort; }
+                        Toggle { label: "Watch the clipboard for links"; checked <=> root.opt-clip; }
+                        Toggle { label: "Start with Windows"; checked <=> root.opt-startup; }
+                        Toggle { label: "YouTube HD (downloads ffmpeg once, ~100 MB)"; checked <=> root.opt-hd; }
+                        Toggle { label: "Play a sound when a download finishes"; checked <=> root.opt-sound; }
+                        Toggle { label: "Show a Windows notification when a download finishes"; checked <=> root.opt-toast; }
+                        Toggle { label: "Open magnet links with ShadowStep"; checked <=> root.opt-magnet; }
+                        Toggle { label: "Open ShadowStep when a browser download arrives"; checked <=> root.opt-popup; }
+                        Toggle { label: "Show a window when a download finishes"; checked <=> root.opt-donewin; }
+                        Toggle { label: "Ask which files to download in multi-file torrents"; checked <=> root.opt-btask; }
+                        Text { text: "Daily schedule (e.g. 9:30 PM, empty = off): start / stop"; color: Tokens.txt2; font-size: 12px; padding-top: 4px; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 10px;
                             Field { width: 110px; text <=> root.sched-start; placeholder: "02:00"; }
                             Field { width: 110px; text <=> root.sched-stop; placeholder: "08:00"; }
                         }
-                        Text { text: root.ar ? "تورنت: أقصى عدد peers" : "Torrent: max peers"; color: Tokens.txt2; font-size: 12px; }
+                        Text { text: "Torrent: max peers"; color: Tokens.txt2; font-size: 12px; }
                         HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
@@ -2567,16 +2587,19 @@ export component MainWindow inherits Window {
                             Pill { label: "150"; hot: root.bt-peers == 150; clicked => { root.bt-peers = 150; } }
                             Pill { label: "200"; hot: root.bt-peers == 200; clicked => { root.bt-peers = 200; } }
                         }
-                        Text { text: root.ar ? "الفيديوهات والتورنت بتستخدم أدوات صغيرة ShadowStep بينزّلها أول مرة تحتاجها." : "Videos and torrents use small helper tools that ShadowStep downloads the first time you need them."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
+                        Text { text: "Videos and torrents use small helper tools that ShadowStep downloads the first time you need them."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
                     }
                 }
                 }
+                Rectangle { height: 1px; background: Tokens.brd; }
+                // 3. fixed footer
                 HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
+                    padding: 16px;
                     Rectangle { horizontal-stretch: 1; }
-                    GhostBtn { label: root.ar ? "إلغاء" : "Cancel"; clicked => { root.accent-kind = root.accent-saved; root.settings-open = false; } }
-                    SolidBtn { label: root.ar ? "حفظ" : "Save"; clicked => { root.save-settings(); root.settings-open = false; } }
+                    GhostBtn { label: "Cancel"; clicked => { root.accent-kind = root.accent-saved; root.settings-open = false; } }
+                    SolidBtn { label: "Save"; clicked => { root.save-settings(); root.settings-open = false; } }
                 }
             }
             Rectangle {
@@ -2613,38 +2636,38 @@ export component MainWindow inherits Window {
                 padding: 18px;
                 spacing: 9px;
                 HorizontalLayout {
-                    Text { text: root.ar ? "تحميل جديد" : "New download"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: "New download"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                     IconBtn { d: Icons.close; clicked => { root.dlg-cancel(); } }
                 }
                 Text { text: root.dlg-url; color: Tokens.muted; font-size: 11px; overflow: elide; }
                 Text { text: root.dlg-label; color: Tokens.txt2; font-size: 12px; }
-                Field { text <=> root.dlg-name; placeholder: root.dlg-media ? (root.ar ? "الاسم بيتاخد أوتوماتيك" : "The name is taken automatically") : ""; enabled: !root.dlg-media; }
-                Text { text: root.ar ? "الحفظ في" : "Save to"; color: Tokens.txt2; font-size: 12px; }
+                Field { text <=> root.dlg-name; placeholder: root.dlg-media ? ("The name is taken automatically") : ""; enabled: !root.dlg-media; }
+                Text { text: "Save to"; color: Tokens.txt2; font-size: 12px; }
                 HorizontalLayout {
                     spacing: 8px;
                     Field { text <=> root.dlg-folder; horizontal-stretch: 1; }
-                    GhostBtn { label: root.ar ? "تغيير" : "Change"; clicked => { root.dlg-change-folder(); } }
+                    GhostBtn { label: "Change"; clicked => { root.dlg-change-folder(); } }
                 }
                 HorizontalLayout {
                     spacing: 12px;
-                    Text { text: root.ar ? "الحجم" : "Size"; color: Tokens.txt2; font-size: 12.5px; width: 50px; vertical-alignment: center; }
+                    Text { text: "Size"; color: Tokens.txt2; font-size: 12.5px; width: 50px; vertical-alignment: center; }
                     Text { text: root.dlg-size; color: Tokens.txt; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                 }
-                Text { text: root.dlg-more > 0 ? (root.ar ? "\{root.dlg-more} كمان مستنيين بعد ده" : "\{root.dlg-more} more waiting after this one") : ""; color: Tokens.ind-text; font-size: 12px; }
+                Text { text: root.dlg-more > 0 ? ("\{root.dlg-more} more waiting after this one") : ""; color: Tokens.ind-text; font-size: 12px; }
                 HorizontalLayout {
                     spacing: 8px;
-                    Pill { label: root.ar ? "جدولة التحميل" : "Schedule download"; hot: root.dlg-sched-on; clicked => { root.dlg-sched-on = !root.dlg-sched-on; } }
-                    if root.dlg-sched-on : Field { width: 124px; text <=> root.dlg-sched; placeholder: root.ar ? "9:30 م" : "9:30 PM"; }
-                    if root.dlg-sched-on : Text { text: root.ar ? "يبدأ الساعة دي بالظبط" : "Starts at exactly this time"; color: Tokens.muted; font-size: 11px; vertical-alignment: center; }
+                    Pill { label: "Schedule download"; hot: root.dlg-sched-on; clicked => { root.dlg-sched-on = !root.dlg-sched-on; } }
+                    if root.dlg-sched-on : Field { width: 124px; text <=> root.dlg-sched; placeholder: "9:30 PM"; }
+                    if root.dlg-sched-on : Text { text: "Starts at exactly this time"; color: Tokens.muted; font-size: 11px; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; }
                 }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 8px;
-                    GhostBtn { label: root.ar ? "إلغاء" : "Cancel"; clicked => { root.dlg-cancel(); } }
+                    GhostBtn { label: "Cancel"; clicked => { root.dlg-cancel(); } }
                     Rectangle { horizontal-stretch: 1; }
-                    GhostBtn { label: root.ar ? "التحميل لاحقاً" : "Download later"; clicked => { root.dlg-later(); } }
-                    SolidBtn { label: root.dlg-sched-on ? (root.ar ? "جدولة" : "Schedule") : (root.ar ? "ابدأ التحميل" : "Start download"); clicked => { root.dlg-start(); } }
+                    GhostBtn { label: "Download later"; clicked => { root.dlg-later(); } }
+                    SolidBtn { label: root.dlg-sched-on ? ("Schedule") : ("Start download"); clicked => { root.dlg-start(); } }
                 }
             }
         }
@@ -2671,23 +2694,29 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 18px;
                 spacing: 9px;
-                Text { text: root.ar ? "إزالة التحميل" : "Remove download"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; }
+                Text { text: "Remove download"; color: Tokens.txt; font-size: 14.5px; font-weight: 700; }
                 Text { text: root.rm-name; color: Tokens.txt; font-size: 13px; font-weight: 600; overflow: elide; }
-                Text { text: root.ar ? "تشيله من القائمة بس، ولا تمسح الملف المحمّل من الجهاز كمان؟" : "Remove it from the list only, or delete the downloaded file from the disk too?"; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
+                Text { text: "Remove it from the list only, or delete the downloaded file from the disk too?"; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 8px;
-                    GhostBtn { label: root.ar ? "إلغاء" : "Cancel"; clicked => { root.rm-open = false; } }
+                    GhostBtn { label: "Cancel"; clicked => { root.rm-open = false; } }
                     Rectangle { horizontal-stretch: 1; }
-                    GhostBtn { label: root.ar ? "إزالة من القائمة" : "Remove from list"; clicked => { root.remove-confirm(root.rm-id, false); root.rm-open = false; } }
-                    SolidBtn { label: root.ar ? "إزالة + حذف الملف" : "Remove + delete file"; clicked => { root.remove-confirm(root.rm-id, true); root.rm-open = false; } }
+                    GhostBtn { label: "Remove from list"; clicked => { root.remove-confirm(root.rm-id, false); root.rm-open = false; } }
+                    SolidBtn { label: "Remove + delete file"; clicked => { root.remove-confirm(root.rm-id, true); root.rm-open = false; } }
                 }
             }
         }
     }
 
     // ---------- speed limit editor ----------
-    if root.limit-pop-open : Rectangle {
+    if root.limit-pop-open : FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == "\u{1b}") { root.limit-pop-open = false; return accept; }
+            return reject;
+        }
+        Rectangle {
         x: 0px;
         y: 0px;
         width: root.width;
@@ -2706,7 +2735,7 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 10px;
                 spacing: 8px;
-                Text { text: root.ar ? "حد السرعة" : "Speed limit"; color: Tokens.txt2; font-size: 11.5px; }
+                Text { text: "Speed limit"; color: Tokens.txt2; font-size: 11.5px; }
                 HorizontalLayout {
                     spacing: 6px;
                     Rectangle {
@@ -2736,7 +2765,7 @@ export component MainWindow inherits Window {
                     spacing: 6px;
                     Rectangle { horizontal-stretch: 1; }
                     GhostBtn {
-                        label: root.ar ? "تطبيق" : "Set";
+                        label: "Set";
                         h: 28px;
                         clicked => {
                             root.limit-kb = Math.round(root.limit-edit-num.to-float() * (root.limit-edit-mb ? 1024 : 1));
@@ -2748,6 +2777,7 @@ export component MainWindow inherits Window {
                 }
             }
                             }
+            }
     }
 
     // ---------- preferences menu (the gear at the top right) ----------
@@ -2770,8 +2800,8 @@ export component MainWindow inherits Window {
             pcol := VerticalLayout {
                 padding: 6px;
                 spacing: 1px;
-                MenuRow { label: root.ar ? "الإعدادات" : "Settings"; clicked => { root.prefs-open = false; root.settings-open = true; } }
-                MenuRow { label: root.ar ? "عن ShadowStep" : "About ShadowStep (Slint)"; clicked => { root.prefs-open = false; root.about-open = true; } }
+                MenuRow { label: "Settings"; clicked => { root.prefs-open = false; root.settings-open = true; } }
+                MenuRow { label: "About ShadowStep (Slint)"; clicked => { root.prefs-open = false; root.about-open = true; } }
             }
         }
     }
@@ -2804,26 +2834,26 @@ export component MainWindow inherits Window {
             if root.cm-trashed : VerticalLayout {
                 padding: 5px;
                 alignment: start;
-                MenuRow { label: root.ar ? "استعادة" : "Restore"; clicked => { root.menu-action(root.cm-id, "restore"); root.cm-open = false; } }
-                MenuRow { label: root.ar ? "حذف مع الملفات..." : "Delete with files..."; clicked => { root.ask-confirm(root.ar ? "حذف مع الملفات" : "DELETE WITH FILES", root.ar ? ("تمسح " + root.cm-name + " من القائمة ومن جهازك كمان؟ مفيش رجوع.") : ("Delete " + root.cm-name + " from the list AND from your disk? You can not undo this."), root.ar ? "حذف" : "Delete", "delete-files", root.cm-id); root.cm-open = false; } }
-                MenuRow { label: root.ar ? "إزالة من القائمة" : "Remove from list"; clicked => { root.ask-confirm(root.ar ? "إزالة من القائمة" : "REMOVE FROM LIST", root.ar ? ("تشيل " + root.cm-name + " من القائمة؟ الملف هيفضل على جهازك.") : ("Remove " + root.cm-name + " from the list? The file on your disk stays."), root.ar ? "إزالة" : "Remove", "remove", root.cm-id); root.cm-open = false; } }
+                MenuRow { label: "Restore"; clicked => { root.menu-action(root.cm-id, "restore"); root.cm-open = false; } }
+                MenuRow { label: "Delete with files..."; clicked => { root.ask-confirm("DELETE WITH FILES", ("Delete " + root.cm-name + " from the list AND from your disk? You can not undo this."), "Delete", "delete-files", root.cm-id); root.cm-open = false; } }
+                MenuRow { label: "Remove from list"; clicked => { root.ask-confirm("REMOVE FROM LIST", ("Remove " + root.cm-name + " from the list? The file on your disk stays."), "Remove", "remove", root.cm-id); root.cm-open = false; } }
             }
             if !root.cm-trashed : VerticalLayout {
                 padding: 5px;
                 alignment: start;
-                MenuRow { label: root.ar ? "فتح الملف" : "Open file"; enabled: root.cm-done; clicked => { root.menu-action(root.cm-id, "open"); root.cm-open = false; } }
-                MenuRow { label: root.ar ? "فتح مكان الملف" : "Open containing folder"; clicked => { root.menu-action(root.cm-id, "folder"); root.cm-open = false; } }
-                MenuRow { label: root.ar ? "نسخ الرابط" : "Copy link(s)"; clicked => { root.menu-action(root.cm-id, "copy"); root.cm-open = false; } }
-                MenuRow { label: root.ar ? "نسخ SHA-256 للملف" : "Copy SHA-256 of the file"; enabled: root.cm-done; clicked => { root.menu-action(root.cm-id, "sha"); root.cm-open = false; } }
+                MenuRow { label: "Open file"; enabled: root.cm-done; clicked => { root.menu-action(root.cm-id, "open"); root.cm-open = false; } }
+                MenuRow { label: "Open containing folder"; clicked => { root.menu-action(root.cm-id, "folder"); root.cm-open = false; } }
+                MenuRow { label: "Copy link(s)"; clicked => { root.menu-action(root.cm-id, "copy"); root.cm-open = false; } }
+                MenuRow { label: "Copy SHA-256 of the file"; enabled: root.cm-done; clicked => { root.menu-action(root.cm-id, "sha"); root.cm-open = false; } }
                 MenuSep { }
-                MenuRow { label: root.ar ? "إيقاف مؤقت" : "Pause"; enabled: root.cm-can-pause; clicked => { root.menu-action(root.cm-id, "pause"); root.cm-open = false; } }
-                MenuRow { label: root.ar ? "استئناف" : "Resume"; enabled: root.cm-can-resume; clicked => { root.menu-action(root.cm-id, "resume"); root.cm-open = false; } }
-                MenuRow { label: root.ar ? "أولوية +" : "Priority +"; clicked => { root.menu-action(root.cm-id, "prio-up"); root.cm-open = false; } }
-                MenuRow { label: root.ar ? "أولوية -" : "Priority -"; clicked => { root.menu-action(root.cm-id, "prio-down"); root.cm-open = false; } }
-                MenuRow { label: (root.ar ? "جدولة: " : "Schedule: ") + (root.cm-sched == "" ? (root.ar ? "لا يوجد" : "none") : root.cm-sched); arrow: true; clicked => { root.schedule-open(root.cm-id); root.cm-open = false; } }
-                MenuRow { label: (root.ar ? "حد السرعة: " : "Speed limit: ") + root.cm-limit; arrow: true; clicked => { root.lim-id = root.cm-id; root.lim-name = root.cm-name; root.lim-current = root.cm-limit; root.lim-kb = root.cm-limit-kb; root.lim-num = ""; root.lim-open = true; root.cm-open = false; } }
-                MenuRow { label: root.ar ? "إضافة تراكرز..." : "Add trackers..."; visible: root.cm-torrent; height: root.cm-torrent ? 30px : 0px; clicked => { root.trk-id = root.cm-id; root.trk-name = root.cm-name; root.trk-text = ""; root.trk-open = true; root.cm-open = false; } }
-                MenuRow { label: root.ar ? "نقل لطابور" : "Move to queue"; arrow: true; clicked => { root.cm-sub-open = !root.cm-sub-open; } }
+                MenuRow { label: "Pause"; enabled: root.cm-can-pause; clicked => { root.menu-action(root.cm-id, "pause"); root.cm-open = false; } }
+                MenuRow { label: "Resume"; enabled: root.cm-can-resume; clicked => { root.menu-action(root.cm-id, "resume"); root.cm-open = false; } }
+                MenuRow { label: "Priority +"; clicked => { root.menu-action(root.cm-id, "prio-up"); root.cm-open = false; } }
+                MenuRow { label: "Priority -"; clicked => { root.menu-action(root.cm-id, "prio-down"); root.cm-open = false; } }
+                MenuRow { label: ("Schedule: ") + (root.cm-sched == "" ? ("none") : root.cm-sched); arrow: true; clicked => { root.schedule-open(root.cm-id); root.cm-open = false; } }
+                MenuRow { label: ("Speed limit: ") + root.cm-limit; arrow: true; clicked => { root.lim-id = root.cm-id; root.lim-name = root.cm-name; root.lim-current = root.cm-limit; root.lim-kb = root.cm-limit-kb; root.lim-num = ""; root.lim-open = true; root.cm-open = false; } }
+                MenuRow { label: "Add trackers..."; visible: root.cm-torrent; height: root.cm-torrent ? 30px : 0px; clicked => { root.trk-id = root.cm-id; root.trk-name = root.cm-name; root.trk-text = ""; root.trk-open = true; root.cm-open = false; } }
+                MenuRow { label: "Move to queue"; arrow: true; clicked => { root.cm-sub-open = !root.cm-sub-open; } }
                 for q in root.queues: MenuRow {
                     label: q.name;
                     indent: true;
@@ -2831,11 +2861,11 @@ export component MainWindow inherits Window {
                     height: root.cm-sub-open ? 30px : 0px;
                     clicked => { root.move-to-queue(root.cm-id, q.id); root.cm-open = false; }
                 }
-                MenuRow { label: root.ar ? "إعادة التحميل" : "Re-download"; clicked => { root.menu-action(root.cm-id, "redownload"); root.cm-open = false; } }
+                MenuRow { label: "Re-download"; clicked => { root.menu-action(root.cm-id, "redownload"); root.cm-open = false; } }
                 MenuSep { }
-                MenuRow { label: root.ar ? "نقل لسلة المحذوفات" : "Move to Trash"; clicked => { root.menu-action(root.cm-id, "trash"); root.cm-open = false; } }
-                MenuRow { label: root.ar ? "حذف مع الملفات..." : "Delete with files..."; clicked => { root.ask-confirm(root.ar ? "حذف مع الملفات" : "DELETE WITH FILES", root.ar ? ("تمسح " + root.cm-name + " من القائمة ومن جهازك كمان؟ مفيش رجوع.") : ("Delete " + root.cm-name + " from the list AND from your disk? You can not undo this."), root.ar ? "حذف" : "Delete", "delete-files", root.cm-id); root.cm-open = false; } }
-                MenuRow { label: root.ar ? "إزالة من القائمة..." : "Remove from list..."; clicked => { root.rm-id = root.cm-id; root.rm-name = root.cm-name; root.rm-open = true; root.cm-open = false; } }
+                MenuRow { label: "Move to Trash"; clicked => { root.menu-action(root.cm-id, "trash"); root.cm-open = false; } }
+                MenuRow { label: "Delete with files..."; clicked => { root.ask-confirm("DELETE WITH FILES", ("Delete " + root.cm-name + " from the list AND from your disk? You can not undo this."), "Delete", "delete-files", root.cm-id); root.cm-open = false; } }
+                MenuRow { label: "Remove from list..."; clicked => { root.rm-id = root.cm-id; root.rm-name = root.cm-name; root.rm-open = true; root.cm-open = false; } }
             }
         }
     }
@@ -2845,7 +2875,6 @@ export component MainWindow inherits Window {
         name: root.sched-name;
         start <=> root.sched-start-text;
         stop <=> root.sched-stop-text;
-        ar: root.ar;
         save(a, b) => { root.schedule-save(root.sched-id, a, b); root.sched-open = false; }
         clear() => { root.schedule-clear(root.sched-id); root.sched-open = false; }
         cancel() => { root.sched-open = false; }
@@ -2873,15 +2902,15 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 18px;
                 spacing: 9px;
-                Text { text: root.ar ? "إضافة تراكرز" : "ADD TRACKERS"; color: Tokens.txt; font-size: 13px; font-weight: 800; letter-spacing: root.ar ? 0px : 2px; }
+                Text { text: "ADD TRACKERS"; color: Tokens.txt; font-size: 13px; font-weight: 800; letter-spacing: 2px; }
                 Text { text: root.trk-name; color: Tokens.muted; font-size: 11px; overflow: elide; }
-                Text { text: root.ar ? "عناوين التراكرز مفصولة بفاصلة (http أو udp). بتتسأل عن سيدز أكتر للتورنت ده." : "Tracker URLs, separated by commas (http or udp). They are asked for more seeds for this torrent."; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
+                Text { text: "Tracker URLs, separated by commas (http or udp). They are asked for more seeds for this torrent."; color: Tokens.txt2; font-size: 12px; wrap: word-wrap; }
                 Field { text <=> root.trk-text; placeholder: "https://tracker.example:443/announce, udp://tracker.example:1337"; }
                 HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
-                    GhostBtn { label: root.ar ? "إلغاء" : "Cancel"; clicked => { root.trk-open = false; } }
-                    SolidBtn { label: root.ar ? "إضافة" : "Add"; clicked => { root.trackers-save(root.trk-id, root.trk-text); root.trk-open = false; } }
+                    GhostBtn { label: "Cancel"; clicked => { root.trk-open = false; } }
+                    SolidBtn { label: "Add"; clicked => { root.trackers-save(root.trk-id, root.trk-text); root.trk-open = false; } }
                 }
             }
         }
@@ -2908,10 +2937,10 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 18px;
                 spacing: 9px;
-                Text { text: root.ar ? (root.qs-new ? "طابور جديد" : "تعديل الطابور") : (root.qs-new ? "New queue" : "Edit queue"); color: Tokens.txt; font-size: 14.5px; font-weight: 700; }
-                Text { text: root.ar ? "الاسم" : "Name"; color: Tokens.txt2; font-size: 12px; }
-                Field { text <=> root.qs-name; placeholder: root.ar ? "مثلاً: تحميلات الليل" : "For example: Night downloads"; }
-                Text { text: root.ar ? "تحميلات بتشتغل في نفس الوقت" : "Downloads running at the same time"; color: Tokens.txt2; font-size: 12px; }
+                Text { text: (root.qs-new ? "New queue" : "Edit queue"); color: Tokens.txt; font-size: 14.5px; font-weight: 700; }
+                Text { text: "Name"; color: Tokens.txt2; font-size: 12px; }
+                Field { text <=> root.qs-name; placeholder: "For example: Night downloads"; }
+                Text { text: "Downloads running at the same time"; color: Tokens.txt2; font-size: 12px; }
                 HorizontalLayout {
                     alignment: start;
                     spacing: 6px;
@@ -2920,14 +2949,14 @@ export component MainWindow inherits Window {
                     Pill { label: "3"; hot: root.qs-parallel == 3; clicked => { root.qs-parallel = 3; } }
                     Pill { label: "5"; hot: root.qs-parallel == 5; clicked => { root.qs-parallel = 5; } }
                 }
-                Text { text: root.ar ? "مع 1 الطابور بيشغّل تحميلاته واحد ورا التاني. استخدم أولوية + / - على التحميل لتغيير الترتيب." : "With 1, the queue runs its downloads one after another. Use Priority + / - on a download to change the order."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
+                Text { text: "With 1, the queue runs its downloads one after another. Use Priority + / - on a download to change the order."; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 8px;
-                    GhostBtn { label: root.ar ? "حذف الطابور" : "Delete queue"; danger: true; visible: root.qs-can-delete; clicked => { root.queue-delete(); root.qs-open = false; } }
+                    GhostBtn { label: "Delete queue"; danger: true; visible: root.qs-can-delete; clicked => { root.queue-delete(); root.qs-open = false; } }
                     Rectangle { horizontal-stretch: 1; }
-                    GhostBtn { label: root.ar ? "إلغاء" : "Cancel"; clicked => { root.qs-open = false; } }
-                    SolidBtn { label: root.ar ? "حفظ" : "Save"; clicked => { root.queue-save(); root.qs-open = false; } }
+                    GhostBtn { label: "Cancel"; clicked => { root.qs-open = false; } }
+                    SolidBtn { label: "Save"; clicked => { root.queue-save(); root.qs-open = false; } }
                 }
             }
         }
@@ -2960,7 +2989,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     Rectangle { horizontal-stretch: 1; }
-                    GhostBtn { label: root.ar ? "إلغاء" : "Cancel"; clicked => { root.cf-open = false; } }
+                    GhostBtn { label: "Cancel"; clicked => { root.cf-open = false; } }
                     if root.cf-label2 != "" : GhostBtn { label: root.cf-label2; clicked => { root.confirm-yes(root.cf-action2, root.cf-id); root.cf-open = false; } }
                     SolidBtn { label: root.cf-label; clicked => { root.confirm-yes(root.cf-action, root.cf-id); root.cf-open = false; } }
                 }
@@ -2978,7 +3007,7 @@ export component MainWindow inherits Window {
         background: Tokens.surf;
         border-width: 2px;
         border-color: Tokens.ind-text;
-        Text { text: root.ar ? "سيبه هنا" : "Drop it here"; color: Tokens.ind-text; font-size: 20px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        Text { text: "Drop it here"; color: Tokens.ind-text; font-size: 20px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
     }
 
     // ---------- toast ----------
@@ -3013,7 +3042,6 @@ export component MainWindow inherits Window {
         kb <=> root.lim-kb;
         num <=> root.lim-num;
         mb <=> root.lim-unit-mb;
-        ar: root.ar;
         save(n, mb, kb) => { root.limit-save(root.lim-id, n, mb, kb); root.lim-open = false; }
         cancel() => { root.lim-open = false; }
     }

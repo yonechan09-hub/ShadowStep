@@ -2019,22 +2019,16 @@ pub fn epoch_at(min: i32) -> i64 {
     }
 }
 
-/// An epoch time as the local clock reads it, 12-hour: "9:30 PM" ("9:30 م" in Arabic). The local offset is taken from
+/// An epoch time as the local clock reads it, 12-hour: "9:30 PM". The local offset is taken from
 /// the clock itself, so the minute shown is exactly the minute that was set (no rounding through "minutes from now").
-pub fn clock_text(epoch: i64, ar: bool) -> String {
+pub fn clock_text(epoch: i64, _ar: bool) -> String {
     let now = now_secs();
     let local_secs = (local_minute() as i64) * 60 + (now % 60) as i64; // seconds since local midnight
     let offset = local_secs - (now % 86400) as i64; // local offset in seconds
     let t = (epoch + offset).rem_euclid(86400);
     let (h, m) = (t / 3600, (t % 3600) / 60);
     let h12 = if h % 12 == 0 { 12 } else { h % 12 };
-    let sfx = if h < 12 {
-        if ar { "ص" } else { "AM" }
-    } else if ar {
-        "م"
-    } else {
-        "PM"
-    };
+    let sfx = if h < 12 { "AM" } else { "PM" };
     format!("{}:{:02} {}", h12, m, sfx)
 }
 
