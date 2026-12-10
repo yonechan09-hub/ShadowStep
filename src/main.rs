@@ -704,6 +704,15 @@ fn handle_dropped(
 type Wins = Rc<RefCell<HashMap<i64, ProgressWindow>>>;
 type Cur = Rc<RefCell<Option<(String, AddOpts)>>>;
 
+/// A Grab links batch waiting in the "new download" window: the links with the names found for them, and the
+/// folder the last batch went to (this session only, never written to settings).
+#[derive(Default)]
+struct GrabBatch {
+    items: Vec<(String, String)>,
+    last_dir: String,
+}
+type Batch = Rc<RefCell<GrabBatch>>;
+
 /// Show the "new download" window for one link (file name and size are checked in the background).
 fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, more: usize, cur: &Cur) {
     let torrent = is_torrent(&url);
@@ -757,9 +766,48 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     *cur.borrow_mut() = Some((url, opts));
 }
 
+/// Open the "new download" window once for a whole Grab links batch: the count instead of a file name, and the
+/// folder the batch should go to. The links are held until the user answers.
+fn show_batch_confirm(u: &MainWindow, items: Vec<(String, String)>, folder: String, last: String, batch: &Batch) {
+    let n = items.len();
+    u.set_dlg_batch(true);
+    u.set_dlg_url("".into());
+    u.set_dlg_name("".into());
+    u.set_dlg_label("".into());
+    u.set_dlg_media(false);
+    u.set_dlg_more(0);
+    u.set_dlg_sched_on(false);
+    u.set_dlg_sched("".into());
+    u.set_dlg_size(format!("{} {}", n, if n == 1 { ("file").to_string() } else { ("files").to_string() }).into());
+    u.set_dlg_folder(if last.is_empty() { folder } else { last }.into());
+    u.set_dlg_open(true);
+    batch.borrow_mut().items = items;
+    bring_front(u);
+}
+
 /// Start (or save for later) the download shown in the "new download" window, then close it.
-fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, start: bool) {
+fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &Batch, start: bool) {
     let Some(u) = w.upgrade() else { return };
+    // a Grab links batch: the window was opened once for the whole thing, so the folder is the only question
+    if u.get_dlg_batch() {
+        let items = std::mem::take(&mut batch.borrow_mut().items);
+        let f = u.get_dlg_folder().trim().to_string();
+        let dir = if f.is_empty() || f == u.get_folder_text().trim() {
+            None
+        } else {
+            let p = PathBuf::from(&f);
+            if std::fs::create_dir_all(&p).is_ok() { Some(p) } else { None }
+        };
+        if let Some(d) = &dir {
+            batch.borrow_mut().last_dir = d.to_string_lossy().to_string();
+        }
+        u.set_dlg_batch(false);
+        u.set_dlg_open(false);
+        if !items.is_empty() {
+            m.add_named(items, dir, start);
+        }
+        return;
+    }
     // "Schedule download" in this window: the time typed there decides when it starts, so it is added paused
     let sched_min = if u.get_dlg_sched_on() { engine::parse_hhmm(u.get_dlg_sched().as_str()) } else { -1 };
     // the switch is on, so a time is required: empty or unreadable refuses the download instead of
@@ -1181,6 +1229,7 @@ struct Ctx {
     filter: Rc<Cell<i32>>,
     confirm_q: Rc<RefCell<VecDeque<(String, AddOpts)>>>,
     cur: Cur,
+    batch: Batch, // a Grab links batch waiting in the same window
     wins: Wins,
     qsel: Rc<Cell<i64>>,
     search: Rc<RefCell<String>>,
@@ -1231,6 +1280,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     let dark_cell = ctx.dark.clone();
     let confirm_q = ctx.confirm_q.clone();
     let cur = ctx.cur.clone();
+    let batch = ctx.batch.clone();
     let wins = ctx.wins.clone();
     let qsel = ctx.qsel.clone();
     let search = ctx.search.clone();
@@ -1365,21 +1415,32 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let m = mgr.clone();
         let w = ui.as_weak();
         let c = cur.clone();
-        ui.on_dlg_start(move || finish_dlg(&m, &w, &c, true));
+        let b = batch.clone();
+        ui.on_dlg_start(move || finish_dlg(&m, &w, &c, &b, true));
     }
     {
         let m = mgr.clone();
         let w = ui.as_weak();
         let c = cur.clone();
-        ui.on_dlg_later(move || finish_dlg(&m, &w, &c, false));
+        let b = batch.clone();
+        ui.on_dlg_later(move || finish_dlg(&m, &w, &c, &b, false));
     }
     {
         let w = ui.as_weak();
         let c = cur.clone();
+        let b = batch.clone();
         ui.on_dlg_cancel(move || {
             c.borrow_mut().take();
+            // a cancelled batch gives the links back in the Grab links box, so nothing is lost by looking first
+            let items = std::mem::take(&mut b.borrow_mut().items);
             if let Some(u) = w.upgrade() {
                 u.set_dlg_open(false);
+                u.set_dlg_batch(false);
+                if !items.is_empty() {
+                    u.set_grab_text(items.iter().map(|(l, _)| l.clone()).collect::<Vec<_>>().join("\n").into());
+                    u.set_grab_status(("Cancelled. Nothing was added.").to_string().into());
+                    u.set_grab_open(true);
+                }
             }
         });
     }
@@ -1591,20 +1652,38 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let w = ui.as_weak();
         ui.on_grab_download(move |text: SharedString| {
             let links = extract_urls(&text);
-            for u in &links {
-                m.add_checked(u.clone(), None, true, AddOpts::default());
-            }
-            if let Some(u) = w.upgrade() {
-                u.set_grab_text("".into());
-                u.set_grab_status(if links.is_empty() {
-                    ("No links found in the box").to_string().into()
-                } else {
-                    format!("{} {}", ("Added").to_string(), links.len()).into()
-                });
-                if !links.is_empty() {
-                    u.set_grab_open(false);
+            if links.is_empty() {
+                if let Some(u) = w.upgrade() {
+                    u.set_grab_status(("No links found in the box").to_string().into());
                 }
+                return;
             }
+            // the names are found for the whole batch before anything is added, so the list shows real file
+            // names from the first row instead of the URL's identifier that changes as each download starts
+            if let Some(u) = w.upgrade() {
+                let n = links.len();
+                u.set_grab_status(format!("{} 0/{}", ("Reading the file names...").to_string(), n).into());
+            }
+            let w1 = w.clone();
+            let w2 = w.clone();
+            let b = batch.clone();
+            m.name_batch(
+                links,
+                move |named, total| {
+                    let _ = w1.upgrade_in_event_loop(move |u| {
+                        u.set_grab_status(format!("{} {}/{}", ("Reading the file names...").to_string(), named, total).into());
+                    });
+                },
+                move |items| {
+                    let _ = w2.upgrade_in_event_loop(move |u| {
+                        u.set_grab_text("".into());
+                        u.set_grab_status("".into());
+                        u.set_grab_open(false);
+                        let last = b.borrow().last_dir.clone();
+                        show_batch_confirm(&u, items, u.get_folder_text().to_string(), last, &b);
+                    });
+                },
+            );
         });
     }
 
@@ -2135,6 +2214,7 @@ fn main() -> anyhow::Result<()> {
         // links waiting for the "new download" window (from the browser, or pasted while "ask before adding" is on)
         confirm_q: Rc::new(RefCell::new(VecDeque::new())),
         cur: Rc::new(RefCell::new(None)),
+        batch: Rc::new(RefCell::new(GrabBatch::default())),
         wins: Rc::new(RefCell::new(HashMap::new())),
         qsel: Rc::new(Cell::new(0i64)), // 0 = all queues
         search: Rc::new(RefCell::new(String::new())),

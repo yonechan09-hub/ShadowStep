@@ -1852,6 +1852,7 @@ export component MainWindow inherits Window {
     in-out property <bool> dlg-media: false;
     in-out property <string> dlg-label: "File name";
     in-out property <int> dlg-more: 0;
+    in-out property <bool> dlg-batch: false; // the same window, opened once for a whole Grab links batch
     callback dlg-start();
     callback dlg-later();
     callback dlg-cancel();
@@ -3043,7 +3044,7 @@ export component MainWindow inherits Window {
                         horizontal-stretch: 1;
                         spacing: 2px;
                         Text { text: "New download"; color: Tokens.txt; font-size: 15px; font-weight: 700; }
-                        Text { text: "Check the link, then choose the name and the folder."; color: Tokens.txt2; font-size: 12px; font-weight: 500; overflow: elide; }
+                        Text { text: root.dlg-batch ? ("Choose the folder for the whole batch.") : ("Check the link, then choose the name and the folder."); color: Tokens.txt2; font-size: 12px; font-weight: 500; overflow: elide; }
                     }
                     VerticalLayout { alignment: center; IconBtn { d: Icons.close; clicked => { root.dlg-cancel(); } } }
                 }
@@ -3055,17 +3056,19 @@ export component MainWindow inherits Window {
                     padding-top: 16px;
                     padding-bottom: 16px;
                     spacing: 6px;
-                    Text { text: "Link"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
-                    urlf := Field { text <=> root.dlg-url; placeholder: "https://... or magnet:?xt=..."; }
-                    Text { text: root.dlg-label; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
-                    Field { text <=> root.dlg-name; placeholder: root.dlg-media ? ("The name is taken automatically") : ""; enabled: !root.dlg-media; }
+                    if !root.dlg-batch : Text { text: "Link"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
+                    // the link box stays declared rather than conditional, so the sidebar's add button can still put
+                    // the cursor in it; in a batch it collapses to nothing instead of leaving a gap
+                    urlf := Field { visible: !root.dlg-batch; height: root.dlg-batch ? 0px : 34px; text <=> root.dlg-url; placeholder: "https://... or magnet:?xt=..."; }
+                    if !root.dlg-batch : Text { text: root.dlg-label; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
+                    if !root.dlg-batch : Field { text <=> root.dlg-name; placeholder: root.dlg-media ? ("The name is taken automatically") : ""; enabled: !root.dlg-media; }
                     Text { text: "Save to"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
                     HorizontalLayout {
                         spacing: 8px;
                         Field { text <=> root.dlg-folder; horizontal-stretch: 1; }
                         GhostBtn { label: "Change"; clicked => { root.dlg-change-folder(); } }
                     }
-                    Text { text: "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
+                    Text { text: root.dlg-batch ? ("Files") : ("Size"); color: Tokens.txt2; font-size: 12px; font-weight: 600; }
                     Rectangle {
                         height: 34px;
                         border-radius: 10px;
@@ -3075,7 +3078,7 @@ export component MainWindow inherits Window {
                         Text { x: 11px; y: 0px; height: parent.height; width: parent.width - 22px; text: root.dlg-size; color: Tokens.txt; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; }
                     }
                     Rectangle { height: 6px; background: transparent; }
-                    HorizontalLayout {
+                    if !root.dlg-batch : HorizontalLayout {
                         spacing: 8px;
                         Pill { label: "Schedule download"; hot: root.dlg-sched-on; clicked => { root.dlg-sched-on = !root.dlg-sched-on; } }
                         if root.dlg-sched-on : Field { width: 124px; text <=> root.dlg-sched; placeholder: "9:30 PM"; }
@@ -3094,8 +3097,8 @@ export component MainWindow inherits Window {
                     spacing: 8px;
                     GhostBtn { label: "Cancel"; clicked => { root.dlg-cancel(); } }
                     Rectangle { horizontal-stretch: 1; }
-                    GhostBtn { label: "Download later"; clicked => { root.dlg-later(); } }
-                    SolidBtn { label: root.dlg-sched-on ? ("Schedule") : ("Start download"); clicked => { root.dlg-start(); } }
+                    if !root.dlg-batch : GhostBtn { label: "Download later"; clicked => { root.dlg-later(); } }
+                    SolidBtn { label: root.dlg-batch ? ("Queue all") : (root.dlg-sched-on ? ("Schedule") : ("Start download")); clicked => { root.dlg-start(); } }
                 }
             }
         }

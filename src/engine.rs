@@ -31,6 +31,7 @@ const CONNECTIONS: usize = 16;
 const MAX_PARALLEL_DOWNLOADS: usize = 6; // hard cap over all queues together
 const MIN_BLOCK: u64 = 1 << 20; // 1 MiB: a 20 MB file splits into all 16 parts instead of 5, so the connections are actually used
 const MAX_BLOCK: u64 = 64 << 20;
+const NAME_BATCH_CAP_SECS: u64 = 15; // a Grab links batch is never held up longer than this by a slow host
 
 /// Extra info the browser extension sends along with a link.
 #[derive(Default)]
@@ -815,6 +816,70 @@ impl Manager {
         id
     }
 
+    /// Look up the real file name of every link in a batch (Grab links), a few links at a time, and hand the whole
+    /// list back in one go as (link, name). A link whose server says nothing comes back with an empty name, so the
+    /// caller keeps the URL's own name for it.
+    /// The pass has a hard ceiling over the whole batch (NAME_BATCH_CAP_SECS), so one dead host can never hold a
+    /// batch hostage: whatever has not answered by then is handed back with an empty name and the batch still lands.
+    pub fn name_batch(
+        self: &Arc<Self>,
+        links: Vec<String>,
+        progress: impl Fn(usize, usize) + Send + 'static,
+        done: impl FnOnce(Vec<(String, String)>) + Send + 'static,
+    ) {
+        let total = links.len();
+        if total == 0 {
+            done(Vec::new());
+            return;
+        }
+        let c = self.client.clone();
+        self.rt.spawn(async move {
+            let mut names: Vec<Option<String>> = vec![None; total];
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(NAME_BATCH_CAP_SECS);
+            let mut pending = futures_util::stream::iter(links.iter().cloned().enumerate().map(|(i, u)| {
+                let c = c.clone();
+                async move {
+                    // a magnet link or a local .torrent has no server to ask
+                    let n = if u.starts_with("http") {
+                        probe_link(&c, &u, "", "", 8).await.ok().map(|(n, _)| n).filter(|n| !n.is_empty())
+                    } else {
+                        None
+                    };
+                    (i, n)
+                }
+            }))
+            .buffer_unordered(8);
+            let mut named = 0usize;
+            while let Some((i, n)) = pending.next().await {
+                names[i] = n;
+                named += 1;
+                progress(named, total);
+                // the ceiling is checked between answers, and every probe has its own 8s limit, so the
+                // whole pass ends within a few seconds of the ceiling whatever the hosts do
+                if tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+            drop(pending);
+            done(links.into_iter().zip(names).map(|(u, n)| (u, n.unwrap_or_default())).collect());
+        });
+    }
+
+    /// Add links that already have their names, in one go, into `dir` (None = the normal folder, with the usual
+    /// per-type sorting). An empty name keeps the URL's own name, which the download still fixes when it starts.
+    pub fn add_named(self: &Arc<Self>, items: Vec<(String, String)>, dir: Option<PathBuf>, start: bool) -> usize {
+        // the names were found before the window opened, so each link is added straight away; the count is
+        // how many the engine actually took, not how many were handed over
+        let mut added = 0;
+        for (u, name) in items {
+            let opts = AddOpts { filename: name, ..Default::default() };
+            if self.add_checked(u, dir.clone(), start, opts).is_some() {
+                added += 1;
+            }
+        }
+        added
+    }
+
     /// A short message from the engine for the UI (returned once, then cleared).
     pub fn take_toast(&self) -> String {
         std::mem::take(&mut *self.toast.lock().unwrap())
@@ -846,40 +911,7 @@ impl Manager {
     pub fn peek(self: &Arc<Self>, url: String, referer: String, cookie: String, done: impl FnOnce(Result<(String, u64), String>) + Send + 'static) {
         let c = self.client.clone();
         self.rt.spawn(async move {
-            let r: Result<(String, u64)> = async {
-                let mut req = c.get(&url).header(header::RANGE, "bytes=0-0");
-                if !referer.is_empty() {
-                    req = req.header(header::REFERER, referer.as_str());
-                }
-                if !cookie.is_empty() {
-                    req = req.header(header::COOKIE, cookie.as_str());
-                }
-                let resp = tokio::time::timeout(Duration::from_secs(12), req.send()).await??;
-                let st = resp.status();
-                let fname = resp
-                    .headers()
-                    .get(header::CONTENT_DISPOSITION)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(parse_cd);
-                let total = if st == StatusCode::PARTIAL_CONTENT {
-                    resp.headers()
-                        .get(header::CONTENT_RANGE)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.rsplit('/').next())
-                        .and_then(|s| s.trim().parse::<u64>().ok())
-                        .unwrap_or(0)
-                } else if st.is_success() {
-                    resp.content_length().unwrap_or(0)
-                } else {
-                    bail!("HTTP {}", st.as_u16())
-                };
-                let name = fname
-                    .map(|f| sanitize(&f))
-                    .filter(|f| !f.is_empty())
-                    .unwrap_or_else(|| name_from_url(resp.url().as_str()));
-                Ok((name, total))
-            }
-            .await;
+            let r = probe_link(&c, &url, &referer, &cookie, 12).await;
             done(r.map_err(|e| e.to_string()));
         });
     }
@@ -3829,6 +3861,36 @@ pub fn name_from_url(u: &str) -> String {
     } else {
         n
     }
+}
+
+/// One link, without downloading it: the name the server itself gives (Content-Disposition, else the last part of
+/// the URL it finally lands on) and the file's size. An empty name means the server did not say, so the caller falls
+/// back to the URL's own name. Shared by the "new download" window and by a whole Grab links batch.
+async fn probe_link(c: &Client, url: &str, referer: &str, cookie: &str, secs: u64) -> Result<(String, u64)> {
+    let mut req = c.get(url).header(header::RANGE, "bytes=0-0");
+    if !referer.is_empty() {
+        req = req.header(header::REFERER, referer);
+    }
+    if !cookie.is_empty() {
+        req = req.header(header::COOKIE, cookie);
+    }
+    let resp = tokio::time::timeout(Duration::from_secs(secs), req.send()).await??;
+    let st = resp.status();
+    let fname = resp.headers().get(header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()).and_then(parse_cd);
+    let total = if st == StatusCode::PARTIAL_CONTENT {
+        resp.headers()
+            .get(header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.rsplit('/').next())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    } else if st.is_success() {
+        resp.content_length().unwrap_or(0)
+    } else {
+        bail!("HTTP {}", st.as_u16());
+    };
+    let name = fname.map(|f| sanitize(&f)).filter(|f| !f.is_empty()).unwrap_or_else(|| name_from_url(resp.url().as_str()));
+    Ok((name, total))
 }
 
 fn parse_cd(v: &str) -> Option<String> {
