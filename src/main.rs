@@ -11,7 +11,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{atomic::Ordering::Relaxed, Arc},
+    sync::{atomic::Ordering::Relaxed, Arc, Mutex},
     time::{Duration, Instant},
 };
 use tray_icon::{
@@ -711,7 +711,9 @@ struct GrabBatch {
     items: Vec<(String, String)>,
     last_dir: String,
 }
-type Batch = Rc<RefCell<GrabBatch>>;
+// Arc<Mutex<..>> rather than Rc<RefCell<..>>: the batch is filled from the event loop callback that runs when
+// the naming pass finishes, and that closure has to be Send
+type Batch = Arc<Mutex<GrabBatch>>;
 
 /// Show the "new download" window for one link (file name and size are checked in the background).
 fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, more: usize, cur: &Cur) {
@@ -781,7 +783,7 @@ fn show_batch_confirm(u: &MainWindow, items: Vec<(String, String)>, folder: Stri
     u.set_dlg_size(format!("{} {}", n, if n == 1 { ("file").to_string() } else { ("files").to_string() }).into());
     u.set_dlg_folder(if last.is_empty() { folder } else { last }.into());
     u.set_dlg_open(true);
-    batch.borrow_mut().items = items;
+    batch.lock().unwrap().items = items;
     bring_front(u);
 }
 
@@ -790,7 +792,7 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &
     let Some(u) = w.upgrade() else { return };
     // a Grab links batch: the window was opened once for the whole thing, so the folder is the only question
     if u.get_dlg_batch() {
-        let items = std::mem::take(&mut batch.borrow_mut().items);
+        let items = std::mem::take(&mut batch.lock().unwrap().items);
         let f = u.get_dlg_folder().trim().to_string();
         let dir = if f.is_empty() || f == u.get_folder_text().trim() {
             None
@@ -799,7 +801,7 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &
             if std::fs::create_dir_all(&p).is_ok() { Some(p) } else { None }
         };
         if let Some(d) = &dir {
-            batch.borrow_mut().last_dir = d.to_string_lossy().to_string();
+            batch.lock().unwrap().last_dir = d.to_string_lossy().to_string();
         }
         u.set_dlg_batch(false);
         u.set_dlg_open(false);
@@ -1432,7 +1434,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         ui.on_dlg_cancel(move || {
             c.borrow_mut().take();
             // a cancelled batch gives the links back in the Grab links box, so nothing is lost by looking first
-            let items = std::mem::take(&mut b.borrow_mut().items);
+            let items = std::mem::take(&mut b.lock().unwrap().items);
             if let Some(u) = w.upgrade() {
                 u.set_dlg_open(false);
                 u.set_dlg_batch(false);
@@ -1679,7 +1681,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                         u.set_grab_text("".into());
                         u.set_grab_status("".into());
                         u.set_grab_open(false);
-                        let last = b.borrow().last_dir.clone();
+                        let last = b.lock().unwrap().last_dir.clone();
                         show_batch_confirm(&u, items, u.get_folder_text().to_string(), last, &b);
                     });
                 },
@@ -2214,7 +2216,7 @@ fn main() -> anyhow::Result<()> {
         // links waiting for the "new download" window (from the browser, or pasted while "ask before adding" is on)
         confirm_q: Rc::new(RefCell::new(VecDeque::new())),
         cur: Rc::new(RefCell::new(None)),
-        batch: Rc::new(RefCell::new(GrabBatch::default())),
+        batch: Arc::new(Mutex::new(GrabBatch::default())),
         wins: Rc::new(RefCell::new(HashMap::new())),
         qsel: Rc::new(Cell::new(0i64)), // 0 = all queues
         search: Rc::new(RefCell::new(String::new())),
