@@ -55,14 +55,21 @@ Right-click any download for pause, speed limit, schedule and "delete with files
 
 ## Browser extension
 
+**Firefox**
+1. Download [shadowstep-firefox.xpi](https://github.com/yonechan09-hub/ShadowStep/releases/download/v1.0.31/shadowstep-firefox.xpi) and open it, or drag it into a Firefox window.
+2. Firefox asks "Add ShadowStep?" - click **Add**. It stays installed across restarts.
+3. Click the ShadowStep button, paste the token from the tray menu ("Copy browser-extension token") and press Save.
+
 **Chrome / Brave / Edge**
 1. Open `chrome://extensions` and turn on Developer mode.
 2. "Load unpacked" and choose the `extension/chrome` folder.
 3. Paste the token from the tray menu ("Copy browser-extension token") into the popup and press Save.
 
-**Firefox**
-1. Open `about:debugging#/runtime/this-firefox`.
-2. "Load Temporary Add-on" and choose `extension/firefox/manifest.json`.
+Chrome shows a "Disable developer mode extensions" prompt on startup for unpacked extensions; that is expected. A permanent install needs the Chrome Web Store.
+
+**Running the Firefox extension unsigned** (developers, or a browser that allows it). This one does not survive a restart:
+1. Use Firefox ESR, Developer Edition or Nightly, and set `xpinstall.signatures.required` to `false` in `about:config`.
+2. Open `about:debugging#/runtime/this-firefox`, "Load Temporary Add-on", choose `extension/firefox/manifest.json`. Firefox removes it when it closes.
 3. Paste the token the same way.
 
 ## Build it yourself
