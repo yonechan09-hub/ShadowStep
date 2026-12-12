@@ -366,7 +366,11 @@ async function cfg() {
   return { ...DEFAULTS, ...s };
 }
 
+// true when the last call to the app never got an answer (no app, or the 2.5 s abort): the pill needs to tell that
+// apart from the app answering and refusing
+let lastNoAnswer = false;
 async function call(c, path, body) {
+  lastNoAnswer = false;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 2500);
   try {
@@ -727,7 +731,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !["media", "magnet", "video", "link"].includes(msg.type)) return;
   (async () => {
     const c = await cfg();
-    if (!c.token) return sendResponse({ ok: false });
+    if (!c.token) return sendResponse({ ok: false, why: "no-token" });
     if (msg.type === "magnet") {
       const r = await call(c, "/add", { url: msg.url, referer: "", cookie: "", filename: "" });
       return sendResponse({ ok: !!(r && r.ok) });

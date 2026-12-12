@@ -1608,6 +1608,8 @@ impl Manager {
                 Err(anyhow::anyhow!("stopped"))
             } else if it.vq.load(Relaxed) == 4 && is_direct_media(&it.url) {
                 m.run_audio_only(&it).await
+            } else if it.vq.load(Relaxed) <= 3 && page_to_try(&it).is_some() {
+                m.run_page_first(&it).await
             } else if it.sniff.load(Relaxed) {
                 m.run_sniffed(&it).await
             } else if it.torrent {
@@ -2964,6 +2966,19 @@ pub fn gallery_folder(u: &str) -> String {
 
 /// True when the link ends in a typical file extension (rar, zip, mp4, part001 ...).
 /// The address is a video or audio file itself, not a page: there is one file behind it and nothing to choose.
+/// The page an item came from, when probing it is worth anything: only a real page address that is not already the
+/// item's own address.
+fn page_to_try(it: &Item) -> Option<String> {
+    let page = it.referer.trim().to_string();
+    if page.is_empty() || !page.starts_with("http") || looks_like_file(&page) {
+        return None;
+    }
+    if it.link() == page {
+        return None;
+    }
+    Some(page)
+}
+
 pub fn is_direct_media(u: &str) -> bool {
     let path = u.split(['?', '#']).next().unwrap_or("");
     let last = path.rsplit('/').next().unwrap_or("");
@@ -3344,6 +3359,53 @@ impl Manager {
     /// A download whose address the page itself used (a feed preview, where the element plays from a blob: and the
     /// page address is only the site). The addresses are signed and expire, so the freshest one is tried and then the
     /// next one, once, and a failure says which attempt failed and why.
+    /// The resolution picked in the window, honoured whenever the video tool can honour it. An address that came with
+    /// a page is one rendition on its own (a feed grab, or the direct address the extension picked off a watch page),
+    /// so the tool is asked about the PAGE first. Only a rung that was actually picked for this item comes here:
+    /// "From Settings" never pays for a probe. When the tool cannot read the page the item is downloaded exactly as it
+    /// is today, and the window says in one sentence why the size is not the one picked.
+    async fn run_page_first(self: &Arc<Self>, it: &Arc<Item>) -> Result<()> {
+        let page = page_to_try(it).unwrap_or_default();
+        let own = it.link();
+        let cookie = it.cookie.lock().map(|g| g.clone()).unwrap_or_default();
+        // the probe reads the page and downloads no media; formats() caps it at 20 s and kills the tool on drop
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.formats(page.clone(), page.clone(), cookie, move |r| {
+            let _ = tx.send(r);
+        });
+        let readable = matches!(
+            tokio::time::timeout(Duration::from_secs(25), rx).await,
+            Ok(Ok(Ok(list))) if !list.is_empty()
+        );
+        if readable {
+            *it.note.lock().unwrap() = "Reading the sizes this site offers".to_string();
+            self.set_link(it, &page);
+            match self.run_media(it).await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    if it.ctl.load(Relaxed) != RUN {
+                        return Err(e); // the person stopped it: not a fallback
+                    }
+                    self.set_link(it, &own);
+                    it.error.lock().unwrap().clear();
+                    it.status.store(DOWNLOADING, Relaxed);
+                    it.size.store(0, Relaxed);
+                    it.done.store(0, Relaxed);
+                }
+            }
+            *it.note.lock().unwrap() =
+                "The site would not give the size you picked, so this is the stream the page played".to_string();
+        }
+        // exactly the path this item took before, unchanged
+        if it.sniff.load(Relaxed) {
+            self.run_sniffed(it).await
+        } else if it.media {
+            self.run_media(it).await
+        } else {
+            self.run(it).await
+        }
+    }
+
     async fn run_sniffed(&self, it: &Arc<Item>) -> Result<()> {
         let first = it.link();
         let alt = it.alt.lock().unwrap().clone();

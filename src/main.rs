@@ -756,9 +756,25 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     // quality: the choice is there for every video from the first moment, before the site is asked and even when it
     // never answers. The saved setting stays first, so nothing changes for someone who never opens the list; a site
     // that can be read replaces this ladder with its own formats a moment later.
-    u.set_dlg_fmt_show(media || direct);
+    // A control is either real or absent. The ladder is offered where the video tool can honour a resolution: a site
+    // page, or an address that came with a page to probe. A bare direct address is one rendition and a sniffed stream
+    // is the file the page played, so neither gets a dropdown that cannot change anything.
+    let page_here = {
+        let r = opts.referer.trim();
+        r.starts_with("http") && !looks_like_file(r) && r != url
+    };
+    let ladder = media || (direct && page_here);
+    u.set_dlg_fmt_show(ladder);
     u.set_dlg_fmt_sel(0);
     u.set_dlg_fmt_open(false);
+    if !ladder {
+        let why = if opts.sniff {
+            "The file the page played"
+        } else {
+            "This link is one file, so there is no size to pick"
+        };
+        u.set_dlg_fmt_note(why.into());
+    }
     let mut labels = vec![SharedString::from("From Settings")];
     let mut ids: Vec<String> = vec![String::new()];
     if media {
@@ -766,9 +782,8 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
             labels.push(SharedString::from(label));
             ids.push(format!("vq:{vq}"));
         }
-    } else if direct {
-        // the same ladder, because he wants the choice on every video, and it does something: the video rungs all
-        // download the one file that address holds, and Audio only takes the sound out of it with ffmpeg
+    } else if direct && ladder {
+        // an address with a page behind it: the page is probed, so these rungs can be honoured there
         for (label, vq) in [("Best available", 0u8), ("1080p", 1), ("720p", 2), ("480p", 3), ("Audio only", 4)] {
             labels.push(SharedString::from(label));
             ids.push(format!("vq:{vq}"));

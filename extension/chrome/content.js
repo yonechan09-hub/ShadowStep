@@ -138,12 +138,21 @@
         .sendMessage(msg)
         .then((r) => {
           if (r && r.ok) return reset("Sent \u2713");
-          // nothing the page made was caught, and nothing in it can be downloaded: say what to do instead
-          return reset(r && r.why === "open-first" ? OPEN_FIRST : "Failed");
+          // one word for four different states is how a real reason got lost: say which one it is
+          if (!r) return reset("No answer from ShadowStep");
+          if (r.why === "open-first") return reset(OPEN_FIRST);
+          if (r.why === "no-token") return reset("Add the token in the popup");
+          if (r.why === "no-answer") return reset("ShadowStep did not answer");
+          return reset("Failed"); // the app answered and refused
         })
-        .catch(() => reset("Failed"));
+        .catch((e) => {
+          // a tab that kept a content script from an older version of the extension: only a reload reconnects it
+          const m = String((e && e.message) || e || "");
+          reset(/context invalidated|message port closed|Receiving end does not exist/i.test(m) ? "Reload the page" : "No answer from ShadowStep");
+        });
     } catch (err) {
-      reset("Failed");
+      const m = String((err && err.message) || err || "");
+      reset(/context invalidated|Receiving end does not exist/i.test(m) ? "Reload the page" : "No answer from ShadowStep");
     }
   }
 
