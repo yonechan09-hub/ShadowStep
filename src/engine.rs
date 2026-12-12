@@ -49,6 +49,7 @@ pub struct AddOpts {
     pub src: String,       // video: the media element's own address, tried as a plain download if the tool cannot read the page
     pub audio: String,     // sniffed: the audio track's own address, joined to the video by ffmpeg
     pub alt: String,       // sniffed: the next freshest address for the same video, one retry when a signed one expires
+    pub sniff: bool,       // the address came from the page's own request: the sniffed path, whatever else is empty
 }
 
 /// One entry of a quality list: the yt-dlp selector, and what the user reads next to it.
@@ -1527,7 +1528,7 @@ impl Manager {
         it.vq.store(opts.vq.filter(|q| *q <= 4).unwrap_or(255), Relaxed);
         // the address came from the page's own request: nothing in the page names this file, so it is downloaded as it
         // is, with one retry on the next freshest address and, when it came with one, its audio track joined on.
-        if !opts.audio.trim().is_empty() || !opts.alt.trim().is_empty() {
+        if opts.sniff || !opts.audio.trim().is_empty() || !opts.alt.trim().is_empty() {
             it.sniff.store(true, Relaxed);
             *it.audio.lock().unwrap() = opts.audio.clone();
             *it.alt.lock().unwrap() = opts.alt.clone();
@@ -2152,6 +2153,9 @@ fn fmt_choices(j: &serde_json::Value) -> Vec<FmtChoice> {
 
 /// Not a failure: the address answered with a page, so the video tool gets a turn before the page is saved.
 const PAGE_ERR: &str = "shadowstep: the link answered with a page, not a file";
+
+/// A sniffed address that lands less than this is a byte range out of the middle of a stream, not a video.
+const SNIFF_MIN_BYTES: u64 = 32 * 1024;
 
 /// The video of a sniffed pair landed and its audio track did not: a silent file must never read as a success.
 const AUDIO_FAILED: &str = "the video downloaded but its audio track did not, so the file would have been silent";
@@ -3194,6 +3198,13 @@ impl Manager {
         *it.name.lock().unwrap() = "video part.mp4".to_string();
         self.run(it).await?;
         let vpath = it.path();
+        // the player asks for byte ranges of one address, so an address that answers with a few kilobytes is a piece of
+        // the middle of the stream: downloading that and calling it done is the one outcome that must never happen
+        let vsz = tokio::fs::metadata(&vpath).await.map(|m| m.len()).unwrap_or(0);
+        if vsz < SNIFF_MIN_BYTES {
+            let _ = tokio::fs::remove_file(&vpath).await;
+            bail!("the address answered with {} bytes, which is a piece of the video and not the video itself", vsz);
+        }
         if audio.trim().is_empty() {
             return self.finish_sniffed(it, &vpath, None).await;
         }

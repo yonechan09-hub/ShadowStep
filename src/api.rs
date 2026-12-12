@@ -101,7 +101,7 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
             let _ = req.as_reader().take(1 << 20).read_to_string(&mut body);
             match serde_json::from_str::<AddReq>(&body) {
                 Ok(a) if a.url.starts_with("http://") || a.url.starts_with("https://") || a.url.starts_with("magnet:") => {
-                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: a.filename, force_media: false, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: String::new(), audio: String::new(), alt: String::new() });
+                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: a.filename, force_media: false, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: String::new(), audio: String::new(), alt: String::new(), sniff: false });
                     let out = match r {
                         Some(id) => format!("{{\"ok\":true,\"id\":{}}}", id),
                         None => r#"{"ok":true,"queued":true}"#.to_string(),
@@ -138,7 +138,7 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
                 Ok(a) if a.url.starts_with("http://") || a.url.starts_with("https://") => {
                     // the cookies travel with this one request: they live in the item's memory only, are never
                     // written to disk, never shown and never logged, and are cleared once the attempt is over
-                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: !a.gallery, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: a.src, audio: String::new(), alt: String::new() });
+                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: !a.gallery, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: a.src, audio: String::new(), alt: String::new(), sniff: false });
                     let out = match r {
                         Some(id) => format!("{{\"ok\":true,\"id\":{}}}", id),
                         None => r#"{"ok":true,"queued":true}"#.to_string(),
@@ -156,7 +156,7 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
                     // an address the page itself requested, so the cookies go with these requests only: they live in
                     // the item's memory, are never written to disk, never shown and never logged, and are dropped once
                     // the attempts are over
-                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: false, gallery: false, src_file: String::new(), vq: None, fmt: String::new(), src: String::new(), audio: a.audio, alt: a.alt });
+                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: false, gallery: false, src_file: String::new(), vq: None, fmt: String::new(), src: String::new(), audio: a.audio, alt: a.alt, sniff: true });
                     let out = match r {
                         Some(id) => format!("{{\"ok\":true,\"id\":{}}}", id),
                         None => r#"{"ok":true,"queued":true}"#.to_string(),
