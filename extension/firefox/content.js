@@ -433,12 +433,24 @@
   // whether it has looped. A hover preview is muted, loops, and only exists while the pointer is over it, so it
   // never collects any of these. A real video collects them as soon as it is watched, and pausing or muting it
   // afterwards does not take them away, which is why neither makes the button disappear.
+  // The record belongs to the video being played, not to the element that plays it. A player that swaps the video in
+  // place reuses one element, and YouTube does exactly that on every navigation, so a different address or a different
+  // length starts a fresh record. Without that the new video inherited the old one's "the time went backwards, so it
+  // loops" and the button never came back on that element again.
   const vstate = new WeakMap();
   function vst(v) {
+    const src = v.currentSrc || v.src || "";
     let s = vstate.get(v);
-    if (!s) {
-      s = { away: false, sound: false, looped: false, t: 0 };
+    if (!s || s.src !== src) {
+      s = { away: false, sound: false, looped: false, t: 0, src, dur: v.duration };
       vstate.set(v, s);
+      return s;
+    }
+    if (Number.isFinite(v.duration) && s.dur !== v.duration) {
+      // the same element, a different video: the last one's loop is not this one's
+      s.looped = false;
+      s.t = v.currentTime;
+      s.dur = v.duration;
     }
     return s;
   }
@@ -446,8 +458,22 @@
     const s = vst(v);
     if (!v.muted && v.volume > 0) s.sound = true;
     if (!v.paused && v.currentTime > 0 && !pointerOnIt) s.away = true;
-    if (s.t > 0 && v.currentTime + 0.5 < s.t) s.looped = true; // the time went backwards: it is looping
+    // a loop comes back to the start of the clip; going back to an earlier point of the same video is someone
+    // rewinding it, and that must not take the button away for the rest of the visit
+    if (s.t > 0 && v.currentTime + 0.5 < s.t && v.currentTime < 1.5) s.looped = true;
     s.t = v.currentTime;
+  }
+  // A new address is a new video: nothing the last one did says anything about this one, whatever the player did with
+  // the element underneath.
+  function forgetLoops() {
+    for (const v of document.querySelectorAll("video")) {
+      const s = vstate.get(v);
+      if (!s) continue;
+      s.looped = false;
+      s.t = v.currentTime;
+      s.away = false;
+      s.sound = !v.muted && v.volume > 0;
+    }
   }
   // A hover preview never qualifies: it sits inside a link, it loops, and it has never played with the pointer
   // elsewhere or with sound on.
@@ -459,7 +485,9 @@
     const post = !!v.closest('article, [role="article"]');
     const real = isFinite(v.duration) && v.duration > 60;
     if (post && real) return false;
-    return !!(v.loop || s.looped || v.closest("a[href]") || !(s.away || s.sound));
+    // A video that has been heard has been watched: it is never a hover preview, whatever its clock did. Only a clip
+    // that has never had sound can be condemned by having looped, which is the one thing a preview always does.
+    return !!(v.loop || (s.looped && !s.sound) || v.closest("a[href]") || !(s.away || s.sound));
   }
 
   // The page can change under us without a reload (YouTube and every other player that swaps the video in place):
@@ -487,6 +515,7 @@
     if (location.href === lastUrl) return;
     lastUrl = location.href;
     cur = null; // the element that was playing belongs to the page we left
+    forgetLoops();
     reevaluate();
   }
   for (const m of ["pushState", "replaceState"]) {
