@@ -774,6 +774,7 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
         }
     }
     u.set_dlg_fmt_list(ModelRc::new(VecModel::from(labels)));
+    u.set_dlg_fmt_sel(0); // after the list, so a window never opens on the previous window's pick
     let fmt_note = if media {
         "Reading the formats...".to_string()
     } else if direct {
@@ -902,14 +903,16 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &
         // the format picked in the window, as "id|label" for the engine (empty = the saved quality setting)
         if u.get_dlg_fmt_show() {
             let sel = u.get_dlg_fmt_sel().max(0) as usize;
-            let id = fmts.lock().unwrap().get(sel).cloned().unwrap_or_default();
-            if let Some(q) = id.strip_prefix("vq:") {
-                // a rung of the window's own ladder: the engine's quality number, used whatever the settings say
-                opts.vq = q.parse::<u8>().ok().filter(|x| *x <= 4);
-            } else if !id.is_empty() {
-                let label = u.get_dlg_fmt_list().row_data(sel).map(|x| x.to_string()).unwrap_or_default();
-                opts.fmt = format!("{}|{}", id, label);
-            }
+            let ids = fmts.lock().unwrap().clone();
+            let labels: Vec<String> = (0..u.get_dlg_fmt_list().row_count())
+                .filter_map(|i| u.get_dlg_fmt_list().row_data(i).map(|x| x.to_string()))
+                .collect();
+            let (vq, fmt) = window_choice(sel, &ids, &labels);
+            opts.vq = vq;
+            opts.fmt = fmt;
+        } else {
+            opts.vq = None;
+            opts.fmt.clear();
         }
         let name = u.get_dlg_name().trim().to_string();
         if !name.is_empty() && !is_media_site(&url) && !is_gallery_site(&url) && !opts.gallery && !opts.force_media && !is_torrent(&url) {
@@ -1184,6 +1187,21 @@ fn open_notes(info: &update::Info, accent: i32, dark: bool, appdata: &Path, st: 
     }
     w.show().ok()?;
     Some(w)
+}
+
+/// What the window's quality pick means for this one download, and nothing else: From Settings means no per-download
+/// choice at all, a rung of the ladder is the engine's own quality number, a real format is the tool's selector. Both
+/// outputs are always written back, so a value inherited from an earlier window cannot survive.
+fn window_choice(sel: usize, ids: &[String], labels: &[String]) -> (Option<u8>, String) {
+    let id = ids.get(sel).cloned().unwrap_or_default();
+    if let Some(q) = id.strip_prefix("vq:") {
+        return (q.parse::<u8>().ok().filter(|x| *x <= 4), String::new());
+    }
+    if id.is_empty() {
+        return (None, String::new());
+    }
+    let label = labels.get(sel).cloned().unwrap_or_default();
+    (None, format!("{}|{}", id, label))
 }
 
 /// The small "Download complete" window (like IDM): Open file / Open folder location / Close.
