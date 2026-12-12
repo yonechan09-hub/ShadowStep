@@ -23,6 +23,8 @@ Both carry the browser extension in an `extension` folder, the same build as the
 
 **Installing the extension from the app.** The sidebar's **Extension installation** opens **How to install the extension**, with a section for each browser. In the Firefox section, **Get the extension** downloads the signed file from the release page and opens it, so Firefox shows its own Add prompt: that prompt is the install, and nothing is added behind your back. In the Chrome section the numbered steps sit next to **Copy the address**, which copies `chrome://extensions` for the address bar, and **Open the folder**, which opens the extension folder this install carries.
 
+<img src="docs/screenshots/extension-install.png" width="600" alt="The How to install the extension window, with a section for Firefox and one for Chrome">
+
 **Requirements.** Windows 10 or newer, 64-bit. The installer checks this and will not run on anything older. The portable zip is not checked, but it needs Windows 10 or newer in practice because it relies on `tar.exe`. The first time a feature needs a helper tool (aria2, yt-dlp, gallery-dl, ffmpeg) ShadowStep downloads it, so that moment needs an internet connection.
 
 **Windows will warn on first run.** Neither `ShadowStep-setup-win64.exe` nor `shadowstep.exe` is code-signed, so Windows SmartScreen shows "Windows protected your PC" the first time you open a downloaded copy. Choose **More info**, then **Run anyway**. The warning is about the missing signature, not about anything found in the file.
@@ -40,7 +42,7 @@ Magnet links and `.torrent` files through aria2. Choose the files before the dow
 ### Video sites
 YouTube and other yt-dlp sites. The size is chosen on the button over the video, from the sizes that video really offers, and picking one downloads that size. The download window has no quality choice. The quality in Settings (Best available, 1080p, 720p, 480p or Audio only) is the default used when no size was picked. The video tool is fetched the first time a size list is asked for, and the button says so while that happens.
 
-<img src="docs/screenshots/extension-overlay.png" width="820" alt="The ↓ ShadowStep button on the player of a video page">
+<img src="docs/screenshots/size-list.png" width="360" alt="The ↓ ShadowStep button with the size list open, Audio only at the end">
 
 ### Galleries
 Flickr, DeviantArt, Pixiv, ArtStation, Imgur albums and Wikimedia Commons categories, through gallery-dl. All pictures of a gallery land in one folder.
