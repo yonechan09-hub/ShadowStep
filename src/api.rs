@@ -156,11 +156,20 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
                     let _ = tx.send(r);
                 });
                 // the probe stops itself at 20 s; this is only the backstop for a probe that never answers at all
-                let list = rx
-                    .recv_timeout(std::time::Duration::from_secs(22))
-                    .ok()
-                    .and_then(|r| r.ok())
-                    .unwrap_or_default();
+                let (list, probe_err) = match rx.recv_timeout(std::time::Duration::from_secs(22)) {
+                    Ok(Ok(l)) => (l, String::new()),
+                    Ok(Err(e)) => (Vec::new(), e),
+                    Err(_) => (Vec::new(), ("The site took too long to answer").to_string()),
+                };
+                if !probe_err.is_empty() {
+                    // the app could not read the page: say that, with the reason, instead of an empty list that reads
+                    // as a video with no sizes
+                    let body = format!(
+                        "{{\"ok\":true,\"pick\":false,\"sizes\":[],\"audio\":\"\",\"why\":\"probe\",\"detail\":{}}}",
+                        json_str(&probe_err)
+                    );
+                    return respond(req, 200, &body, cors);
+                }
                 let mut sizes: Vec<String> = Vec::new();
                 for c in list.iter().filter(|c| c.height > 0) {
                     sizes.push(format!("{{\"label\":{},\"fmt\":{}}}", json_str(&format!("{}p", c.height)), json_str(&c.id)));

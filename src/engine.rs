@@ -3243,47 +3243,67 @@ impl Manager {
                 done(Err(("The video tool is not downloaded yet").to_string()));
                 return;
             }
-            let mut cmd = tokio::process::Command::new(&yt);
-            cmd.arg("--no-playlist").arg("--no-warnings").arg("--no-colors").arg("-J");
-            if !referer.is_empty() {
-                cmd.arg("--referer").arg(&referer);
-            }
             // the site's own cookies, so a site that asks for a session can be read without a sign-in prompt
             sweep_jars(&m.tmp_dir());
             let jar = cookie_file(&m.tmp_dir(), &url, &cookie);
-            if let Some(p) = &jar {
-                cmd.arg("--cookies").arg(p);
-            }
-            cmd.arg(without_play_offset(&url));
-            cmd.stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true);
-            cmd.env("PYTHONIOENCODING", "utf-8:backslashreplace").env("PYTHONUTF8", "1");
-            #[cfg(windows)]
-            cmd.creation_flags(0x0800_0000);
-            let out = match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {
-                Ok(Ok(o)) => o,
-                Ok(Err(e)) => {
-                    drop_jar(&jar).await;
-                    return done(Err(e.to_string()));
+            // The tool refuses a cookie file whole over one line it does not like, and what a browser puts in a cookie
+            // header is not something this app can promise to get right. So a run that had a jar and failed is tried
+            // once more without it: the sizes a site shows without a session are worth more than none, and the second
+            // answer is the one used, errors included.
+            let mut attempt = 0;
+            loop {
+                attempt += 1;
+                let use_jar = attempt == 1 && jar.is_some();
+                let mut cmd = tokio::process::Command::new(&yt);
+                cmd.arg("--no-playlist").arg("--no-warnings").arg("--no-colors").arg("-J");
+                if !referer.is_empty() {
+                    cmd.arg("--referer").arg(&referer);
                 }
-                Err(_) => {
-                    drop_jar(&jar).await;
-                    return done(Err(("The site took too long to answer").to_string()));
+                if use_jar {
+                    if let Some(p) = &jar {
+                        cmd.arg("--cookies").arg(p);
+                    }
                 }
-            };
-            drop_jar(&jar).await; // the jar lives for this one call, whatever the tool said
-            if !out.status.success() {
+                cmd.arg(without_play_offset(&url));
+                cmd.stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .kill_on_drop(true);
+                cmd.env("PYTHONIOENCODING", "utf-8:backslashreplace").env("PYTHONUTF8", "1");
+                #[cfg(windows)]
+                cmd.creation_flags(0x0800_0000);
+                let out = match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {
+                    Ok(Ok(o)) => o,
+                    Ok(Err(e)) => {
+                        drop_jar(&jar).await;
+                        return done(Err(e.to_string()));
+                    }
+                    Err(_) => {
+                        drop_jar(&jar).await;
+                        return done(Err(("The site took too long to answer").to_string()));
+                    }
+                };
+                if out.status.success() {
+                    drop_jar(&jar).await; // the jar lives for this one call, whatever the tool said
+                    return match serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                        Ok(j) => done(Ok(fmt_choices(&j))),
+                        Err(_) => done(Err(("Could not read this site's formats").to_string())),
+                    };
+                }
                 let err = decode_helper_bytes(&out.stderr);
                 let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().trim_start_matches("ERROR: ").to_string();
-                dbg_log(&format!("formats: tool said {:?}", line)); // the tool's words are for the log, not for a window
+                dbg_log(&format!("formats: tool said {:?} (cookies: {})", line, use_jar));
+                // the tool's own last words, in one short file next to the program: a window cannot say them, and a
+                // probe that fails on one machine and not another is exactly when they are wanted
+                if let Some(d) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+                    let _ = std::fs::write(d.join("probe-error.txt"), format!("{}\n", line));
+                }
+                if use_jar {
+                    continue; // the jar may be what the tool refused: one more run without it
+                }
+                drop_jar(&jar).await;
                 let msg = if line.contains("Unsupported URL") { ("No video on that page").to_string() } else { tool_short(&line) };
                 return done(Err(msg));
-            }
-            match serde_json::from_slice::<serde_json::Value>(&out.stdout) {
-                Ok(j) => done(Ok(fmt_choices(&j))),
-                Err(_) => done(Err(("Could not read this site's formats").to_string())),
             }
         });
     }
