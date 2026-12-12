@@ -759,9 +759,11 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     // A control is either real or absent. The ladder is offered where the video tool can honour a resolution: a site
     // page, or an address that came with a page to probe. A bare direct address is one rendition and a sniffed stream
     // is the file the page played, so neither gets a dropdown that cannot change anything.
+    // the same rule the engine uses: a ladder is offered only where the page will really be probed, so a listing
+    // page never shows a choice that cannot act
     let page_here = {
         let r = opts.referer.trim();
-        r.starts_with("http") && !looks_like_file(r) && r != url
+        r.starts_with("http") && !looks_like_file(r) && r != url && crate::engine::is_single_video_page(r)
     };
     let ladder = media || (direct && page_here);
     u.set_dlg_fmt_show(ladder);

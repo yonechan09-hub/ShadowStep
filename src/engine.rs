@@ -2966,14 +2966,67 @@ pub fn gallery_folder(u: &str) -> String {
 
 /// True when the link ends in a typical file extension (rar, zip, mp4, part001 ...).
 /// The address is a video or audio file itself, not a page: there is one file behind it and nothing to choose.
-/// The page an item came from, when probing it is worth anything: only a real page address that is not already the
-/// item's own address.
+/// Whether an address names ONE video rather than a listing. The probe asks the video tool about the page, and on a
+/// page holding hundreds of videos that answer is not the video the person pressed: a wrong video is worse than a
+/// missing size, so anything that looks like a listing is refused, and an address nobody recognises is refused too.
+pub fn is_single_video_page(u: &str) -> bool {
+    let t = u.trim();
+    let Some((_, rest)) = t.split_once("://") else { return false };
+    let (host, after) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let (path, query) = match after.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (after, ""),
+    };
+    let segs: Vec<String> = path.split('/').filter(|s| !s.is_empty()).map(|s| s.to_ascii_lowercase()).collect();
+    let has_v = query
+        .split('&')
+        .any(|kv| matches!(kv.split_once('='), Some((k, v)) if !v.is_empty() && matches!(k.to_ascii_lowercase().as_str(), "v" | "video_id" | "videoid" | "clip_id")));
+    // a listing wins over any id in the query: if the path says feed, home, explore and the like, it is a listing
+    const LISTING: [&str; 12] = ["feed", "home", "explore", "search", "results", "profile", "channel", "playlist", "hashtag", "category", "trending", "discover"];
+    if segs.iter().any(|s| LISTING.contains(&s.as_str())) {
+        return false;
+    }
+    if segs.iter().any(|s| s == "watch") && !has_v {
+        return false; // /watch with no video id is the site's own listing
+    }
+    let idword = |s: &str| matches!(s, "watch" | "shorts" | "reel" | "reels" | "videos" | "video" | "embed" | "status" | "p");
+    let looks_id = |s: &str| s.len() >= 6 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let mut ids = 0;
+    for (i, s) in segs.iter().enumerate() {
+        if idword(s) {
+            if let Some(n) = segs.get(i + 1) {
+                if looks_id(n) {
+                    ids += 1;
+                }
+            }
+        }
+    }
+    // youtu.be/<id> and any host whose single segment is a long id
+    if ids == 0 {
+        if let Some(last) = segs.last() {
+            if segs.len() == 1 && last.len() >= 11 && looks_id(last) {
+                ids = 1;
+            }
+        }
+    }
+    if ids > 1 {
+        return false; // more than one id in the path: a list of videos, not one
+    }
+    let _ = host;
+    ids == 1 || has_v
+}
+
+/// The page an item came from, when probing it is worth anything: only a real page address that names one video and
+/// is not already the item's own address.
 fn page_to_try(it: &Item) -> Option<String> {
     let page = it.referer.trim().to_string();
     if page.is_empty() || !page.starts_with("http") || looks_like_file(&page) {
         return None;
     }
-    if it.link() == page {
+    if it.link() == page || !is_single_video_page(&page) {
         return None;
     }
     Some(page)

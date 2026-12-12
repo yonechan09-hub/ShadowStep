@@ -122,6 +122,40 @@
     if (menu) menu.style.display = "none";
   }
 
+  // The address that names THIS video. A feed's own URL names nothing, so no size could ever be honoured from it; the
+  // post around the video usually carries a link to the video's own page, and that is what gets sent instead.
+  const VIDEO_PATH = /(\/watch\/?(\?|$)|[?&]v=|^\/shorts\/|^\/reel\/|^\/reels\/|^\/videos?\/|^\/status\/|^\/p\/|\/video\/)/i;
+  function permalink(v) {
+    try {
+      const here = location.hostname.replace(/^www\./, "");
+      const same = (a) => {
+        try {
+          const u = new URL(a.href, location.href);
+          if (!/^https?:$/.test(u.protocol)) return "";
+          if (u.hostname.replace(/^www\./, "") !== here) return "";
+          return VIDEO_PATH.test(u.pathname + u.search) ? u.href : "";
+        } catch (e) {
+          return "";
+        }
+      };
+      // the anchor the video itself sits in, then any link to a single video inside the post that holds it
+      const near = v && v.closest ? v.closest("a[href]") : null;
+      if (near) {
+        const got = same(near);
+        if (got) return got;
+      }
+      let box = v && v.closest ? v.closest("article, [role=article], [data-pagelet], div") : null;
+      for (let i = 0; i < 4 && box; i++) {
+        for (const a of box.querySelectorAll("a[href]")) {
+          const got = same(a);
+          if (got) return got;
+        }
+        box = box.parentElement ? box.parentElement.closest("article, [role=article], [data-pagelet], div") : null;
+      }
+    } catch (e) {}
+    return "";
+  }
+
   function sendVideo(vq) {
     if (!cur) return;
     const v = cur;
@@ -131,7 +165,8 @@
       setTimeout(() => { lab.textContent = LABEL; }, 1800);
     };
     lab.textContent = "Sending...";
-    const msg = { type: "video", src: v.currentSrc || v.src || "", page: location.href };
+    // the page names one video when the post has a permalink; otherwise it is the address we are on, as before
+    const msg = { type: "video", src: v.currentSrc || v.src || "", page: permalink(v) || location.href };
     if (vq !== undefined) msg.vq = vq; // nothing picked: the saved setting decides
     try {
       api.runtime
