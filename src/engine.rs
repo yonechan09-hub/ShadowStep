@@ -104,6 +104,8 @@ pub struct Item {
     pub page_media: AtomicU8, // a link with no file extension that answered with a page: 0 not tried yet,
                               // 1 the video tool is having a go at it, 2 no video there, the page itself was saved
     fmt: Mutex<(String, String)>, // video: the format picked for this download (id, label); empty = the saved setting
+    note: Mutex<String>, // what a helper tool is doing right now ("Reading video info"): shown while it runs,
+                         // cleared when the run ends, and never stored as the name
 }
 
 #[derive(Clone)]
@@ -164,7 +166,12 @@ impl Item {
             size_checked: AtomicBool::new(false),
             page_media: AtomicU8::new(0),
             fmt: Mutex::new((String::new(), String::new())),
+            note: Mutex::new(String::new()),
         })
+    }
+    /// What the helper tool is doing right now, empty when nothing is: a running item's state, never its name.
+    pub fn note(&self) -> String {
+        self.note.lock().unwrap().clone()
     }
     /// The label of the format picked for this download, empty when it uses the saved quality setting.
     pub fn fmt_label(&self) -> String {
@@ -1465,7 +1472,15 @@ impl Manager {
         let fixed = sanitize(&opts.filename);
         let name_fixed = !fixed.is_empty() && kind == 0;
         let name = match kind {
-            1 => "Video".to_string(),
+            // a video is named after its own address until the tool reports the title, never after a placeholder
+            1 => {
+                let n = name_from_url(&url);
+                if n.is_empty() {
+                    "Video".to_string()
+                } else {
+                    n
+                }
+            }
             3 => gallery_folder(&url),
             2 => torrent_name(&url),
             _ => if name_fixed { fixed } else { name_from_url(&url) },
@@ -1525,6 +1540,7 @@ impl Manager {
                 return;
             }
             it.ctl.store(RUN, Relaxed);
+            it.note.lock().unwrap().clear(); // what the last run was doing says nothing about this one
             it.waiting.store(true, Relaxed);
             // wait for a free slot: the global cap, the queue's own limit, and priority order inside the queue
             // sleeps until a slot is freed, paused or re-prioritised (the 5 s timeout is only a safety net)
@@ -1566,6 +1582,8 @@ impl Manager {
                 r
             };
             it.slot.store(false, Relaxed);
+            // the run is over, whichever way it ended: the tool's progress sentence stops being true now
+            it.note.lock().unwrap().clear();
             m.wake.notify_waiters();
             if let Err(e) = r {
                 if it.ctl.load(Relaxed) == RUN {
@@ -1788,6 +1806,7 @@ impl Manager {
         // running again: the old finish time no longer describes this transfer
         *it.done_at.lock().unwrap() = 0;
         it.error.lock().unwrap().clear();
+        it.note.lock().unwrap().clear();
 
         let (total, ranged, fname, mtime, ctype) = match tokio::time::timeout(Duration::from_secs(30), self.probe(it)).await {
             Ok(r) => r?,
@@ -1806,7 +1825,7 @@ impl Manager {
             let tiny = total > 0 && total < PAGE_MIN_BYTES;
             if page && !tiny {
                 it.page_media.store(1, Relaxed);
-                *it.name.lock().unwrap() = ("Looking for a video").to_string();
+                *it.note.lock().unwrap() = ("Looking for a video").to_string();
                 it.size.store(0, Relaxed);
                 return Err(anyhow::anyhow!("{}", PAGE_ERR));
             }
@@ -2813,7 +2832,7 @@ impl Manager {
             return Ok(true);
         }
         tokio::fs::create_dir_all(&self.tools).await?;
-        *it.name.lock().unwrap() = "Getting ffmpeg (one time, about 130 MB)".to_string();
+        *it.note.lock().unwrap() = "Getting ffmpeg".to_string();
         let zip = self.tools.join("ffmpeg.zip");
         let mut got = false;
         for url in [
@@ -2846,7 +2865,7 @@ impl Manager {
 
     /// yt-dlp updates itself (YouTube changes often, an old copy stops working).
     async fn update_ytdlp(&self, it: &Arc<Item>, yt: &Path) {
-        *it.name.lock().unwrap() = "Updating the video tool".to_string();
+        *it.note.lock().unwrap() = "Updating the video tool".to_string();
         let mut up = tokio::process::Command::new(yt);
         up.arg("-U").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         #[cfg(windows)]
@@ -2861,7 +2880,7 @@ impl Manager {
         tokio::fs::create_dir_all(&self.tools).await?;
         let yt = self.tools.join("yt-dlp.exe");
         if !yt.exists() {
-            *it.name.lock().unwrap() = "Getting the video tool (one time)".to_string();
+            *it.note.lock().unwrap() = "Getting the video tool".to_string();
             self.fetch_file("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe", &yt, it).await?;
         } else {
             let stale = fs::metadata(&yt)
@@ -2976,7 +2995,7 @@ impl Manager {
         tokio::fs::create_dir_all(&self.tools).await?;
         let gd = self.tools.join("gallery-dl.exe");
         if !gd.exists() {
-            *it.name.lock().unwrap() = "Getting the gallery tool (one time)".to_string();
+            *it.note.lock().unwrap() = "Getting the gallery tool".to_string();
             self.fetch_file("https://github.com/mikf/gallery-dl/releases/latest/download/gallery-dl.exe", &gd, it).await?;
         }
         let folder = gallery_folder(&it.url);
@@ -3042,7 +3061,7 @@ impl Manager {
     }
 
     async fn run_ytdlp(&self, it: &Arc<Item>, yt: &Path, use_ff: bool, q: u8) -> Result<()> {
-        *it.name.lock().unwrap() = "Reading video info".to_string();
+        *it.note.lock().unwrap() = "Reading video info".to_string();
         it.size.store(0, Relaxed);
         it.done.store(0, Relaxed);
         tokio::fs::create_dir_all(&it.dir).await?;
@@ -3283,7 +3302,7 @@ impl Manager {
         tokio::fs::create_dir_all(&self.tools).await?;
         let exe = self.tools.join("aria2c.exe");
         if !exe.exists() {
-            *it.name.lock().unwrap() = "Getting the torrent tool (one time)".to_string();
+            *it.note.lock().unwrap() = "Getting the torrent tool".to_string();
             let zip = self.tools.join("aria2.zip");
             self.fetch_file(
                 "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",

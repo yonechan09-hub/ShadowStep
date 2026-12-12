@@ -925,8 +925,11 @@ fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64) {
     w.set_url(it.link().into());
     w.set_pct(pct as f32);
     w.set_pct_text(pct_txt.into());
+    let note = it.note();
     let state_txt = if st == FAILED {
         format!("{}: {}", state, it.error())
+    } else if !note.is_empty() {
+        format!("{}: {}", state, note)
     } else if st == COMPLETED && it.page_media.load(Relaxed) == 2 {
         // the link was a page with no video on it: the page itself was saved, and this must not read as a plain
         // success, or the user would wonder where the video went
@@ -2634,9 +2637,12 @@ fn main() -> anyhow::Result<()> {
                 // one number per state, so the table never has to guess a state from the speed or the
                 // eta: 0 downloading, 1 paused, 2 completed, 3 failed, 4 queued, 5 finding peers,
                 // 6 finishing, 7 stalled
+                // what a helper tool is doing right now ("Reading video info") is the state while it runs, not the
+                // name: the name stays something the user recognises
+                let note = it.note();
                 let (state, kind) = match st {
                     QUEUED => (("Queued").to_string(), 4),
-                    DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (("Finding peers").to_string(), 5) } else if it.torrent && it.stalled.load(Relaxed) { (("Stalled").to_string(), 7) } else { (("Downloading").to_string(), 0) },
+                    DOWNLOADING => if !note.is_empty() { (note, 0) } else if it.torrent && it.gathering.load(Relaxed) { (("Finding peers").to_string(), 5) } else if it.torrent && it.stalled.load(Relaxed) { (("Stalled").to_string(), 7) } else { (("Downloading").to_string(), 0) },
                     PAUSED => (("Paused").to_string(), 1),
                     ASSEMBLING => (("Finishing…").to_string(), 6),
                     // a page with no video on it was saved as a file: the row says so instead of "Completed"
@@ -2706,7 +2712,12 @@ fn main() -> anyhow::Result<()> {
                 }
                 // the tag is the file's own type on every row, torrent or not: the engine is readable
                 // from the Peers / Quality cell, it does not belong in the type tag
-                let ext: String = {
+                let ext: String = if it.media {
+                    // a video is a video whatever its file is called, and its name may have no extension at all
+                    "VID".to_string()
+                } else if it.gallery {
+                    "IMG".to_string()
+                } else {
                     let nm = it.name();
                     let low = nm.to_lowercase();
                     // a double extension reads whole: something.tar.xz is TAR.XZ, not XZ
