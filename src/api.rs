@@ -138,7 +138,14 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
                 Ok(a) if a.url.starts_with("http://") || a.url.starts_with("https://") => {
                     // the cookies travel with this one request: they live in the item's memory only, are never
                     // written to disk, never shown and never logged, and are cleared once the attempt is over
-                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: !a.gallery, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: a.src, audio: String::new(), alt: String::new(), sniff: false });
+                    let opts = AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: !a.gallery, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: a.src, audio: String::new(), alt: String::new(), sniff: false };
+                    // a video page the tool has to read opens the window, exactly as a typed link does: the quality row
+                    // needs the site's real formats, and that is the only place they are shown
+                    if !a.gallery {
+                        mgr.ask_dialog(a.url, opts);
+                        return respond(req, 200, r#"{"ok":true,"queued":true}"#, cors);
+                    }
+                    let r = mgr.add_ext(a.url, opts);
                     let out = match r {
                         Some(id) => format!("{{\"ok\":true,\"id\":{}}}", id),
                         None => r#"{"ok":true,"queued":true}"#.to_string(),

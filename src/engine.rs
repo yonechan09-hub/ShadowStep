@@ -212,6 +212,12 @@ impl Item {
     pub fn error(&self) -> String {
         self.error.lock().unwrap().clone()
     }
+    /// The cookies that came with this download, for a tool that needs the same session. Read-only: they are cleared
+    /// by the engine once the attempts are over.
+    pub fn cookie_header(&self) -> String {
+        self.cookie.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
     /// The address the download uses right now.
     pub fn link(&self) -> String {
         self.link.lock().unwrap().clone()
@@ -383,6 +389,7 @@ pub struct Manager {
     hd: AtomicBool,
     ask: AtomicBool,
     show_req: AtomicBool,
+    ask_q: std::sync::Mutex<std::collections::VecDeque<(String, AddOpts)>>,
     quit_req: AtomicBool,
     vq: AtomicU8,       // video quality: 0 best, 1 = 1080p, 2 = 720p, 3 = 480p, 4 = audio only
     popup: AtomicBool,  // bring the window up when a browser download arrives
@@ -567,6 +574,7 @@ impl Manager {
             hd: AtomicBool::new(false),
             ask: AtomicBool::new(false),
             show_req: AtomicBool::new(false),
+            ask_q: std::sync::Mutex::new(std::collections::VecDeque::new()),
             quit_req: AtomicBool::new(false),
             vq: AtomicU8::new(0),
             popup: AtomicBool::new(true),
@@ -815,6 +823,16 @@ impl Manager {
     /// Another ShadowStep.exe was started: ask the running one to show its window.
     pub fn request_show(&self) {
         self.show_req.store(true, Relaxed);
+    }
+    /// A request from the browser that should open the New download window instead of starting at once, so the quality
+    /// row is there for it exactly as it is for a link typed into the app.
+    pub fn ask_dialog(&self, url: String, opts: AddOpts) {
+        if let Ok(mut q) = self.ask_q.lock() {
+            q.push_back((url, opts));
+        }
+    }
+    pub fn take_dialog(&self) -> Option<(String, AddOpts)> {
+        self.ask_q.lock().ok().and_then(|mut q| q.pop_front())
     }
     /// A newer ShadowStep.exe wants to take over: this one closes.
     pub fn request_quit(&self) {
@@ -2156,6 +2174,69 @@ fn fmt_choices(j: &serde_json::Value) -> Vec<FmtChoice> {
 /// Not a failure: the address answered with a page, so the video tool gets a turn before the page is saved.
 const PAGE_ERR: &str = "shadowstep: the link answered with a page, not a file";
 
+/// yt-dlp reads cookies from a jar, not from a header, and the site's own cookies came with the request. They are
+/// written to a file in the app's temp folder for the length of one run and removed the moment the tool exits; they are
+/// never written anywhere the user keeps files, never shown and never logged.
+fn cookie_file(dir: &Path, url: &str, header: &str) -> Option<PathBuf> {
+    if header.trim().is_empty() {
+        return None;
+    }
+    let host = url.split("//").nth(1)?.split(['/', '?', '#']).next()?.split(':').next()?.trim().to_string();
+    if host.is_empty() {
+        return None;
+    }
+    let mut body = String::from("# Netscape HTTP Cookie File\n");
+    let mut n = 0;
+    for part in header.split(';') {
+        let Some((k, v)) = part.trim().split_once('=') else { continue };
+        let (k, v) = (k.trim(), v.trim());
+        if k.is_empty() {
+            continue;
+        }
+        body.push_str(&format!("{host}\tFALSE\t/\tFALSE\t0\t{k}\t{v}\n"));
+        n += 1;
+    }
+    if n == 0 {
+        return None;
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let p = dir.join(format!("cookies-{stamp}.txt"));
+    std::fs::write(&p, body).ok()?;
+    Some(p)
+}
+
+/// What the user reads when the tool cannot read a site. The tool's own words go to the log, never to a window.
+fn tool_short(raw: &str) -> String {
+    let r = raw.to_ascii_lowercase();
+    let has = |needle: &str| r.contains(needle);
+    if has("authentication is required") || has("--cookies") || has("sign in") || has("logged in") || has("login") {
+        return "This site needs a sign-in to read it".to_string();
+    }
+    if has("unsupported url") {
+        return "This site is not one the video tool can read".to_string();
+    }
+    if has("private") {
+        return "That video is private".to_string();
+    }
+    if has("unavailable") || has("removed") || has("no longer available") {
+        return "That video is not available".to_string();
+    }
+    if has("http error 404") || has("not found") {
+        return "The page is gone (404)".to_string();
+    }
+    if has("http error 403") || has("forbidden") {
+        return "The site refused the request (403)".to_string();
+    }
+    if has("timed out") || has("timeout") {
+        return "The site did not answer in time".to_string();
+    }
+    if has("geo") && has("countr") {
+        return "That video is not available here".to_string();
+    }
+    "The video tool could not read this page".to_string()
+}
+
 /// A sniffed address that lands less than this is a byte range out of the middle of a stream, not a video.
 const SNIFF_MIN_BYTES: u64 = 32 * 1024;
 
@@ -3030,7 +3111,13 @@ impl Manager {
     /// Pause / Resume (and a restart) continue where it stopped.
     /// The formats a page really offers, for the quality list. This never starts the video tool's own download:
     /// when the tool is not on disk yet it answers at once, so a window never waits on 15 MB.
-    pub fn formats(self: &Arc<Self>, url: String, referer: String, done: impl FnOnce(Result<Vec<FmtChoice>, String>) + Send + 'static) {
+    pub fn formats(
+        self: &Arc<Self>,
+        url: String,
+        referer: String,
+        cookie: String,
+        done: impl FnOnce(Result<Vec<FmtChoice>, String>) + Send + 'static,
+    ) {
         let m = self.clone();
         self.rt.spawn(async move {
             let yt = m.tools.join("yt-dlp.exe");
@@ -3043,6 +3130,11 @@ impl Manager {
             if !referer.is_empty() {
                 cmd.arg("--referer").arg(&referer);
             }
+            // the site's own cookies, so a site that asks for a session can be read without a sign-in prompt
+            let jar = cookie_file(&m.tmp_dir(), &url, &cookie);
+            if let Some(p) = &jar {
+                cmd.arg("--cookies").arg(p);
+            }
             cmd.arg(without_play_offset(&url));
             cmd.stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
@@ -3052,6 +3144,7 @@ impl Manager {
             #[cfg(windows)]
             cmd.creation_flags(0x0800_0000);
             let out = match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {
+                // the jar lives for this one call and is removed below, before anything is returned
                 Ok(Ok(o)) => o,
                 Ok(Err(e)) => return done(Err(e.to_string())),
                 Err(_) => return done(Err(("The site took too long to answer").to_string())),
@@ -3059,14 +3152,12 @@ impl Manager {
             if !out.status.success() {
                 let err = decode_helper_bytes(&out.stderr);
                 let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().trim_start_matches("ERROR: ").to_string();
-                let msg = if line.contains("Unsupported URL") {
-                    ("No video on that page").to_string()
-                } else if line.is_empty() {
-                    ("Could not read this site").to_string()
-                } else {
-                    line
-                };
+                dbg_log(&format!("formats: tool said {:?}", line)); // the tool's words are for the log, not for a window
+                let msg = if line.contains("Unsupported URL") { ("No video on that page").to_string() } else { tool_short(&line) };
                 return done(Err(msg));
+            }
+            if let Some(p) = &jar {
+                let _ = tokio::fs::remove_file(p).await;
             }
             match serde_json::from_slice::<serde_json::Value>(&out.stdout) {
                 Ok(j) => done(Ok(fmt_choices(&j))),
@@ -3432,6 +3523,14 @@ impl Manager {
         };
         let mut cmd = tokio::process::Command::new(yt);
         cmd.arg("--no-playlist").arg("--no-warnings").arg("--quiet").arg("--progress").arg("--newline").arg("--no-colors");
+        // the page's own cookies in a jar for this run: a site that asks for a session is read without a sign-in prompt
+        let jar = {
+            let c = it.cookie.lock().unwrap().clone();
+            cookie_file(&vtmp, &it.link(), &c)
+        };
+        if let Some(p) = &jar {
+            cmd.arg("--cookies").arg(p);
+        }
         // the format picked for this download (if any) replaces the quality setting; empty = exactly as before
         let chosen = it.fmt.lock().unwrap().0.clone();
         if chosen == "audio" || (chosen.is_empty() && q == 4) {
@@ -3528,8 +3627,13 @@ impl Manager {
                 .trim()
                 .trim_start_matches("ERROR: ")
                 .to_string();
-            // "Unsupported URL" is the tool saying there is nothing to play on that page: say that, not its jargon
-            let msg = if raw.contains("Unsupported URL") { ("No video on that page").to_string() } else { raw };
+            // "Unsupported URL" is the tool saying there is nothing to play on that page: say that, not its jargon.
+            // Anything else is one short line: the tool's own text is logged, never shown.
+            dbg_log(&format!("ytdlp: tool said {:?}", raw));
+            let msg = if raw.contains("Unsupported URL") { ("No video on that page").to_string() } else { tool_short(&raw) };
+            if let Some(p) = &jar {
+                let _ = tokio::fs::remove_file(p).await;
+            }
             bail!("{}", msg);
         }
         let Some(mut p) = final_path else { bail!("the video tool produced no file") };

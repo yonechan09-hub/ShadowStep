@@ -790,7 +790,7 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
         let w = u.as_weak();
         let target = url.clone();
         let ids = fmts.clone();
-        m.formats(url.clone(), opts.referer.clone(), move |res| {
+        m.formats(url.clone(), opts.referer.clone(), opts.cookie.clone(), move |res| {
             let _ = w.upgrade_in_event_loop(move |u| {
                 if u.get_dlg_url().as_str() != target.as_str() {
                     return;
@@ -1674,7 +1674,8 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             let url = it.link();
             let w2 = w.clone();
             let ids2 = ids.clone();
-            m.formats(url, it.referer.clone(), move |res| {
+            let ck = it.cookie_header();
+            m.formats(url, it.referer.clone(), ck, move |res| {
                 let _ = w2.upgrade_in_event_loop(move |u| match res {
                     Ok(list) => {
                         let mut labels = Vec::new();
@@ -2561,6 +2562,10 @@ fn main() -> anyhow::Result<()> {
             // browser downloads waiting for "ask before adding" -> the "new download" window
             for item in m.take_pending() {
                 q.borrow_mut().push_back(item);
+            }
+            // a video page the browser sent: it goes through the window like a typed link, so the quality row is there
+            while let Some((url, o)) = m.take_dialog() {
+                q.borrow_mut().push_back((url, o));
             }
             if !q.borrow().is_empty() && slot.borrow().is_none() {
                 open_window(&ctx, &slot);
