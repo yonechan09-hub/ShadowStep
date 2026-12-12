@@ -42,17 +42,15 @@ Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
-Source: "..\extension\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{group}\Browser extension folder"; Filename: "{app}\extension"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\extension"; Description: "Open the browser extension folder"; Flags: shellexec postinstall skipifsilent unchecked
+Filename: "{app}\{#AppExe}"; Parameters: "--get-extension"; Description: "Add the Firefox extension (it comes signed from the store)"; Flags: postinstall nowait skipifsilent unchecked
 
 [UninstallDelete]
 ; the app keeps its data in %APPDATA%\ShadowStep, which is deliberately left alone on uninstall

@@ -1141,6 +1141,84 @@ fn open_progress(m: &Arc<Manager>, wins: &Wins, did: i64, accent: i32, dark: boo
 
 /// What's new: its own window, opened once when an update is waiting. The X closes it for good; the button at the bottom
 /// starts the same install the bar's Update button starts.
+/// How to install the extension. Firefox gets a signed file from the release; Chrome has nothing to install, and the
+/// window says so instead of pointing at a folder that no longer exists.
+fn open_help(ctx: &Ctx) -> Option<InstallHelpWindow> {
+    let w = InstallHelpWindow::new().ok()?;
+    w.set_accent_kind(ctx.accent.get());
+    w.set_dark_mode(ctx.dark.get());
+    {
+        let ww = w.as_weak();
+        w.on_close_window(move || {
+            if let Some(w) = ww.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+    {
+        let ww = w.as_weak();
+        w.on_open_chrome_page(move || {
+            let line = open_chrome_page();
+            if let Some(w) = ww.upgrade() {
+                w.set_chrome_line(line.into());
+            }
+        });
+    }
+    {
+        let ww = w.as_weak();
+        let d = ctx.appdata.clone();
+        let st = ctx.upd.clone();
+        w.on_get_extension(move || {
+            if let Some(w) = ww.upgrade() {
+                w.set_busy(true);
+                w.set_ext_line("Downloading the extension...".into());
+            }
+            let (d, st) = (d.clone(), st.clone());
+            std::thread::spawn(move || update::get_ext(d, st));
+        });
+    }
+    {
+        // the line under the button follows the real outcome, and the button leaves "Downloading..." either way
+        let ww = w.as_weak();
+        let st = ctx.upd.clone();
+        slint::Timer::default().start(slint::TimerMode::Repeated, Duration::from_millis(400), move || {
+            let Some(w) = ww.upgrade() else { return };
+            if w.get_busy() && !st.ext_busy.load(Relaxed) {
+                w.set_busy(false);
+            }
+            let n = st.ext_note.lock().map(|g| g.clone()).unwrap_or_default();
+            if !n.is_empty() && n != w.get_ext_line().to_string() {
+                w.set_ext_line(n.into());
+            }
+        });
+    }
+    Some(w)
+}
+
+/// Open a chrome:// page. Only a Chromium browser can show it, and only by being started with it, so the known
+/// installs are tried in order and the address goes to the clipboard when there is none. The answer is the line the
+/// window shows, so a press always ends in something that happened.
+fn open_chrome_page() -> String {
+    let mut cands: Vec<std::path::PathBuf> = Vec::new();
+    for k in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+        if let Ok(base) = std::env::var(k) {
+            let b = std::path::PathBuf::from(base);
+            cands.push(b.join("Google").join("Chrome").join("Application").join("chrome.exe"));
+            cands.push(b.join("Microsoft").join("Edge").join("Application").join("msedge.exe"));
+            cands.push(b.join("BraveSoftware").join("Brave-Browser").join("Application").join("brave.exe"));
+        }
+    }
+    for c in cands {
+        if c.is_file() {
+            let mut cmd = std::process::Command::new(&c);
+            let _ = hidden(&mut cmd).arg("chrome://extensions").spawn();
+            return "Opened the extensions page.".to_string();
+        }
+    }
+    copy_to_clipboard("chrome://extensions");
+    "No Chrome, Edge or Brave was found, so the address was copied. Paste it in the address bar.".to_string()
+}
+
 fn open_notes(info: &update::Info, accent: i32, dark: bool, appdata: &Path, st: &Arc<update::State>) -> Option<UpdateNotesWindow> {
     let w = UpdateNotesWindow::new().ok()?;
     w.set_accent_kind(accent);
@@ -1465,10 +1543,14 @@ struct Ctx {
     toast_on: Rc<Cell<bool>>,
     upd: Arc<update::State>, // in-app update: the newest release found on GitHub, if any
     notes: NotesSlot,        // the What's new window, when it is open
+    help: HelpSlot,          // the How to install window, when it is open
 }
 
 /// The What's new window: one at a time, opened by the Update button and closed by its own X.
 type NotesSlot = Rc<RefCell<Option<UpdateNotesWindow>>>;
+
+/// How to install the extension: one at a time, the same way.
+type HelpSlot = Rc<RefCell<Option<InstallHelpWindow>>>;
 
 type UiSlot = Rc<RefCell<Option<(MainWindow, Rc<VecModel<Row>>)>>>;
 
@@ -1581,6 +1663,60 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             if let Some(u) = w.upgrade() {
                 u.set_upd_show(false);
             }
+        });
+        // How to install: the window with a section per browser
+        let slot = ctx.help.clone();
+        let ui2 = ui.as_weak();
+        let ctxr = ctx.clone();
+        ui.on_install_help(move || {
+            if let Some(h) = slot.borrow().as_ref() {
+                let _ = h.show();
+                return;
+            }
+            // the window follows the theme the app is showing now, not the one it started with
+            let _ = ui2.upgrade();
+            if let Some(h) = open_help(&ctxr) {
+                *slot.borrow_mut() = Some(h);
+                if let Some(h) = slot.borrow().as_ref() {
+                    let _ = h.show();
+                }
+            }
+        });
+
+        // the extension: one button that fetches the signed xpi from the release and hands it to the browser
+        let st = ctx.upd.clone();
+        let d = ctx.appdata.clone();
+        let w = ui.as_weak();
+        ui.on_ext_get(move || {
+            if let Some(u) = w.upgrade() {
+                u.set_ext_busy(true);
+                u.set_ext_line("Downloading the extension...".into());
+            }
+            let (d, st) = (d.clone(), st.clone());
+            std::thread::spawn(move || update::get_ext(d, st));
+        });
+        let st = ctx.upd.clone();
+        let w = ui.as_weak();
+        ui.on_ext_later(move || {
+            st.ext_dismissed.store(true, Relaxed);
+            if let Some(u) = w.upgrade() {
+                u.set_ext_upd_show(false);
+            }
+        });
+        // Check for updates: the app and the extension in one press, and the answer stays in the sidebar
+        let st = ctx.upd.clone();
+        let d = ctx.appdata.clone();
+        let w = ui.as_weak();
+        ui.on_chk_run(move || {
+            if let Some(u) = w.upgrade() {
+                u.set_chk_busy(true);
+                u.set_chk_open(true);
+                u.set_chk_app("Checking the app and the extension...".into());
+                u.set_chk_ext("".into());
+                u.set_chk_app_new(false);
+                u.set_chk_ext_new(false);
+            }
+            update::check_now(d.clone(), st.clone());
         });
     }
 
@@ -2461,6 +2597,21 @@ fn main() -> anyhow::Result<()> {
             }
         }));
     }
+    // the setup screen's postinstall box: fetch the signed extension, hand it to the browser, and leave
+    if std::env::args().any(|a| a == "--get-extension") {
+        let st = Arc::new(update::State::default());
+        if let Err(e) = update::get_ext_now(&appdata, &st) {
+            rfd::MessageDialog::new()
+                .set_title("ShadowStep")
+                .set_description(format!(
+                    "The extension did not download: {}.\n\nYou can try again from Settings, under Firefox extension.",
+                    e
+                ))
+                .set_level(rfd::MessageLevel::Warning)
+                .show();
+        }
+        return Ok(());
+    }
     let token = load_token(&appdata);
     // a magnet or http(s) link given on the command line: `shadowstep.exe https://host/file.zip` (also ShadowStep set as the magnet handler)
     let launch_link = std::env::args().skip(1).find(|a| a.starts_with("magnet:") || a.starts_with("http://") || a.starts_with("https://"));
@@ -2513,6 +2664,7 @@ fn main() -> anyhow::Result<()> {
         dark: Rc::new(Cell::new(settings.theme == 2)),
         upd: upd_state,
         notes: Rc::new(RefCell::new(None)),
+        help: Rc::new(RefCell::new(None)),
         mgr: mgr.clone(),
         appdata: appdata.clone(),
         home: home.clone(),
@@ -2594,6 +2746,7 @@ fn main() -> anyhow::Result<()> {
         let mut last_dark = dark.get();
         let mut clip: Option<arboard::Clipboard> = None;
         let mut last_clip = String::new();
+        let mut last_ext_note = String::new();
         timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
           let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // the window was closed: free it completely (this is what keeps the tray-only memory tiny)
@@ -2615,6 +2768,50 @@ fn main() -> anyhow::Result<()> {
             if let Some((w, _)) = slot.borrow().as_ref() {
                 if w.get_upd_busy() && !ctx.upd.busy.load(Relaxed) {
                     w.set_upd_busy(false);
+                }
+                // the extension button: the busy state leaves when the thread is done, and the line says where the
+                // file went, so a press is never left without an answer
+                if w.get_ext_busy() && !ctx.upd.ext_busy.load(Relaxed) {
+                    w.set_ext_busy(false);
+                }
+                let n = ctx.upd.ext_note.lock().map(|g| g.clone()).unwrap_or_default();
+                if !n.is_empty() && n != last_ext_note {
+                    last_ext_note = n;
+                    w.set_ext_line(last_ext_note.clone().into());
+                }
+                // a newer extension on the release: its own notice, apart from an app update
+                if ctx.upd.ext_new.load(Relaxed) && !ctx.upd.ext_dismissed.load(Relaxed) && !w.get_ext_upd_show() {
+                    if let Some(e) = ctx.upd.ext.lock().ok().and_then(|g| g.clone()) {
+                        if !e.version.is_empty() {
+                            w.set_ext_upd_text(format!("Extension {} is out", e.version).into());
+                            w.set_ext_upd_show(true);
+                        }
+                    }
+                }
+                // Check for updates: both answers, said plainly, including when there is nothing new
+                if w.get_chk_busy() && !ctx.upd.checking.load(Relaxed) {
+                    w.set_chk_busy(false);
+                    let r = ctx.upd.report.lock().map(|g| g.clone()).unwrap_or_default();
+                    if !r.err.is_empty() {
+                        w.set_chk_app(format!("Could not check: {}.", r.err).into());
+                        w.set_chk_ext("".into());
+                        w.set_chk_app_new(false);
+                        w.set_chk_ext_new(false);
+                    } else {
+                        let app = if r.app_new.is_empty() { format!("App {} is the newest.", r.app_now) } else { format!("App {} is out.", r.app_new) };
+                        let ext = if r.ext_now.is_empty() {
+                            "This release does not carry the extension.".to_string()
+                        } else if r.ext_new.is_empty() {
+                            format!("Extension {} is the newest.", r.ext_now)
+                        } else {
+                            format!("Extension {} is out.", r.ext_new)
+                        };
+                        w.set_chk_app(app.into());
+                        w.set_chk_ext(ext.into());
+                        w.set_chk_app_new(!r.app_new.is_empty());
+                        w.set_chk_ext_new(!r.ext_new.is_empty());
+                    }
+                    w.set_chk_open(true);
                 }
             }
             // the update check can land after the window opened: show the bar when it does

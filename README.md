@@ -19,7 +19,7 @@ Take the newest file from [Releases](../../releases).
 - `ShadowStep-portable-win64.zip` - unzip anywhere and run `shadowstep.exe`. Nothing is installed.
 - `ShadowStep-setup-win64.exe` - a normal per-user installer: Start menu entry, optional desktop shortcut, uninstaller.
 
-Both carry the browser extension in an `extension` folder.
+Neither one carries the browser extension: it is the signed build from the store, and the app adds it for you (press **How to install** in the app, or the box at the end of the installer).
 
 ## Features
 
@@ -41,7 +41,7 @@ Flickr, DeviantArt, Pixiv, ArtStation, Imgur albums and Wikimedia Commons catego
 Paste a list of links, load a `.txt`, or scan a page for its files, then queue them all at once.
 
 ### Browser extension
-Chrome, Brave, Edge and Firefox. Browser downloads go to ShadowStep, magnet links are caught on the page, and holding **Shift** keeps one in the browser. Over a video the extension puts a **↓ ShadowStep** button on the player.
+Firefox. Browser downloads go to ShadowStep, magnet links are caught on the page, and holding **Shift** keeps one in the browser. Over a video the extension puts a **↓ ShadowStep** button on the player.
 
 <img src="docs/screenshots/extension-popup.png" width="340" alt="The extension popup">
 
@@ -61,11 +61,7 @@ Right-click any download for pause, speed limit, schedule and "delete with files
 3. Click the ShadowStep button, paste the token from the tray menu ("Copy browser-extension token") and press Save.
 
 **Chrome / Brave / Edge**
-1. Open `chrome://extensions` and turn on Developer mode.
-2. "Load unpacked" and choose the `extension/chrome` folder.
-3. Paste the token from the tray menu ("Copy browser-extension token") into the popup and press Save.
-
-Chrome shows a "Disable developer mode extensions" prompt on startup for unpacked extensions; that is expected. A permanent install needs the Chrome Web Store.
+There is no Chrome build to install. ShadowStep used to ship a hand-placed copy of the extension in its own folder; that copy is gone, and nothing on disk carries a Chrome extension any more. Chrome would need a signed listing of its own, and there is none.
 
 **Running the Firefox extension unsigned** (developers, or a browser that allows it). This one does not survive a restart:
 1. Use Firefox ESR, Developer Edition or Nightly, and set `xpinstall.signatures.required` to `false` in `about:config`.
