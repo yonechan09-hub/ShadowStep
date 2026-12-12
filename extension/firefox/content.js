@@ -306,11 +306,61 @@
     return !!(v.loop || s.looped || v.closest("a[href]") || !(s.away || s.sound));
   }
 
+  // The page can change under us without a reload (YouTube and every other player that swaps the video in place):
+  // the content script is not re-run, so the button has to be re-evaluated when the address changes or a video
+  // becomes ready. No polling: every one of these is an event the browser already fires.
+  let lastX = 0;
+  let lastY = 0;
+  let hasPointer = false;
+  let lastUrl = location.href;
+  function reevaluate() {
+    dwellEl = null;
+    clearTimeout(dwellTimer);
+    if (!hasPointer) {
+      hideBtn();
+      return;
+    }
+    let v = null;
+    try {
+      v = document.elementsFromPoint(lastX, lastY).find((el) => el.tagName === "VIDEO") || null;
+    } catch (e) {}
+    if (v) place(v);
+    else hideBtn();
+  }
+  function urlChanged() {
+    if (location.href === lastUrl) return;
+    lastUrl = location.href;
+    cur = null; // the element that was playing belongs to the page we left
+    reevaluate();
+  }
+  for (const m of ["pushState", "replaceState"]) {
+    try {
+      const orig = history[m];
+      if (typeof orig === "function") {
+        history[m] = function (...a) {
+          const r = orig.apply(this, a);
+          urlChanged();
+          return r;
+        };
+      }
+    } catch (e) {}
+  }
+  try {
+    window.addEventListener("popstate", urlChanged, true);
+    window.addEventListener("hashchange", urlChanged, true);
+  } catch (e) {}
+  for (const ev of ["loadedmetadata", "durationchange", "playing", "seeked"]) {
+    try {
+      document.addEventListener(ev, (e) => { if (e.target && e.target.tagName === "VIDEO") reevaluate(); }, true);
+    } catch (e) {}
+  }
+
   let dwellEl = null;
   let dwellAt = 0;
   let dwellTimer = null;
 
   function place(v) {
+    sample(v, true);
     if (!buttonAllowed()) {
       hideBtn();
       return;
@@ -371,6 +421,9 @@
     (e) => {
       if (dragging) return;
       const now = Date.now();
+      lastX = e.clientX;
+      lastY = e.clientY;
+      hasPointer = true;
       if (now - last < 150) return;
       last = now;
       try {

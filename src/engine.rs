@@ -2000,6 +2000,46 @@ fn parse_http_date(s: &str) -> Option<u64> {
 }
 
 /// The server refused the link itself (not a network problem): it probably expired.
+/// A link's playback offset (`t=`, `start=`, `end=`, and a `#t=` fragment) means nothing to a download: the tool is
+/// given the same address the video has without it. YouTube links carry one whenever a video is shared from a
+/// moment, and that is the only difference between an address that works and one that does not.
+fn without_play_offset(u: &str) -> String {
+    if !(u.starts_with("http://") || u.starts_with("https://")) {
+        return u.to_string();
+    }
+    let (base, hash) = match u.split_once('#') {
+        Some((b, h)) => (b, Some(h)),
+        None => (u, None),
+    };
+    let (path, query) = match base.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (base, None),
+    };
+    let kept: Vec<&str> = match query {
+        Some(q) => q
+            .split('&')
+            .filter(|kv| !kv.is_empty())
+            .filter(|kv| {
+                let k = kv.split('=').next().unwrap_or("").to_ascii_lowercase();
+                !matches!(k.as_str(), "t" | "start" | "end")
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let mut out = path.to_string();
+    if !kept.is_empty() {
+        out.push('?');
+        out.push_str(&kept.join("&"));
+    }
+    if let Some(h) = hash {
+        if !h.is_empty() && !h.to_ascii_lowercase().starts_with("t=") {
+            out.push('#');
+            out.push_str(h);
+        }
+    }
+    out
+}
+
 /// The stored "id|label" of a picked video format (empty = the saved quality setting). A format selector never
 /// contains a pipe, so the first one splits the two.
 fn split_fmt(s: &str) -> (String, String) {
@@ -2948,7 +2988,7 @@ impl Manager {
             if !referer.is_empty() {
                 cmd.arg("--referer").arg(&referer);
             }
-            cmd.arg(&url);
+            cmd.arg(without_play_offset(&url));
             cmd.stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -3150,7 +3190,7 @@ impl Manager {
         if !it.referer.is_empty() {
             cmd.arg("--referer").arg(&it.referer);
         }
-        cmd.arg(&it.url);
+        cmd.arg(without_play_offset(&it.url));
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         // yt-dlp is a Python program: ask it for UTF-8 instead of the Windows console code page
         cmd.env("PYTHONIOENCODING", "utf-8:backslashreplace").env("PYTHONUTF8", "1");
