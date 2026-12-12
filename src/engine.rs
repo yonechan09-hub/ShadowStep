@@ -43,6 +43,14 @@ pub struct AddOpts {
     pub src_file: String,  // torrent: the .torrent file the user picked / dropped ("Delete with files" removes it too)
     pub gallery: bool,     // image gallery: use the gallery tool (gallery-dl) even if the site isn't in the known list
     pub vq: Option<u8>,    // video: quality chosen for this one download (0 best, 1 = 1080p, 2 = 720p, 3 = 480p, 4 = audio only); None = the saved setting
+    pub fmt: String,       // video: the exact format picked for this download as "id|label"; empty = the saved quality setting
+}
+
+/// One entry of a quality list: the yt-dlp selector, and what the user reads next to it.
+#[derive(Clone)]
+pub struct FmtChoice {
+    pub id: String,
+    pub label: String,
 }
 
 pub struct Item {
@@ -93,6 +101,7 @@ pub struct Item {
     pub size_checked: AtomicBool, // the size of a finished item was looked up on disk already
     pub page_media: AtomicU8, // a link with no file extension that answered with a page: 0 not tried yet,
                               // 1 the video tool is having a go at it, 2 no video there, the page itself was saved
+    fmt: Mutex<(String, String)>, // video: the format picked for this download (id, label); empty = the saved setting
 }
 
 #[derive(Clone)]
@@ -152,7 +161,12 @@ impl Item {
             waiting: AtomicBool::new(false),
             size_checked: AtomicBool::new(false),
             page_media: AtomicU8::new(0),
+            fmt: Mutex::new((String::new(), String::new())),
         })
+    }
+    /// The label of the format picked for this download, empty when it uses the saved quality setting.
+    pub fn fmt_label(&self) -> String {
+        self.fmt.lock().unwrap().1.clone()
     }
     pub fn name(&self) -> String {
         self.name.lock().unwrap().clone()
@@ -403,6 +417,7 @@ impl Manager {
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN startat INTEGER NOT NULL DEFAULT 0", []); // per-download schedule
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN stopat INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN doneat INTEGER NOT NULL DEFAULT 0", []); // when it finished
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN fmt TEXT NOT NULL DEFAULT ''", []); // video: the format picked for it, "id|label"
         conn.execute("CREATE TABLE IF NOT EXISTS queues(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, parallel INTEGER NOT NULL DEFAULT 1)", [])?;
         let _ = conn.execute("INSERT OR IGNORE INTO queues(id,name,parallel) VALUES(1,'Main queue',5)", []);
         let mut queues: Vec<QueueInfo> = Vec::new();
@@ -417,7 +432,7 @@ impl Manager {
         }
         let mut items = Vec::new();
         {
-            let mut st = conn.prepare("SELECT id,url,dir,name,size,done,status,referer,media,queue,prio,trashed,btname,btsel,srcfile,vq,limkb,tmpdir,startat,stopat,bttrack,doneat FROM downloads ORDER BY id")?;
+            let mut st = conn.prepare("SELECT id,url,dir,name,size,done,status,referer,media,queue,prio,trashed,btname,btsel,srcfile,vq,limkb,tmpdir,startat,stopat,bttrack,doneat,fmt FROM downloads ORDER BY id")?;
             let rows = st.query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -442,10 +457,11 @@ impl Manager {
                     r.get::<_, i64>(19)?,
                     r.get::<_, String>(20)?,
                     r.get::<_, i64>(21)?,
+                    r.get::<_, String>(22)?,
                 ))
             })?;
             for row in rows {
-                let (id, url, dir, name, size, done, status, referer, media, queue, prio, trashed, btname, btsel, srcfile, vq, limkb, tmpdir, startat, stopat, bttrack, doneat) = row?;
+                let (id, url, dir, name, size, done, status, referer, media, queue, prio, trashed, btname, btsel, srcfile, vq, limkb, tmpdir, startat, stopat, bttrack, doneat, fmt) = row?;
                 let status = status as u8;
                 // anything that was running when the app closed comes back paused
                 let status = if status == COMPLETED || status == FAILED { status } else { PAUSED };
@@ -454,6 +470,7 @@ impl Manager {
                 it.prio.store(prio as i32, Relaxed);
                 it.trashed.store(trashed != 0, Relaxed);
                 it.bt_known.store(btname != 0, Relaxed);
+                *it.fmt.lock().unwrap() = split_fmt(&fmt);
                 *it.bt_sel.lock().unwrap() = btsel;
                 *it.src_file.lock().unwrap() = srcfile;
                 *it.bt_trackers.lock().unwrap() = bttrack;
@@ -1465,8 +1482,8 @@ impl Manager {
         let id = {
             let db = self.db.lock().unwrap();
             let _ = db.execute(
-                "INSERT INTO downloads(url,dir,name,size,done,status,referer,media,queue,srcfile,vq,tmpdir) VALUES(?1,?2,?3,0,0,?4,?5,?6,?7,?8,?9,?10)",
-                params![url, dir.to_string_lossy().to_string(), name, QUEUED as i64, opts.referer, kind as i64, self.cur_queue.load(Relaxed), opts.src_file, opts.vq.filter(|q| *q <= 4).map(|q| q as i64).unwrap_or(255), self.tmp_dir().to_string_lossy().to_string()],
+                "INSERT INTO downloads(url,dir,name,size,done,status,referer,media,queue,srcfile,vq,tmpdir,fmt) VALUES(?1,?2,?3,0,0,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![url, dir.to_string_lossy().to_string(), name, QUEUED as i64, opts.referer, kind as i64, self.cur_queue.load(Relaxed), opts.src_file, opts.vq.filter(|q| *q <= 4).map(|q| q as i64).unwrap_or(255), self.tmp_dir().to_string_lossy().to_string(), opts.fmt],
             );
             db.last_insert_rowid()
         };
@@ -1562,6 +1579,13 @@ impl Manager {
             m.save(&it);
             it.running.store(false, Relaxed);
         });
+    }
+
+    /// The exact format picked for this download (empty id = the saved quality setting). Only meaningful before it
+    /// starts: yt-dlp has to begin the file with the format it will finish with.
+    pub fn set_fmt(self: &Arc<Self>, it: &Arc<Item>, id: &str, label: &str) {
+        *it.fmt.lock().unwrap() = (id.to_string(), label.to_string());
+        self.save(it);
     }
 
     fn set_link(&self, it: &Item, link: &str) {
@@ -1712,10 +1736,15 @@ impl Manager {
     }
 
     pub fn save(&self, it: &Item) {
+        // one lock, taken once: two `it.fmt.lock()` calls in a single expression would deadlock on the same mutex
+        let fmt = {
+            let f = it.fmt.lock().unwrap();
+            join_fmt(&f.0, &f.1)
+        };
         if let Ok(db) = self.db.lock() {
             let _ = db.execute(
-                "UPDATE downloads SET name=?1,size=?2,done=?3,status=?4,queue=?5,prio=?6,trashed=?7,btname=?8,btsel=?9,limkb=?10,tmpdir=?11,startat=?12,stopat=?13,bttrack=?14,doneat=?16 WHERE id=?15",
-                params![it.name(), it.size.load(Relaxed) as i64, it.done.load(Relaxed) as i64, it.status() as i64, it.queue.load(Relaxed), it.prio.load(Relaxed) as i64, it.trashed.load(Relaxed) as i64, it.bt_known.load(Relaxed) as i64, it.bt_sel.lock().unwrap().clone(), it.limit_kb.load(Relaxed) as i64, it.tmp_root.lock().unwrap().to_string_lossy().to_string(), *it.start_at.lock().unwrap(), *it.stop_at.lock().unwrap(), it.bt_trackers.lock().unwrap().clone(), it.id, *it.done_at.lock().unwrap()],
+                "UPDATE downloads SET name=?1,size=?2,done=?3,status=?4,queue=?5,prio=?6,trashed=?7,btname=?8,btsel=?9,limkb=?10,tmpdir=?11,startat=?12,stopat=?13,bttrack=?14,doneat=?16,fmt=?17 WHERE id=?15",
+                params![it.name(), it.size.load(Relaxed) as i64, it.done.load(Relaxed) as i64, it.status() as i64, it.queue.load(Relaxed), it.prio.load(Relaxed) as i64, it.trashed.load(Relaxed) as i64, it.bt_known.load(Relaxed) as i64, it.bt_sel.lock().unwrap().clone(), it.limit_kb.load(Relaxed) as i64, it.tmp_root.lock().unwrap().to_string_lossy().to_string(), *it.start_at.lock().unwrap(), *it.stop_at.lock().unwrap(), it.bt_trackers.lock().unwrap().clone(), it.id, *it.done_at.lock().unwrap(), fmt],
             );
         }
     }
@@ -1935,6 +1964,86 @@ fn parse_http_date(s: &str) -> Option<u64> {
 }
 
 /// The server refused the link itself (not a network problem): it probably expired.
+/// The stored "id|label" of a picked video format (empty = the saved quality setting). A format selector never
+/// contains a pipe, so the first one splits the two.
+fn split_fmt(s: &str) -> (String, String) {
+    match s.split_once('|') {
+        Some((id, label)) => (id.to_string(), label.to_string()),
+        None => (s.trim().to_string(), String::new()),
+    }
+}
+
+fn join_fmt(id: &str, label: &str) -> String {
+    if id.is_empty() {
+        String::new()
+    } else {
+        format!("{id}|{label}")
+    }
+}
+
+/// A size the way a person reads it, for the quality list.
+fn size_text(n: f64) -> String {
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n;
+    let mut i = 0;
+    while v >= 1024.0 && i < 4 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{} {}", v as u64, units[i])
+    } else {
+        format!("{:.1} {}", v, units[i])
+    }
+}
+
+/// The quality list for a page, built from what the video tool says the site really offers: one entry per
+/// resolution it can actually give, then "Audio only", which is always there. The first entry is the saved
+/// quality setting, so a user who never opens the list gets exactly what they get today.
+fn fmt_choices(j: &serde_json::Value) -> Vec<FmtChoice> {
+    let mut out = vec![FmtChoice { id: String::new(), label: ("From Settings").to_string() }];
+    let mut best: std::collections::BTreeMap<u32, (f64, String, String, u64)> = std::collections::BTreeMap::new();
+    if let Some(list) = j.get("formats").and_then(|f| f.as_array()) {
+        for f in list {
+            let vcodec = f.get("vcodec").and_then(|v| v.as_str()).unwrap_or("none");
+            let height = f.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let id = f.get("format_id").and_then(|v| v.as_str()).unwrap_or("");
+            if vcodec == "none" || height == 0 || id.is_empty() {
+                continue; // no picture: the "Audio only" entry covers it
+            }
+            let acodec = f.get("acodec").and_then(|v| v.as_str()).unwrap_or("none");
+            let ext = f.get("ext").and_then(|v| v.as_str()).unwrap_or("");
+            let tbr = f.get("tbr").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let size = f
+                .get("filesize")
+                .and_then(|v| v.as_u64())
+                .or_else(|| f.get("filesize_approx").and_then(|v| v.as_u64()))
+                .unwrap_or(0);
+            // a picture-only stream needs the best sound next to it; a stream that already has sound is taken as it is
+            let sel = if acodec == "none" { format!("{id}+ba[ext=m4a]/{id}+ba/{id}") } else { id.to_string() };
+            // prefer a stream that already carries sound, then the higher bitrate
+            let score = tbr + if acodec != "none" { 1_000_000.0 } else { 0.0 };
+            let e = best.entry(height).or_insert((f64::MIN, String::new(), String::new(), 0));
+            if score > e.0 {
+                *e = (score, sel, ext.to_string(), size);
+            }
+        }
+    }
+    for (h, (_, sel, ext, size)) in best.iter().rev().take(8) {
+        let mut label = format!("{h}p");
+        if !ext.is_empty() {
+            label.push_str(&format!(" \u{00b7} {ext}"));
+        }
+        if *size > 0 {
+            label.push_str(&format!(" \u{00b7} {}", size_text(*size as f64)));
+        }
+        out.push(FmtChoice { id: sel.clone(), label });
+    }
+    // audio only always has a place, even when the site offers nothing else worth showing
+    out.push(FmtChoice { id: ("audio").to_string(), label: ("Audio only (m4a)").to_string() });
+    out
+}
+
 /// Not a failure: the address answered with a page, so the video tool gets a turn before the page is saved.
 const PAGE_ERR: &str = "shadowstep: the link answered with a page, not a file";
 
@@ -2762,9 +2871,12 @@ impl Manager {
         }
         let own = it.vq.load(Relaxed);
         let q = if own <= 4 { own } else { self.vq.load(Relaxed) };
-        let audio_only = q == 4;
+        let chosen = it.fmt.lock().unwrap().0.clone();
+        let audio_only = q == 4 || chosen == "audio";
         let mut use_ff = self.tools.join("ffmpeg.exe").exists();
-        if !use_ff && !audio_only && self.hd.load(Relaxed) {
+        // a picked format that pairs a picture with the sound needs the merge, so ffmpeg has to be there for it
+        let needs_merge = chosen.contains('+');
+        if !use_ff && !audio_only && (self.hd.load(Relaxed) || needs_merge) {
             use_ff = self.ensure_ffmpeg(it).await?;
         }
         let mut res = self.run_ytdlp(it, &yt, use_ff, q).await;
@@ -2785,6 +2897,53 @@ impl Manager {
     /// Image galleries (Flickr, DeviantArt, Pixiv, Imgur albums ...) through gallery-dl. The tool is fetched once into the
     /// tools folder, like yt-dlp. Every picture goes into one folder; files that are already there are skipped, so
     /// Pause / Resume (and a restart) continue where it stopped.
+    /// The formats a page really offers, for the quality list. This never starts the video tool's own download:
+    /// when the tool is not on disk yet it answers at once, so a window never waits on 15 MB.
+    pub fn formats(self: &Arc<Self>, url: String, referer: String, done: impl FnOnce(Result<Vec<FmtChoice>, String>) + Send + 'static) {
+        let m = self.clone();
+        self.rt.spawn(async move {
+            let yt = m.tools.join("yt-dlp.exe");
+            if !yt.exists() {
+                done(Err(("The video tool is not downloaded yet").to_string()));
+                return;
+            }
+            let mut cmd = tokio::process::Command::new(&yt);
+            cmd.arg("--no-playlist").arg("--no-warnings").arg("--no-colors").arg("-J");
+            if !referer.is_empty() {
+                cmd.arg("--referer").arg(&referer);
+            }
+            cmd.arg(&url);
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            cmd.env("PYTHONIOENCODING", "utf-8:backslashreplace").env("PYTHONUTF8", "1");
+            #[cfg(windows)]
+            cmd.creation_flags(0x0800_0000);
+            let out = match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {
+                Ok(Ok(o)) => o,
+                Ok(Err(e)) => return done(Err(e.to_string())),
+                Err(_) => return done(Err(("The site took too long to answer").to_string())),
+            };
+            if !out.status.success() {
+                let err = decode_helper_bytes(&out.stderr);
+                let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().trim_start_matches("ERROR: ").to_string();
+                let msg = if line.contains("Unsupported URL") {
+                    ("No video on that page").to_string()
+                } else if line.is_empty() {
+                    ("Could not read this site").to_string()
+                } else {
+                    line
+                };
+                return done(Err(msg));
+            }
+            match serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                Ok(j) => done(Ok(fmt_choices(&j))),
+                Err(_) => done(Err(("Could not read this site's formats").to_string())),
+            }
+        });
+    }
+
     /// A link that answered with a page instead of a file. The video tool tries it first; when there is nothing to
     /// play there, the page itself is fetched as a plain file (what happened before any of this existed) and the
     /// item is marked so the row says what it is instead of looking like a plain success.
@@ -2893,11 +3052,19 @@ impl Manager {
         };
         let mut cmd = tokio::process::Command::new(yt);
         cmd.arg("--no-playlist").arg("--no-warnings").arg("--quiet").arg("--progress").arg("--newline").arg("--no-colors");
-        if q == 4 {
+        // the format picked for this download (if any) replaces the quality setting; empty = exactly as before
+        let chosen = it.fmt.lock().unwrap().0.clone();
+        if chosen == "audio" || (chosen.is_empty() && q == 4) {
             cmd.arg("-f").arg("ba[ext=m4a]/ba/b");
             if use_ff {
                 // ffmpeg is already there: an audio stream that is not m4a (opus / webm) is converted, an m4a one is copied as it is
                 cmd.arg("-x").arg("--audio-format").arg("m4a").arg("--ffmpeg-location").arg(&self.tools);
+            }
+        } else if !chosen.is_empty() {
+            cmd.arg("-f").arg(&chosen);
+            if use_ff {
+                cmd.arg("-S").arg("res,ext:mp4:m4a").arg("--merge-output-format").arg("mp4");
+                cmd.arg("--ffmpeg-location").arg(&self.tools);
             }
         } else if use_ff {
             let f = match height {

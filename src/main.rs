@@ -715,8 +715,12 @@ struct GrabBatch {
 // the naming pass finishes, and that closure has to be Send
 type Batch = Arc<Mutex<GrabBatch>>;
 
+/// The yt-dlp selectors behind a quality list the window or the row menu is showing, position for position with
+/// the labels in the Slint model.
+type FmtIds = Arc<Mutex<Vec<String>>>; // Arc<Mutex<..>>: the list is filled from the event loop callback
+
 /// Show the "new download" window for one link (file name and size are checked in the background).
-fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, more: usize, cur: &Cur) {
+fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, more: usize, cur: &Cur, fmts: &FmtIds) {
     let torrent = is_torrent(&url);
     let gallery = !torrent && (opts.gallery || is_gallery_site(&url));
     let media = !torrent && !gallery && (opts.force_media || is_media_site(&url));
@@ -745,8 +749,43 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     u.set_dlg_size(first_size.into());
     u.set_dlg_folder(u.get_folder_text());
     u.set_dlg_more(more as i32);
+    // quality: only for a video, and the saved setting is always the first entry, so nothing changes for someone
+    // who never opens the list
+    u.set_dlg_fmt_show(media);
+    u.set_dlg_fmt_sel(0);
+    u.set_dlg_fmt_open(false);
+    u.set_dlg_fmt_list(ModelRc::new(VecModel::from(vec![SharedString::from("From Settings")])));
+    u.set_dlg_fmt_note(if media { ("Reading the formats...").to_string() } else { String::new() }.into());
+    *fmts.lock().unwrap() = vec![String::new()];
     u.set_dlg_open(true);
     bring_front(&u);
+    if media {
+        // the real formats the site offers, in the background: the window is usable and Start is never blocked
+        let w = u.as_weak();
+        let target = url.clone();
+        let ids = fmts.clone();
+        m.formats(url.clone(), opts.referer.clone(), move |res| {
+            let _ = w.upgrade_in_event_loop(move |u| {
+                if u.get_dlg_url().as_str() != target.as_str() {
+                    return;
+                }
+                match res {
+                    Ok(list) => {
+                        let mut labels = Vec::new();
+                        let mut sel = Vec::new();
+                        for c in &list {
+                            labels.push(SharedString::from(c.label.clone()));
+                            sel.push(c.id.clone());
+                        }
+                        *ids.lock().unwrap() = sel;
+                        u.set_dlg_fmt_list(ModelRc::new(VecModel::from(labels)));
+                        u.set_dlg_fmt_note("".into());
+                    }
+                    Err(e) => u.set_dlg_fmt_note(format!("{} ({})", ("Could not read this site's formats, the saved quality is used").to_string(), e).into()),
+                }
+            });
+        });
+    }
     if !locked {
         let w = u.as_weak();
         let target = url.clone();
@@ -788,7 +827,7 @@ fn show_batch_confirm(u: &MainWindow, items: Vec<(String, String)>, folder: Stri
 }
 
 /// Start (or save for later) the download shown in the "new download" window, then close it.
-fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &Batch, start: bool) {
+fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &Batch, start: bool, fmts: &FmtIds) {
     let Some(u) = w.upgrade() else { return };
     // a Grab links batch: the window was opened once for the whole thing, so the folder is the only question
     if u.get_dlg_batch() {
@@ -834,6 +873,15 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &
         }
     };
     {
+        // the format picked in the window, as "id|label" for the engine (empty = the saved quality setting)
+        if u.get_dlg_fmt_show() {
+            let sel = u.get_dlg_fmt_sel().max(0) as usize;
+            let id = fmts.lock().unwrap().get(sel).cloned().unwrap_or_default();
+            if !id.is_empty() {
+                let label = u.get_dlg_fmt_list().row_data(sel).map(|x| x.to_string()).unwrap_or_default();
+                opts.fmt = format!("{}|{}", id, label);
+            }
+        }
         let name = u.get_dlg_name().trim().to_string();
         if !name.is_empty() && !is_media_site(&url) && !is_gallery_site(&url) && !opts.gallery && !opts.force_media && !is_torrent(&url) {
             opts.filename = name;
@@ -1240,6 +1288,8 @@ struct Ctx {
     confirm_q: Rc<RefCell<VecDeque<(String, AddOpts)>>>,
     cur: Cur,
     batch: Batch, // a Grab links batch waiting in the same window
+    dlg_fmts: FmtIds, // the formats behind the quality list in that window
+    cm_fmts: FmtIds,  // the same for the row menu
     wins: Wins,
     qsel: Rc<Cell<i64>>,
     search: Rc<RefCell<String>>,
@@ -1291,6 +1341,8 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     let confirm_q = ctx.confirm_q.clone();
     let cur = ctx.cur.clone();
     let batch = ctx.batch.clone();
+    let dlg_fmts = ctx.dlg_fmts.clone();
+    let cm_fmts = ctx.cm_fmts.clone();
     let wins = ctx.wins.clone();
     let qsel = ctx.qsel.clone();
     let search = ctx.search.clone();
@@ -1426,14 +1478,16 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let w = ui.as_weak();
         let c = cur.clone();
         let b = batch.clone();
-        ui.on_dlg_start(move || finish_dlg(&m, &w, &c, &b, true));
+        let f = dlg_fmts.clone();
+        ui.on_dlg_start(move || finish_dlg(&m, &w, &c, &b, true, &f));
     }
     {
         let m = mgr.clone();
         let w = ui.as_weak();
         let c = cur.clone();
         let b = batch.clone();
-        ui.on_dlg_later(move || finish_dlg(&m, &w, &c, &b, false));
+        let f = dlg_fmts.clone();
+        ui.on_dlg_later(move || finish_dlg(&m, &w, &c, &b, false, &f));
     }
     {
         let w = ui.as_weak();
@@ -1512,6 +1566,52 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     }
 
     // ---- per-download schedule (row menu and the new-download window)
+    {
+        // the row menu asked for this download's formats: read them from the site and fill the list
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let ids = cm_fmts.clone();
+        ui.on_fmt_open(move |id| {
+            let Some(it) = m.get(id as i64) else { return };
+            if let Some(u) = w.upgrade() {
+                u.set_cm_fmt_note(("Reading the formats...").to_string().into());
+            }
+            let url = it.link();
+            let w2 = w.clone();
+            let ids2 = ids.clone();
+            m.formats(url, it.referer.clone(), move |res| {
+                let _ = w2.upgrade_in_event_loop(move |u| match res {
+                    Ok(list) => {
+                        let mut labels = Vec::new();
+                        let mut sel = Vec::new();
+                        for c in &list {
+                            labels.push(SharedString::from(c.label.clone()));
+                            sel.push(c.id.clone());
+                        }
+                        *ids2.lock().unwrap() = sel;
+                        u.set_cm_fmt_list(ModelRc::new(VecModel::from(labels)));
+                        u.set_cm_fmt_note("".into());
+                    }
+                    Err(e) => u.set_cm_fmt_note(e.into()),
+                });
+            });
+        });
+    }
+    {
+        let m = mgr.clone();
+        let w = ui.as_weak();
+        let ids = cm_fmts.clone();
+        ui.on_fmt_pick(move |id, idx| {
+            let Some(it) = m.get(id as i64) else { return };
+            let at = idx.max(0) as usize;
+            let fid = ids.lock().unwrap().get(at).cloned().unwrap_or_default();
+            let Some(u) = w.upgrade() else { return };
+            let label = u.get_cm_fmt_list().row_data(at).map(|x| x.to_string()).unwrap_or_default();
+            m.set_fmt(&it, &fid, &label);
+            u.set_cm_fmt_cur(if label.is_empty() { ("Settings").to_string() } else { label.clone() }.into());
+            u.set_toast(format!("{}: {}", ("Quality").to_string(), if label.is_empty() { ("Settings").to_string() } else { label }).into());
+        });
+    }
     {
         let m = mgr.clone();
         let w = ui.as_weak();
@@ -2225,6 +2325,8 @@ fn main() -> anyhow::Result<()> {
         confirm_q: Rc::new(RefCell::new(VecDeque::new())),
         cur: Rc::new(RefCell::new(None)),
         batch: Arc::new(Mutex::new(GrabBatch::default())),
+        dlg_fmts: Arc::new(Mutex::new(Vec::new())),
+        cm_fmts: Arc::new(Mutex::new(Vec::new())),
         wins: Rc::new(RefCell::new(HashMap::new())),
         qsel: Rc::new(Cell::new(0i64)), // 0 = all queues
         search: Rc::new(RefCell::new(String::new())),
@@ -2374,7 +2476,7 @@ fn main() -> anyhow::Result<()> {
                     let next = q.borrow_mut().pop_front();
                     if let Some((url, o)) = next {
                         let more = q.borrow().len();
-                        show_confirm(u, &m, url, o, more, &cur);
+                        show_confirm(u, &m, url, o, more, &cur, &ctx.dlg_fmts);
                     }
                 }
             }
@@ -2649,6 +2751,13 @@ fn main() -> anyhow::Result<()> {
                     sched: sched_text(&it).into(),
                     finished: c_fin.into(),
                     host: host_of(&it.url).into(),
+                    // the format can only be changed before it starts: a running file keeps the format it began with
+                    fmt_show: it.media && matches!(st, QUEUED | PAUSED | FAILED),
+                    fmt_cur: {
+                        let l = it.fmt_label();
+                        if l.is_empty() { ("Settings").to_string() } else { l }
+                    }
+                    .into(),
                 });
             }
             // separate progress windows

@@ -37,6 +37,8 @@ export struct Row {
     sched: string,      // per-download schedule as words: "starts 21:30", "stops 23:00", both, or empty
     finished: string,   // when it completed, "07 Dec 2:24 PM"; empty for every other state
     host: string,       // the server the file comes from, e.g. "releases.ubuntu.com"
+    fmt-show: bool,     // a video that has not started yet: the format can still be picked
+    fmt-cur: string,    // the format picked for it, "Settings" when it uses the saved quality
 }
 
 export struct FileRow {
@@ -1804,6 +1806,11 @@ export component MainWindow inherits Window {
     in-out property <bool> cm-can-resume: false;
     in-out property <bool> cm-done: false;
     in-out property <bool> cm-sub-open: false;
+    in-out property <bool> cm-fmt-show: false;
+    in-out property <string> cm-fmt-cur: "Settings";
+    in-out property <[string]> cm-fmt-list;
+    in-out property <bool> cm-fmt-open: false;
+    in-out property <string> cm-fmt-note;
     in-out property <string> cm-limit: "Global";
     in-out property <string> cm-sched;
     in-out property <bool> cm-torrent: false;
@@ -1853,6 +1860,12 @@ export component MainWindow inherits Window {
     in-out property <string> dlg-label: "File name";
     in-out property <int> dlg-more: 0;
     in-out property <bool> dlg-batch: false; // the same window, opened once for a whole Grab links batch
+    // quality for one video download: the real formats the site offers, the saved setting first
+    in-out property <bool> dlg-fmt-show: false;
+    in-out property <string> dlg-fmt-note;
+    in-out property <[string]> dlg-fmt-list;
+    in-out property <int> dlg-fmt-sel: 0;
+    in-out property <bool> dlg-fmt-open: false;
     callback dlg-start();
     callback dlg-later();
     callback dlg-cancel();
@@ -1871,6 +1884,8 @@ export component MainWindow inherits Window {
     callback sel-resume();
     callback save-settings();
     callback temp-browse();
+    callback fmt-open(int);            // read this download's formats from the site
+    callback fmt-pick(int, int);       // apply the entry at that position of the list
     callback schedule-open(int);
     callback schedule-save(int, string, string);
     callback schedule-clear(int);
@@ -2589,7 +2604,7 @@ export component MainWindow inherits Window {
                                             pick => { root.sel-id = r.id; root.sel-index = i; }
                                             toggle => { root.toggle(r.id); }
                                             check => { root.toggle-select(r.id); }
-                                            menu(x, y) => { root.cm-id = r.id; root.cm-name = r.name; root.cm-x = x; root.cm-y = y; root.cm-trashed = r.trashed; root.cm-can-pause = r.can-pause; root.cm-can-resume = r.can-resume; root.cm-done = r.done; root.cm-limit = r.limit-text; root.cm-sched = r.sched; root.cm-torrent = r.torrent; root.cm-open = true; }
+                                            menu(x, y) => { root.cm-id = r.id; root.cm-name = r.name; root.cm-x = x; root.cm-y = y; root.cm-trashed = r.trashed; root.cm-can-pause = r.can-pause; root.cm-can-resume = r.can-resume; root.cm-done = r.done; root.cm-limit = r.limit-text; root.cm-sched = r.sched; root.cm-torrent = r.torrent; root.cm-fmt-show = r.fmt-show; root.cm-fmt-cur = r.fmt-cur; root.cm-fmt-list = []; root.cm-fmt-open = false; root.cm-fmt-note = ""; root.cm-open = true; }
                                         }
                                     }
                                 }
@@ -3077,6 +3092,57 @@ export component MainWindow inherits Window {
                         border-color: Tokens.brd;
                         Text { x: 11px; y: 0px; height: parent.height; width: parent.width - 22px; text: root.dlg-size; color: Tokens.txt; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; }
                     }
+                    if root.dlg-fmt-show : Text { text: "Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
+                    if root.dlg-fmt-show : Rectangle {
+                        height: 34px;
+                        border-radius: 10px;
+                        background: Tokens.field;
+                        border-width: 1px;
+                        border-color: root.dlg-fmt-open ? Tokens.ind : Tokens.brd;
+                        Text {
+                            x: 11px;
+                            y: 0px;
+                            height: parent.height;
+                            width: parent.width - 44px;
+                            text: root.dlg-fmt-list.length > 0 ? root.dlg-fmt-list[Math.min(root.dlg-fmt-sel, root.dlg-fmt-list.length - 1)] : ("From Settings");
+                            color: Tokens.txt;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Image { x: parent.width - 28px; y: (parent.height - 12px) / 2; width: 12px; height: 12px; source: Icons.down; colorize: Tokens.txt2; }
+                        TouchArea { clicked => { root.dlg-fmt-open = !root.dlg-fmt-open; } }
+                    }
+                    if root.dlg-fmt-show && root.dlg-fmt-open : Rectangle {
+                        border-radius: 10px;
+                        background: Tokens.surf;
+                        border-width: 1px;
+                        border-color: Tokens.brd;
+                        VerticalLayout {
+                            padding: 4px;
+                            spacing: 1px;
+                            for f[i] in root.dlg-fmt-list : Rectangle {
+                                height: 30px;
+                                border-radius: 7px;
+                                background: i == root.dlg-fmt-sel ? Tokens.ind-soft : transparent;
+                                Text {
+                                    x: 9px;
+                                    y: 0px;
+                                    height: parent.height;
+                                    width: parent.width - 18px;
+                                    text: f;
+                                    color: i == root.dlg-fmt-sel ? Tokens.ind-text : Tokens.txt;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                TouchArea { clicked => { root.dlg-fmt-sel = i; root.dlg-fmt-open = false; } }
+                            }
+                        }
+                    }
+                    if root.dlg-fmt-show && root.dlg-fmt-note != "" : Text { text: root.dlg-fmt-note; color: Tokens.muted; font-size: 11px; font-weight: 500; wrap: word-wrap; }
                     Rectangle { height: 6px; background: transparent; }
                     if !root.dlg-batch : HorizontalLayout {
                         spacing: 8px;
@@ -3325,7 +3391,7 @@ export component MainWindow inherits Window {
         }
         Rectangle {
             width: 260px;
-            height: Math.min(root.cm-trashed ? 104px : (482px + (root.cm-torrent ? 30px : 0px) + (root.cm-sub-open ? root.queues.length * 30px : 0px)), root.height - 16px);
+            height: Math.min(root.cm-trashed ? 104px : (482px + (root.cm-torrent ? 30px : 0px) + (root.cm-sub-open ? root.queues.length * 30px : 0px) + (root.cm-fmt-show ? 30px : 0px) + (root.cm-fmt-note != "" ? 30px : 0px) + (root.cm-fmt-open ? root.cm-fmt-list.length * 30px : 0px)), root.height - 16px);
             x: root.cm-x + self.width > root.width - 8px ? root.width - self.width - 8px : root.cm-x;
             y: root.cm-y + self.height > root.height - 8px ? root.height - self.height - 8px : root.cm-y;
             border-radius: 12px;
@@ -3354,6 +3420,9 @@ export component MainWindow inherits Window {
                 MenuRow { label: "Priority -"; clicked => { root.menu-action(root.cm-id, "prio-down"); root.cm-open = false; } }
                 MenuRow { label: ("Schedule: ") + (root.cm-sched == "" ? ("none") : root.cm-sched); arrow: true; clicked => { root.schedule-open(root.cm-id); root.cm-open = false; } }
                 MenuRow { label: ("Speed limit: ") + root.cm-limit; arrow: true; clicked => { root.lim-id = root.cm-id; root.lim-name = root.cm-name; root.lim-current = root.cm-limit; root.lim-kb = root.cm-limit-kb; root.lim-num = ""; root.lim-open = true; root.cm-open = false; } }
+                MenuRow { label: ("Quality: ") + root.cm-fmt-cur; arrow: true; visible: root.cm-fmt-show; height: root.cm-fmt-show ? 30px : 0px; clicked => { if (!root.cm-fmt-open) { root.fmt-open(root.cm-id); } root.cm-fmt-open = !root.cm-fmt-open; } }
+                if root.cm-fmt-show && root.cm-fmt-note != "" : MenuRow { label: root.cm-fmt-note; enabled: false; }
+                for f[i] in root.cm-fmt-list : MenuRow { label: f; indent: true; visible: root.cm-fmt-open; height: root.cm-fmt-open ? 30px : 0px; clicked => { root.fmt-pick(root.cm-id, i); root.cm-open = false; } }
                 MenuRow { label: "Add trackers..."; visible: root.cm-torrent; height: root.cm-torrent ? 30px : 0px; clicked => { root.trk-id = root.cm-id; root.trk-name = root.cm-name; root.trk-text = ""; root.trk-open = true; root.cm-open = false; } }
                 MenuRow { label: "Move to queue"; arrow: true; clicked => { root.cm-sub-open = !root.cm-sub-open; } }
                 for q in root.queues: MenuRow {
