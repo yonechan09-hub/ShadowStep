@@ -1559,14 +1559,26 @@ impl Manager {
             } else if it.gallery {
                 m.run_gallery(&it).await
             } else if it.media {
-                m.run_media(&it).await
+                match m.run_media(&it).await {
+                    Ok(()) => Ok(()),
+                    // the tool could not read it: the address itself gets one more try before this reads as failed
+                    Err(e) => {
+                        if it.ctl.load(Relaxed) != RUN {
+                            Err(e)
+                        } else {
+                            let link = it.link();
+                            let is_page = !looks_like_file(&link);
+                            m.video_then_file(&it, e.to_string(), is_page).await
+                        }
+                    }
+                }
             } else {
                 let mut r = m.run(&it).await;
                 // the address turned out to be a page, not a file: the video tool tries it first, and if there is
                 // nothing to play there the page itself is saved, which is exactly what happened before
                 if let Err(e) = &r {
                     if is_page_err(e) && it.ctl.load(Relaxed) == RUN {
-                        r = m.video_then_page(&it).await;
+                        r = m.video_then_file(&it, ("No video on that page").to_string(), true).await;
                     }
                 }
                 // the server refused the link (expired token): look for a fresh one on the page it came from, then try again
@@ -2968,22 +2980,40 @@ impl Manager {
         });
     }
 
-    /// A link that answered with a page instead of a file. The video tool tries it first; when there is nothing to
-    /// play there, the page itself is fetched as a plain file (what happened before any of this existed) and the
-    /// item is marked so the row says what it is instead of looking like a plain success.
-    async fn video_then_page(&self, it: &Arc<Item>) -> Result<()> {
-        match self.run_media(it).await {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                if it.ctl.load(Relaxed) != RUN {
-                    return Err(e); // paused or removed while the tool was running, not a "no video here"
+    /// The video tool could not read this. The address itself gets one more try as a plain download, so a link that
+    /// is really a file still lands and a page is saved as the page it is. Both attempts are one job with one state:
+    /// nothing is written to the row between them, so it never flashes a failure and recovers. Only when the second
+    /// attempt fails too does the row read as failed, and then the message names both.
+    async fn video_then_file(&self, it: &Arc<Item>, media_err: String, is_page: bool) -> Result<()> {
+        if it.ctl.load(Relaxed) != RUN {
+            return Err(anyhow::anyhow!("stopped")); // paused or removed while the tool ran, not a "no video here"
+        }
+        let _ = tokio::fs::remove_dir_all(self.item_tdir(it)).await;
+        if is_page {
+            // the reply was a page: it is not sent to the tool a second time, and if it lands it is named as the page
+            // it is (the rename waits for the download, so a failure never leaves a .html name with no file behind it)
+            it.page_media.store(2, Relaxed);
+        }
+        it.size.store(0, Relaxed);
+        it.done.store(0, Relaxed);
+        it.note.lock().unwrap().clear();
+        match self.run(it).await {
+            Ok(()) => {
+                if is_page {
+                    let n = it.name();
+                    if !n.contains('.') {
+                        *it.name.lock().unwrap() = page_file_name(&it.url);
+                    }
                 }
-                let _ = tokio::fs::remove_dir_all(self.item_tdir(it)).await;
-                it.page_media.store(2, Relaxed);
-                *it.name.lock().unwrap() = page_file_name(&it.url);
-                it.size.store(0, Relaxed);
-                it.done.store(0, Relaxed);
-                self.run(it).await
+                Ok(())
+            }
+            Err(e) => {
+                let plain = e.to_string();
+                if plain == media_err {
+                    Err(anyhow::anyhow!("{}", plain))
+                } else {
+                    Err(anyhow::anyhow!("{} (the address itself also failed: {})", media_err, plain))
+                }
             }
         }
     }
