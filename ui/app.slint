@@ -1876,6 +1876,7 @@ export component MainWindow inherits Window {
     callback ext-get();
     callback ext-later();
     callback chk-run();
+    callback chk-close();
     callback install-help();
     in property <string> app-version: "1.0.0";
     in-out property <bool> grab-open: false;
@@ -2443,11 +2444,26 @@ export component MainWindow inherits Window {
                             border-color: Tokens.brd;
                             VerticalLayout {
                                 padding: 9px;
+                                // room for the X in the corner, so the first line never runs under it
+                                padding-right: 24px;
                                 spacing: 7px;
                                 Text { text: root.chk-app; color: Tokens.txt; font-size: 11px; font-weight: 500; wrap: word-wrap; }
                                 if root.chk-app-new : GhostBtn { label: "Get the app update"; h: 26px; clicked => { root.upd-install(); } }
                                 if root.chk-ext != "" : Text { text: root.chk-ext; color: Tokens.txt; font-size: 11px; font-weight: 500; wrap: word-wrap; }
                                 if root.chk-ext-new : GhostBtn { label: "Get the extension"; h: 26px; clicked => { root.ext-get(); } }
+                            }
+                            // the answer is dismissed by this X and comes back on the next press. It is placed by hand
+                            // rather than in the layout: a row here would be the third time the sidebar column's
+                            // layout was asked to grow, and that is where the recursion came from.
+                            Rectangle {
+                                x: parent.width - 24px;
+                                y: 5px;
+                                width: 16px;
+                                height: 16px;
+                                border-radius: 5px;
+                                background: chx.has-hover ? Tokens.hover : transparent;
+                                Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.close; sz: 11px; tint: Tokens.txt2; }
+                                chx := TouchArea { mouse-cursor: pointer; clicked => { root.chk-close(); } }
                             }
                         }
                     }

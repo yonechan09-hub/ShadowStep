@@ -1705,6 +1705,13 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 u.set_ext_upd_show(false);
             }
         });
+        // the X on that answer: it goes away, and the next press brings it back
+        let w = ui.as_weak();
+        ui.on_chk_close(move || {
+            if let Some(u) = w.upgrade() {
+                u.set_chk_open(false);
+            }
+        });
         // Check for updates: the app and the extension in one press, and the answer stays in the sidebar
         let st = ctx.upd.clone();
         let d = ctx.appdata.clone();
