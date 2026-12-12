@@ -377,6 +377,14 @@ fn unselected_paths(dir: &Path, torrent: &[u8], sel: &str) -> Vec<PathBuf> {
     }
 }
 
+/// Where the video tool is, when something asks for it before it is on disk: being fetched, or the reason it could
+/// not be. Ready is not a state here: the file itself is the answer.
+#[derive(Clone)]
+enum ToolGet {
+    Getting,
+    Failed(String),
+}
+
 pub struct Manager {
     items: Mutex<Vec<Arc<Item>>>,
     db: Mutex<Connection>,
@@ -392,6 +400,7 @@ pub struct Manager {
     show_req: AtomicBool,
     ask_q: std::sync::Mutex<std::collections::VecDeque<(String, AddOpts)>>,
     quit_req: AtomicBool,
+    tool_get: Mutex<Option<ToolGet>>, // the video tool being fetched for the size probe, when it is not on disk yet
     vq: AtomicU8,       // video quality: 0 best, 1 = 1080p, 2 = 720p, 3 = 480p, 4 = audio only
     popup: AtomicBool,  // bring the window up when a browser download arrives
     queues: Mutex<Vec<QueueInfo>>,
@@ -579,6 +588,7 @@ impl Manager {
             ask_q: std::sync::Mutex::new(std::collections::VecDeque::new()),
             quit_req: AtomicBool::new(false),
             vq: AtomicU8::new(0),
+            tool_get: Mutex::new(None),
             popup: AtomicBool::new(true),
             queues: Mutex::new(queues),
             cur_queue: AtomicI64::new(1),
@@ -3276,6 +3286,41 @@ impl Manager {
                 Err(_) => done(Err(("Could not read this site's formats").to_string())),
             }
         });
+    }
+
+    /// The video tool, fetched the first time the size probe needs it. Never blocks: Ok when it is on disk, Err("")
+    /// while it is being fetched (ask again in a moment), Err(reason) when it could not be had.
+    pub fn ensure_tool(self: &Arc<Self>) -> Result<(), String> {
+        let yt = self.tools.join("yt-dlp.exe");
+        if yt.exists() {
+            return Ok(());
+        }
+        let mut g = self.tool_get.lock().unwrap();
+        match g.as_ref() {
+            Some(ToolGet::Getting) => return Err(String::new()), // one fetch at a time: a second press waits on this one
+            Some(ToolGet::Failed(e)) => return Err(e.clone()),
+            None => {}
+        }
+        *g = Some(ToolGet::Getting);
+        drop(g);
+        let m = self.clone();
+        self.rt.spawn(async move {
+            let r = m.get_tool(&yt).await;
+            let mut g = m.tool_get.lock().unwrap();
+            *g = match r {
+                Ok(()) => None, // on disk now: the exists() check answers from here on
+                Err(e) => Some(ToolGet::Failed(format!("{e}"))),
+            };
+        });
+        Err(String::new())
+    }
+
+    async fn get_tool(&self, yt: &Path) -> Result<()> {
+        tokio::fs::create_dir_all(&self.tools).await?;
+        // a throwaway item carries the progress of the fetch: nobody is watching this one, the probe is what is waiting
+        let it = Item::new(-1, String::new(), self.tools.clone(), "yt-dlp.exe".to_string(), 0, 0, DOWNLOADING, String::new(), String::new(), true, 0);
+        *it.tmp_root.lock().unwrap() = self.tmp_dir();
+        self.fetch_file("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe", yt, &it).await
     }
 
     /// The video tool could not read this. The address itself gets one more try as a plain download, so a link that

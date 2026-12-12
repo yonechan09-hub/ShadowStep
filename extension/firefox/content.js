@@ -175,6 +175,9 @@
   // fixed ladder and never another video's. The probe takes seconds, so the pill says it is reading instead of sitting
   // there looking frozen. Nothing is kept between presses.
   let asking = false;
+  // how long the pill keeps asking while the app fetches the video tool for the first time: a 15 MB download on a slow
+  // line is minutes, and giving up early would say "no sizes" about a video that has them
+  const TOOL_WAIT = 180000;
   function noteMenu(text) {
     while (menu.firstChild) menu.removeChild(menu.firstChild);
     const n = document.createElement("div");
@@ -207,39 +210,66 @@
     if (!cur || asking) return;
     const page = permalink(cur) || location.href;
     asking = true;
+    const started = Date.now();
     lab.textContent = "Reading the sizes\u2026";
-    const answer = (r) => {
-      if (!asking) return;
-      asking = false;
-      lab.textContent = LABEL;
-      const sizes = r && Array.isArray(r.sizes) ? r.sizes.filter((x) => x && x.fmt && x.label) : [];
-      const audio = r && typeof r.audio === "string" ? r.audio : "";
-      if (sizes.length || audio) {
-        fillMenu(sizes, audio);
-        menu.style.display = "block";
-        return;
-      }
-      if (r) {
-        // the app read the page and found nothing to choose: say it in the list's own place, then send the file as the
-        // page plays it. The note stays long enough to read and then goes.
-        sendVideo(undefined);
-        noteMenu(STREAM_ONLY);
-        setTimeout(closeMenu, 7000);
-      } else {
-        // no answer at all: send it, and the send itself reports why nothing came back
-        sendVideo(undefined);
+    const ask = () => {
+      let done = false;
+      const answer = (r) => {
+        if (done) return;
+        done = true;
+        if (!asking) return;
+        const why = r && typeof r.why === "string" ? r.why : "";
+        if (why === "tool" && Date.now() - started < TOOL_WAIT) {
+          // the app is fetching the video tool for the first time: say what it is doing and ask again in a moment
+          lab.textContent = "Getting the video tool\u2026";
+          setTimeout(ask, 2500);
+          return;
+        }
+        asking = false;
+        lab.textContent = LABEL;
+        if (why === "no-answer") {
+          // nothing came back from the app: say that, because "no sizes" and "no app" are not the same thing
+          sendVideo(undefined);
+          noteMenu("ShadowStep did not answer");
+          setTimeout(closeMenu, 7000);
+          return;
+        }
+        if (why === "tool-failed") {
+          sendVideo(undefined);
+          noteMenu("The video tool could not be downloaded");
+          setTimeout(closeMenu, 7000);
+          return;
+        }
+        const sizes = r && Array.isArray(r.sizes) ? r.sizes.filter((x) => x && x.fmt && x.label) : [];
+        const audio = r && typeof r.audio === "string" ? r.audio : "";
+        if (sizes.length || audio) {
+          fillMenu(sizes, audio);
+          menu.style.display = "block";
+          return;
+        }
+        if (r) {
+          // the app read the page and found nothing to choose: say it in the list's own place, then send the file as
+          // the page plays it. The note stays long enough to read and then goes.
+          sendVideo(undefined);
+          noteMenu(STREAM_ONLY);
+          setTimeout(closeMenu, 7000);
+        } else {
+          // no answer at all: send it, and the send itself reports why nothing came back
+          sendVideo(undefined);
+        }
+      };
+      try {
+        api.runtime
+          .sendMessage({ type: "pickable", page })
+          .then((r) => answer(r || null))
+          .catch(() => answer(null));
+        // one ask covers the probe in the app; a tool fetch is reported back as "tool" long before this
+        setTimeout(() => answer(null), 30000);
+      } catch (e) {
+        answer(null);
       }
     };
-    try {
-      api.runtime
-        .sendMessage({ type: "pickable", page })
-        .then((r) => answer(r || null))
-        .catch(() => answer(null));
-      // the probe stops itself in the app; this only covers an app that never answers at all
-      setTimeout(() => answer(null), 26000);
-    } catch (e) {
-      answer(null);
-    }
+    ask();
   }
 
   function sendVideo(vq, fmt) {

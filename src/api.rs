@@ -141,6 +141,16 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
                     // list to offer here and saying otherwise would promise a size the app will not honour
                     return respond(req, 200, r#"{"ok":true,"pick":false,"sizes":[]}"#, cors);
                 }
+                // the probe needs the video tool, and on a machine that has never downloaded a video it is not there
+                // yet: fetch it now and say so, so the pill can show that instead of pretending the video has no sizes
+                if let Err(why) = m.ensure_tool() {
+                    let body = if why.is_empty() {
+                        r#"{"ok":true,"pick":false,"sizes":[],"audio":"","why":"tool"}"#.to_string()
+                    } else {
+                        format!("{{\"ok\":true,\"pick\":false,\"sizes\":[],\"audio\":\"\",\"why\":\"tool-failed\",\"detail\":{}}}", json_str(&why))
+                    };
+                    return respond(req, 200, &body, cors);
+                }
                 let (tx, rx) = std::sync::mpsc::channel();
                 m.formats(url.clone(), url.clone(), cookie, move |r| {
                     let _ = tx.send(r);

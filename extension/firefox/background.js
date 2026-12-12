@@ -745,6 +745,8 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         pick: !!(r && r.pick),
         sizes: r && Array.isArray(r.sizes) ? r.sizes : [],
         audio: r && typeof r.audio === "string" ? r.audio : "",
+        // the app did not answer at all: not running, the token refused, or the request blocked before it landed
+        why: r ? (typeof r.why === "string" ? r.why : "") : "no-answer",
       });
     })();
     return true;
