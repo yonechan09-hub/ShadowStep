@@ -115,6 +115,7 @@
   } catch (e) {}
 
   const LABEL = "\u2193 ShadowStep";
+  const OPEN_FIRST = "Open the video first";
   const QUALITIES = [["Best", 0], ["1080p", 1], ["720p", 2], ["480p", 3], ["Audio only", 4]];
 
   function closeMenu() {
@@ -125,11 +126,17 @@
     if (!cur) return;
     const v = cur;
     closeMenu();
-    lab.textContent = "Sending...";
     const reset = (txt) => {
       lab.textContent = txt;
       setTimeout(() => { lab.textContent = LABEL; }, 1800);
     };
+    // he has not opened the video yet: the page is only the site itself and the element plays from a blob the page
+    // made, so there is nothing to download. Say that instead of sending a request that cannot work.
+    if (bareOrigin(location.href) && !/^https?:/i.test(v.currentSrc || v.src || "")) {
+      reset(OPEN_FIRST);
+      return;
+    }
+    lab.textContent = "Sending...";
     const msg = { type: "video", src: v.currentSrc || v.src || "", page: location.href };
     if (vq !== undefined) msg.vq = vq; // nothing picked: the saved setting decides
     try {
@@ -141,6 +148,40 @@
       reset("Failed");
     }
   }
+
+  // A page address that is only the site itself (a feed, a home page): the same rule the background uses.
+  function bareOrigin(u) {
+    return /^https?:\/\/[^/?#]+(?:\/)?(?:[?#].*)?$/i.test(u || "");
+  }
+
+  // One short sentence drawn on the page: the right-click path has no surface of its own, and a badge alone explains
+  // nothing. Only the page itself answers, so the sentence never lands inside a frame where it would not be read.
+  let toastT = 0;
+  function toast(text) {
+    ensureStyle();
+    let t = document.getElementById("ss-toast");
+    if (!t) {
+      t = document.createElement("div");
+      t.id = "ss-toast";
+      t.className = "ss-toast";
+      (document.documentElement || document.body).appendChild(t);
+    }
+    t.textContent = text;
+    t.style.display = "block";
+    clearTimeout(toastT);
+    toastT = setTimeout(() => {
+      t.style.display = "none";
+    }, 4000);
+  }
+  try {
+    api.runtime.onMessage.addListener((m, sender, respond) => {
+      if (window.top !== window) return; // the sentence belongs to the page, not to a frame inside it
+      if (m && m.type === "say" && typeof m.text === "string") {
+        toast(m.text);
+        if (respond) respond({ ok: true });
+      }
+    });
+  } catch (e) {}
 
   // The button and its menu follow the popup's design: indigo, pill radius, Manrope. The colours
   // live in one style sheet so they can follow the browser's light/dark setting like the popup does.
@@ -158,11 +199,15 @@
       "background:#FFFFFF;border:1px solid #DCD9D2;box-shadow:0 14px 34px rgba(17,17,19,.18)}" +
       ".ss-item{padding:7px 11px;border-radius:8px;cursor:pointer;color:#141416;font:600 12px Manrope,system-ui,sans-serif}" +
       ".ss-item:hover{background:rgba(79,70,229,.10);color:#4F46E5}" +
+      ".ss-toast{position:fixed;z-index:2147483647;right:16px;bottom:16px;max-width:300px;padding:9px 13px;border-radius:12px;" +
+      "background:#4F46E5;color:#FFFFFF;box-shadow:0 8px 22px rgba(79,70,229,.32),0 2px 6px rgba(17,17,19,.18);" +
+      "font:700 12.5px Manrope,system-ui,sans-serif;display:none}" +
       "@media (prefers-color-scheme: dark){" +
       ".ss-btn{background:#5D5FF0;box-shadow:0 8px 22px rgba(93,95,240,.35),0 2px 6px rgba(0,0,0,.4)}" +
       ".ss-menu{background:#222227;border-color:#2E2E35;box-shadow:0 14px 34px rgba(0,0,0,.5)}" +
       ".ss-item{color:#F3F3F5}" +
-      ".ss-item:hover{background:rgba(93,95,240,.22);color:#FFFFFF}}";
+      ".ss-item:hover{background:rgba(93,95,240,.22);color:#FFFFFF}" +
+      ".ss-toast{background:#5D5FF0;box-shadow:0 8px 22px rgba(93,95,240,.35),0 2px 6px rgba(0,0,0,.4)}}";
     (document.head || document.documentElement).appendChild(st);
   }
 

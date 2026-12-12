@@ -429,6 +429,15 @@ function pageHref(info, tab) {
   return page;
 }
 
+// A page address that is only the site itself (a feed, a home page): no path, nothing that names a video.
+function bareOrigin(u) {
+  return /^https?:\/\/[^/?#]+(?:\/)?(?:[?#].*)?$/i.test(u || "");
+}
+// He has not opened the video yet: a feed preview on a site that keeps the whole feed at the bare origin, where the
+// element plays from a blob: the page itself made. There is no file address in that, so this is not a download
+// attempt and nothing is sent: the click says what to do instead of coming back as a failure.
+const OPEN_FIRST = "Open the video first";
+
 function sendTarget(info, tab) {
   const page = pageHref(info, tab);
   if (info.menuItemId === "shadowstep-video") return { url: "", page }; // the page, as a video page
@@ -440,12 +449,26 @@ function sendTarget(info, tab) {
   // site the video tool cannot read it is the only thing that identifies the file. A blob: one is useless outside
   // the page that made it.
   const usableSrc = /^https?:/i.test(src) ? src : "";
+  // both conditions, never one: a real element address on a bare-origin page is still worth sending
+  if (media && !usableSrc && bareOrigin(page)) return { notice: OPEN_FIRST };
   if (media && src) {
     if (DIRECT_MEDIA.test(src)) return { url: src, page };
     if (MANIFEST.test(src)) return { url: src, page, video: true };
     return { url: "", page, src: usableSrc }; // a CDN address or a blob: stream: the page is what gets tried first
   }
   return { url: src, page }; // an image, or anything else: the address itself
+}
+
+// The menu path has no surface of its own: the sentence is drawn on the page, and the badge is only the fallback for
+// a tab that cannot take it.
+async function say(tab, text) {
+  try {
+    if (tab && tab.id != null && tab.id >= 0) {
+      const r = await api.tabs.sendMessage(tab.id, { type: "say", text });
+      if (r && r.ok) return true;
+    }
+  } catch (e) {}
+  return false;
 }
 
 api.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -459,6 +482,10 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     return badge(r && r.ok ? "OK" : "!");
   }
   const t = sendTarget(info, tab);
+  if (t.notice) {
+    const shown = await say(tab, t.notice);
+    return badge(shown ? "" : "!");
+  }
   const ok = await pickAndSend(c, { url: t.url, page: t.page, video: t.video, src: t.src });
   badge(ok ? "OK" : "!");
 });
