@@ -538,8 +538,35 @@ pub fn get_ext_now(dir: &Path, st: &Arc<State>) -> Result<String, String> {
         return Err("the newest release does not carry the extension right now".to_string());
     };
     let folder = ext_folder(dir);
-    let file = folder.join("shadowstep-firefox.xpi");
-    download(&t.url, &file, st)?;
+    // Firefox keeps the file it installed mapped, and Windows then refuses to write over that name at all
+    // ("user-mapped section open"). So the name carries the version, and a name that is held is simply skipped: the
+    // file that gets written is always a new one, and it is the one that is opened.
+    let stem = if t.version.is_empty() {
+        "shadowstep-firefox".to_string()
+    } else {
+        format!("shadowstep-firefox-{}", t.version)
+    };
+    let mut file = None;
+    for n in 1..=9 {
+        let name = if n == 1 { format!("{}.xpi", stem) } else { format!("{}-{}.xpi", stem, n) };
+        let cand = folder.join(name);
+        // File::create tells us at once whether this name can be written: a name Firefox still holds fails here, and
+        // the next one is tried. A name that is free is reused, so repeated presses do not litter the folder.
+        match std::fs::File::create(&cand) {
+            Ok(_) => {
+                file = Some(cand);
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    let Some(file) = file else {
+        return Err("Windows would not let the app save the file in that folder".to_string());
+    };
+    if let Err(e) = download(&t.url, &file, st) {
+        let _ = std::fs::remove_file(&file); // do not leave an empty file behind under a name that looked free
+        return Err(e);
+    }
     match verify(&file, &t.digest) {
         Ok(true) => {}
         Ok(false) => {
@@ -557,7 +584,7 @@ pub fn get_ext_now(dir: &Path, st: &Arc<State>) -> Result<String, String> {
     }
     st.ext_new.store(false, Ordering::Relaxed);
     open_file(&file);
-    Ok(format!("Saved to {} and opened. Firefox asks you to add it.", folder.display()))
+    Ok(format!("Saved {} and opened it. Firefox asks you to add it.", file.display()))
 }
 
 pub fn get_ext(dir: PathBuf, st: Arc<State>) {
@@ -620,7 +647,11 @@ fn download(url: &str, to: &Path, st: &State) -> Result<(), String> {
     if let Ok(mut g) = st.progress.lock() {
         *g = (0, total);
     }
-    let mut f = std::fs::File::create(to).map_err(|e| e.to_string())?;
+    let mut f = std::fs::File::create(to).map_err(|e| match e.kind() {
+        // Windows says "os error 1224" here, which is not a sentence anyone should have to read
+        std::io::ErrorKind::PermissionDenied => "Windows would not let the app write that file".to_string(),
+        _ => "the file could not be written in that folder".to_string(),
+    })?;
     let mut buf = [0u8; 64 * 1024];
     let mut got: u64 = 0;
     loop {
