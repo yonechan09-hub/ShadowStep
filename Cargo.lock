@@ -4920,7 +4920,7 @@ dependencies = [
 
 [[package]]
 name = "shadowstep"
-version = "1.0.23"
+version = "1.0.24"
 dependencies = [
  "anyhow",
  "arboard",
