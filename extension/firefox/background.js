@@ -7,6 +7,12 @@ const handled = new Set();
 // (Firefox MV2 allows blocking webRequest. Chrome MV3 does not, so everything below stays inactive there
 //  and Chrome keeps using downloads.onCreated / onDeterminingFilename exactly as before.)
 const IS_MV2 = (() => { try { return api.runtime.getManifest().manifest_version === 2; } catch (e) { return false; } })();
+// Chrome MV3 still has observational webRequest (with the webRequest permission): responses can be watched, they just
+// cannot be cancelled. So the sniffer runs in both browsers and only the download interception is Firefox-only.
+const CAN_BLOCK = IS_MV2;
+// Chrome stops an idle background after about thirty seconds, and everything held in memory goes with it, so the
+// per-tab list is mirrored into session storage there.
+const SESS = (() => { try { return api.storage && api.storage.session ? api.storage.session : null; } catch (e) { return null; } })();
 // settings the blocking listener needs synchronously (it may not await anything)
 const cache = { ...DEFAULTS };
 async function refreshCache() {
@@ -227,6 +233,33 @@ function rememberMedia(details) {
     }
     list.sort((a, b) => a.at - b.at);
     mediaByTab.set(details.tabId, list.filter((r) => at - r.at <= MEDIA_TTL).slice(-MEDIA_MAX));
+    saveTab(details.tabId);
+  } catch (e) {}
+}
+
+function saveTab(tabId) {
+  if (!SESS) return;
+  try {
+    const o = {};
+    o["m:" + tabId] = mediaByTab.get(tabId) || [];
+    SESS.set(o);
+  } catch (e) {}
+}
+
+function forgetTab(tabId) {
+  mediaByTab.delete(tabId);
+  if (!SESS) return;
+  try {
+    SESS.remove("m:" + tabId);
+  } catch (e) {}
+}
+
+async function loadTab(tabId) {
+  if (mediaByTab.has(tabId) || !SESS) return;
+  try {
+    const k = "m:" + tabId;
+    const got = await SESS.get(k);
+    if (got && Array.isArray(got[k])) mediaByTab.set(tabId, got[k]);
   } catch (e) {}
 }
 
@@ -254,6 +287,7 @@ function sniffedCandidates(tabId) {
 async function offerSniffed(c, tab, page) {
   try {
     if (!tab || tab.id == null || tab.id < 0) return false;
+    await loadTab(tab.id); // Chrome may have woken from sleep with an empty map
     const b = sniffedCandidates(tab.id);
     const cand = b.v || b.m;
     if (!cand) return false;
@@ -274,6 +308,9 @@ async function offerSniffed(c, tab, page) {
 function onHeadersReceived(details) {
   try {
     rememberMedia(details); // before every early return: the list has to fill even with the app closed
+    // Chrome cannot cancel here, and a return value is ignored there: Chrome's own download goes ahead and
+    // downloads.onCreated hands it over and cancels it. Recording the media above is all this listener does there.
+    if (!CAN_BLOCK) return {};
     if (!cache.enabled || !cache.token) return {};
     if (isPaused(cache.pausedHosts, details.originUrl, details.documentUrl, details.url)) return {}; // paused site: Firefox keeps it
     if (!DL_TYPES.has(details.type)) return {};
@@ -297,28 +334,26 @@ function onHeadersReceived(details) {
     return {};
   }
 }
-if (IS_MV2) {
-  try {
-    if (api.webRequest && api.webRequest.onHeadersReceived) {
-      api.webRequest.onHeadersReceived.addListener(
-        onHeadersReceived,
-        { urls: ["http://*/*", "https://*/*"] },
-        ["blocking", "responseHeaders"]
-      );
-    }
-  } catch (e) {}
-}
+try {
+  if (api.webRequest && api.webRequest.onHeadersReceived) {
+    api.webRequest.onHeadersReceived.addListener(
+      onHeadersReceived,
+      { urls: ["http://*/*", "https://*/*"] },
+      CAN_BLOCK ? ["blocking", "responseHeaders"] : ["responseHeaders"]
+    );
+  }
+} catch (e) {}
 
 // one tab's list can never be offered to another: the key is the tab id, and it goes when the tab does, and when the
 // tab loads a different page.
 try {
-  api.tabs.onRemoved.addListener((id) => mediaByTab.delete(id));
+  api.tabs.onRemoved.addListener((id) => forgetTab(id));
 } catch (e) {}
 try {
   if (api.webRequest && api.webRequest.onBeforeRequest) {
     api.webRequest.onBeforeRequest.addListener(
       (d) => {
-        if (d.type === "main_frame" && d.tabId >= 0) mediaByTab.delete(d.tabId);
+        if (d.type === "main_frame" && d.tabId >= 0) forgetTab(d.tabId);
       },
       { urls: ["http://*/*", "https://*/*"] },
       []
