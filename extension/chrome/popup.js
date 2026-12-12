@@ -55,7 +55,7 @@ loadMedia();
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   let host = "";
   try { host = new URL(tab.url).hostname.replace(/^www\./, ""); } catch (e) {}
-  if (!(host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be")) return;
+  if (!host) return;
   $("siterow").style.display = "flex";
   $("sitename").textContent = host;
   const hidden = (list) => list.some((s) => host === s || host.endsWith("." + s));

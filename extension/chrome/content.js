@@ -33,7 +33,6 @@
     if (!cfg.videoButton) return false;
     if (hostPaused()) return false;
     const h = location.hostname.replace(/^www\./, "");
-    if (!(h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be")) return false; // YouTube only
     return !cfg.hiddenSites.some((s) => h === s || h.endsWith("." + s));
   }
 
@@ -255,13 +254,72 @@
     hideT = setTimeout(() => { if (btn) { btn.style.display = "none"; closeMenu(); } }, 1500);
   }
 
+  function hideBtn() {
+    if (btn) {
+      btn.style.display = "none";
+      closeMenu();
+    }
+  }
+
+  // The largest video actually on screen. A row of recommendations, a sidebar player or a thumbnail strip never
+  // wins, so only the one the page is really playing gets a button.
+  function largestVideo() {
+    let best = null;
+    let area = 0;
+    for (const v of document.querySelectorAll("video")) {
+      const r = v.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      if (r.bottom <= 0 || r.right <= 0 || r.top >= window.innerHeight || r.left >= window.innerWidth) continue;
+      const a = r.width * r.height;
+      if (a > area) {
+        area = a;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  let dwellEl = null;
+  let dwellAt = 0;
+  let dwellTimer = null;
+
   function place(v) {
     if (!buttonAllowed()) {
-      if (btn) btn.style.display = "none";
+      hideBtn();
+      return;
+    }
+    if (v !== largestVideo()) {
+      hideBtn();
+      return;
+    }
+    // A pre-roll plays inside the same element, so size cannot tell it apart from the video: a real one reports a
+    // duration over a minute, and the button waits for the pointer to rest before it appears.
+    if (!isFinite(v.duration) || v.duration <= 60) {
+      hideBtn();
+      return;
+    }
+    const now = Date.now();
+    if (dwellEl !== v) {
+      dwellEl = v;
+      cur = v; // the video the button belongs to while the pointer rests on it
+      dwellAt = now;
+      clearTimeout(dwellTimer);
+      dwellTimer = setTimeout(() => { if (cur === v) place(v); }, 420);
+      hideBtn();
+      return;
+    }
+    if (now - dwellAt < 400) {
+      hideBtn();
       return;
     }
     const r = v.getBoundingClientRect();
-    if (r.width < 240 || r.height < 140) return;
+    // the size gate: at least 320x180, and at least 40% of the viewport's smaller side, so thumbnails, sidebar
+    // players and small ad units never qualify
+    const minW = Math.max(320, Math.round(Math.min(window.innerWidth, window.innerHeight) * 0.4));
+    if (r.width < minW || r.height < 180) {
+      hideBtn();
+      return;
+    }
     const b = ensureBtn();
     if (cur !== v) closeMenu();
     cur = v;
