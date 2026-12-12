@@ -1238,10 +1238,12 @@ fn open_notes(info: &update::Info, accent: i32, dark: bool, appdata: &Path, st: 
         let d = appdata.to_path_buf();
         let st = st.clone();
         w.on_install(move || {
+            // the label only: the flag belongs to install(), which sets it as its first act. Setting it here made
+            // install() see "already running" and return at once, so nothing downloaded and the button said
+            // Downloading... for the rest of the run. That was the hang he kept seeing.
             if let Some(w) = ww.upgrade() {
                 w.set_busy(true);
             }
-            st.busy.store(true, Relaxed);
             let (d, s) = (d.clone(), st.clone());
             std::thread::spawn(move || update::install(d, s));
         });
