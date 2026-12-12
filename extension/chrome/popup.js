@@ -37,6 +37,22 @@ async function loadMedia() {
     const vb = $("vid");
     vb.style.display = "block";
     $("vqcard").style.display = "flex";
+    // the card is shown either way; the picker is live only where the app can honour it, and it is the app that says
+    // so, so the two can never disagree
+    (async () => {
+      let pick = false;
+      try {
+        const c = await api.storage.local.get({ port: 6819, token: "" });
+        const r = await fetch(`http://127.0.0.1:${c.port}/pickable`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-ShadowStep-Token": c.token },
+          body: JSON.stringify({ url: tab.url }),
+        });
+        if (r.ok) pick = !!(await r.json()).pick;
+      } catch (e) {}
+      $("vq").disabled = !pick;
+      $("vqwhy").style.display = pick ? "none" : "block";
+    })();
     vb.onclick = async () => {
       vb.disabled = true;
       let r = null;

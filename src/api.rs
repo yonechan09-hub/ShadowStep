@@ -96,6 +96,16 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
     let method = req.method().clone();
     match (method, path.as_str()) {
         (Method::Get, "/ping") => respond(req, 200, r#"{"ok":true,"app":"shadowstep"}"#, cors),
+        // whether a size can be picked for a page: answered by the same function the download itself asks, so the
+        // extension can never promise something the app will not do
+        (Method::Post, "/pickable") => {
+            let mut body = String::new();
+            let _ = req.as_reader().take(1 << 16).read_to_string(&mut body);
+            let url = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("url").and_then(|x| x.as_str()).map(|s| s.to_string())).unwrap_or_default();
+            let pick = crate::engine::is_single_video_page(&url);
+            let out = format!("{{\"ok\":true,\"pick\":{}}}", pick);
+            respond(req, 200, &out, cors)
+        }
         (Method::Post, "/add") => {
             let mut body = String::new();
             let _ = req.as_reader().take(1 << 20).read_to_string(&mut body);
