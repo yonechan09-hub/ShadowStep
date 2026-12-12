@@ -41,7 +41,7 @@ Flickr, DeviantArt, Pixiv, ArtStation, Imgur albums and Wikimedia Commons catego
 Paste a list of links, load a `.txt`, or scan a page for its files, then queue them all at once.
 
 ### Browser extension
-Firefox. Browser downloads go to ShadowStep, magnet links are caught on the page, and holding **Shift** keeps one in the browser. Over a video the extension puts a **↓ ShadowStep** button on the player.
+Firefox and Chrome (the Chrome build ships in the `extension` folder and loads as an unpacked extension, see below). Browser downloads go to ShadowStep, magnet links are caught on the page, and holding **Shift** keeps one in the browser. Over a video the extension puts a **↓ ShadowStep** button on the player.
 
 <img src="docs/screenshots/extension-popup.png" width="340" alt="The extension popup">
 

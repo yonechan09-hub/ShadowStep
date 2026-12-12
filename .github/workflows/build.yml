@@ -8,6 +8,11 @@ on:
 permissions:
   contents: write
 
+# two overlapping runs must not delete each other's release
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -81,12 +86,68 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # The signed xpi is made on addons.mozilla.org by hand, so each release carries forward the one on the previous
+      # release, and the version named in the body is read from that attached file, never from the source manifest.
+      # Any failure here stops the run before anything is published: the previous release is left exactly as it is.
+      - name: Carry the signed extension from the previous release
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $tags = @(gh release list --repo $repo --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName')
+          if ($LASTEXITCODE -ne 0) { throw "Could not list the releases, so the previous signed extension cannot be carried over. The previous release was kept." }
+          if ($tags.Count -eq 0) {
+            # the very first release: there is nothing to copy from
+            Write-Host "::warning::This is the first release, so there is no signed extension to attach. The extension link will not work until shadowstep-firefox.xpi is uploaded to this release."
+            "XPI_CARRIED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "EXT_LINE=Extension version: none (no signed extension is attached to this release)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            exit 0
+          }
+          $prev = ($tags[0]).Trim()
+          $json = gh release view $prev --repo $repo --json assets
+          if ($LASTEXITCODE -ne 0) { throw "Could not read release $prev. The previous release was kept." }
+          $names = @((($json | Out-String) | ConvertFrom-Json).assets | ForEach-Object { $_.name })
+          if ($names -notcontains "shadowstep-firefox.xpi") {
+            throw "Release $prev has no shadowstep-firefox.xpi asset. Upload the signed xpi to $prev and run again. Nothing was published and $prev was kept."
+          }
+          $ok = $false
+          for ($i = 1; $i -le 3 -and -not $ok; $i++) {
+            Remove-Item shadowstep-firefox.xpi -ErrorAction SilentlyContinue
+            gh release download $prev --repo $repo --pattern "shadowstep-firefox.xpi" --output shadowstep-firefox.xpi
+            if ($LASTEXITCODE -eq 0 -and (Test-Path shadowstep-firefox.xpi) -and (Get-Item shadowstep-firefox.xpi).Length -gt 0) { $ok = $true } else { Start-Sleep -Seconds (5 * $i) }
+          }
+          if (-not $ok) { throw "Downloading shadowstep-firefox.xpi from $prev failed. Nothing was published and $prev was kept." }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $xv = $null
+          try {
+            $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path shadowstep-firefox.xpi).Path)
+            try {
+              $entry = $zip.GetEntry("manifest.json")
+              if ($entry) {
+                $rd = New-Object IO.StreamReader($entry.Open())
+                try { $xv = ($rd.ReadToEnd() | ConvertFrom-Json).version } finally { $rd.Close() }
+              }
+            } finally { $zip.Dispose() }
+          } catch { $xv = $null }
+          if (-not $xv) { throw "The xpi downloaded from $prev is not a readable extension package. Nothing was published and $prev was kept." }
+          $src = (Get-Content extension/firefox/manifest.json -Raw | ConvertFrom-Json).version
+          if ($src -ne $xv) { Write-Host "::warning::The signed xpi attached to this release is $xv while the extension folder is $src. The release says $xv. Sign $src on addons.mozilla.org and upload it to this release." }
+          "XPI_CARRIED=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "EXT_LINE=Extension version: $xv" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Publish release
         # only a push to main publishes: a manual run on any other branch (a type-check run) must not
         # create a release or a tag
         if: github.ref == 'refs/heads/main'
+        id: release
         uses: softprops/action-gh-release@v2
         with:
+          # a draft until every file is attached: the previous release stays the latest one, with a working
+          # extension link, until the next step makes this one live
+          draft: true
+          target_commitish: ${{ github.sha }}
           tag_name: v${{ env.SS_VERSION }}
           name: ShadowStep ${{ env.SS_VERSION }}
           body: |
@@ -96,7 +157,47 @@ jobs:
             - `ShadowStep-setup-win64.exe` - installer: Start menu entry, optional desktop shortcut, uninstaller, per user by default.
 
             Both include the browser extension in the `extension` folder: Firefox adds it from the signed store build with one press in the app (Extension installation), and Chrome loads that folder once, as the window explains.
+
+            ${{ env.EXT_LINE }}
           files: |
             ShadowStep-portable-win64.zip
             installer/Output/ShadowStep-setup-win64.exe
+            ${{ env.XPI_CARRIED == 'true' && 'shadowstep-firefox.xpi' || '' }}
           fail_on_unmatched_files: true
+
+      - name: Make the new release live
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          if (-not $env:RELEASE_ID) { throw "The new release has no id. The previous release was kept." }
+          $names = @(gh api "repos/$repo/releases/$($env:RELEASE_ID)" --jq '.assets[].name')
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the new release. The previous release was kept." }
+          if ($env:XPI_CARRIED -eq 'true' -and $names -notcontains "shadowstep-firefox.xpi") {
+            throw "The signed xpi did not reach the new release, so it is not made live. The previous release was kept."
+          }
+          gh api -X PATCH "repos/$repo/releases/$($env:RELEASE_ID)" -F draft=false -f make_latest=true
+          if ($LASTEXITCODE -ne 0) { throw "Making the new release live failed. The previous release was kept." }
+
+      # one release at a time: this runs only after the new one is live with its xpi
+      - name: Delete the previous releases
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $keep = "v$env:SS_VERSION"
+          $tags = @(gh release list --repo $repo --limit 200 --json tagName --jq '.[].tagName')
+          if ($LASTEXITCODE -ne 0) { throw "Could not list the releases to delete the old ones." }
+          $failed = @()
+          foreach ($t in $tags) {
+            if ($t -and $t.Trim() -ne $keep) {
+              gh release delete $t.Trim() --repo $repo --yes --cleanup-tag
+              if ($LASTEXITCODE -ne 0) { $failed += $t }
+            }
+          }
+          if ($failed.Count -gt 0) { throw "Could not delete: $($failed -join ', ')" }

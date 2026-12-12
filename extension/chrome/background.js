@@ -617,7 +617,11 @@ const OPEN_FIRST = "Open the video first";
 
 function sendTarget(info, tab) {
   const page = pageHref(info, tab);
-  if (info.menuItemId === "shadowstep-video") return { url: "", page }; // the page, as a video page
+  if (info.menuItemId === "shadowstep-video") {
+    // the page, as a video page: but a bare site address names no video, so the request the page made is looked for
+    if (bareOrigin(page)) return { sniff: true, page, fallback: null };
+    return { url: "", page };
+  }
   const link = info.linkUrl || "";
   if (link) return { url: link, page }; // a real link is taken as it is
   const src = info.srcUrl || "";
@@ -626,9 +630,13 @@ function sendTarget(info, tab) {
   // site the video tool cannot read it is the only thing that identifies the file. A blob: one is useless outside
   // the page that made it.
   const usableSrc = /^https?:/i.test(src) ? src : "";
-  // both conditions, never one: a real element address on a bare-origin page is still worth sending. When they hold,
-  // nothing the page exposes can be downloaded, so the request the page itself made is offered instead.
-  if (media && !usableSrc && bareOrigin(page)) return { sniff: true, page };
+  // a bare-origin page names no video, so the request the page itself made is offered first, whatever the element's
+  // address looks like (Chrome shows a plain https CDN address where Firefox shows blob:). That address is only the
+  // second choice, sent as itself when nothing was recorded; the bare page is never the link.
+  if (media && bareOrigin(page)) {
+    const fallback = usableSrc ? (MANIFEST.test(src) ? { url: usableSrc, page, video: true } : { url: usableSrc, page }) : null;
+    return { sniff: true, page, fallback };
+  }
   if (media && src) {
     if (DIRECT_MEDIA.test(src)) return { url: src, page };
     if (MANIFEST.test(src)) return { url: src, page, video: true };
@@ -662,6 +670,7 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
   const t = sendTarget(info, tab);
   if (t.sniff) {
     if (await offerSniffed(c, tab, t.page)) return badge("OK");
+    if (t.fallback) return badge((await pickAndSend(c, t.fallback)) ? "OK" : "!");
     const shown = await say(tab, OPEN_FIRST); // nothing was recorded: say what to do instead of failing silently
     return badge(shown ? "" : "!");
   }
