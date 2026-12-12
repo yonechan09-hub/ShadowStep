@@ -1476,6 +1476,76 @@ export component DoneWindow inherits Window {
     }
 }
 
+// What's new: its own window, opened when an update is waiting, listing the release notes as the release body has them.
+// The X closes it, the button at the bottom starts the update.
+export component UpdateNotesWindow inherits Window {
+    default-font-family: "Manrope";
+    in-out property <int> accent-kind <=> Tokens.accent;
+    in-out property <bool> dark-mode <=> Tokens.dark;
+    in property <string> headline: "What's new";
+    in property <string> notes;
+    in-out property <bool> busy: false;
+    callback close-window();
+    callback install();
+    title: root.headline;
+    icon: @image-url("../assets/logo.png");
+    always-on-top: true;
+    background: Tokens.bg;
+    min-width: 560px;
+    max-width: 560px;
+    min-height: 420px;
+    max-height: 620px;
+    preferred-width: 560px;
+    preferred-height: 520px;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 13px;
+            Rectangle {
+                width: 38px;
+                height: 38px;
+                border-radius: 12px;
+                background: Tokens.em;
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        Image { source: Icons.download; colorize: Tokens.dark ? #0B0B0D : #FFFFFF; width: 20px; height: 20px; image-fit: contain; }
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: root.headline; color: Tokens.txt; font-size: 15px; font-weight: 700; overflow: elide; }
+                Text { text: "The changes in this update, as written on the release page."; color: Tokens.em-text; font-size: 12px; font-weight: 600; }
+            }
+            VerticalLayout { alignment: center; IconBtn { d: Icons.close; clicked => { root.close-window(); } } }
+        }
+        Rectangle { height: 1px; background: Tokens.brd; }
+        notesfl := Flickable {
+            vertical-stretch: 1;
+            min-height: 0px;
+            viewport-height: notescol.preferred-height;
+            notescol := VerticalLayout {
+                spacing: 6px;
+                padding-right: 6px;
+                alignment: start;
+                Text { text: root.notes; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; wrap: word-wrap; }
+            }
+        }
+        Rectangle { height: 1px; background: Tokens.brd; }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            GhostBtn { label: "Download later"; clicked => { root.close-window(); } }
+            SolidBtn { label: root.busy ? "Downloading..." : "Download now"; clicked => { root.install(); } }
+        }
+    }
+}
+
 export component TorrentFilesWindow inherits Window {
     default-font-family: "Manrope";
     in-out property <int> accent-kind <=> Tokens.accent;

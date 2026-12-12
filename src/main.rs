@@ -1122,6 +1122,56 @@ fn open_progress(m: &Arc<Manager>, wins: &Wins, did: i64, accent: i32, dark: boo
     wins.borrow_mut().insert(did, w);
 }
 
+/// What's new: its own window, opened once when an update is waiting. The X closes it for good; the button at the bottom
+/// starts the same install the bar's Update button starts.
+fn open_notes(info: &update::Info, accent: i32, dark: bool, appdata: &Path, st: &Arc<update::State>) -> Option<UpdateNotesWindow> {
+    let w = UpdateNotesWindow::new().ok()?;
+    w.set_accent_kind(accent);
+    w.set_dark_mode(dark);
+    w.set_headline(format!("What's new in {}", info.version).into());
+    w.set_notes(info.notes_full.clone().into());
+    {
+        let ww = w.as_weak();
+        w.on_close_window(move || {
+            if let Some(w) = ww.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+    {
+        let ww = w.as_weak();
+        let d = appdata.to_path_buf();
+        let st = st.clone();
+        w.on_install(move || {
+            if let Some(w) = ww.upgrade() {
+                w.set_busy(true);
+            }
+            st.busy.store(true, Relaxed);
+            let (d, s) = (d.clone(), st.clone());
+            std::thread::spawn(move || update::install(d, s));
+        });
+    }
+    {
+        // the install thread clears its flag when it is done, whichever way it went
+        let ww = w.as_weak();
+        let st = st.clone();
+        slint::Timer::default().start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(400),
+            move || {
+                let busy = st.busy.load(Relaxed);
+                if let Some(w) = ww.upgrade() {
+                    if w.get_busy() && !busy {
+                        w.set_busy(false);
+                    }
+                }
+            },
+        );
+    }
+    w.show().ok()?;
+    Some(w)
+}
+
 /// The small "Download complete" window (like IDM): Open file / Open folder location / Close.
 fn open_done(it: &Arc<Item>, more: usize, accent: i32, dark: bool) -> Option<DoneWindow> {
     let w = DoneWindow::new().ok()?;
@@ -1333,7 +1383,11 @@ struct Ctx {
     done_on: Rc<Cell<bool>>,
     toast_on: Rc<Cell<bool>>,
     upd: Arc<update::State>, // in-app update: the newest release found on GitHub, if any
+    notes: NotesSlot,        // the What's new window, when it is open
 }
+
+/// The What's new window: one at a time, opened by the Update button and closed by its own X.
+type NotesSlot = Rc<RefCell<Option<UpdateNotesWindow>>>;
 
 type UiSlot = Rc<RefCell<Option<(MainWindow, Rc<VecModel<Row>>)>>>;
 
@@ -1398,15 +1452,22 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     refresh_queues(&ui, &mgr, qsel.get());
     // ---- in-app update bar
     {
+        // the Update button does not install: it opens the window that lists the changes, and the install happens from
+        // the button inside that window
         let st = ctx.upd.clone();
         let d = ctx.appdata.clone();
-        let w = ui.as_weak();
+        let slot = ctx.notes.clone();
+        let acc = ctx.accent.clone();
+        let dk = ctx.dark.clone();
         ui.on_upd_install(move || {
-            if let Some(u) = w.upgrade() {
-                u.set_upd_busy(true);
+            if let Some(nw) = slot.borrow().as_ref() {
+                let _ = nw.show();
+                return;
             }
-            let (d, s) = (d.clone(), st.clone());
-            std::thread::spawn(move || update::install(d, s));
+            let Some(i) = st.info.lock().ok().and_then(|g| g.clone()) else { return };
+            if let Some(nw) = open_notes(&i, acc.get(), dk.get(), &d, &st) {
+                *slot.borrow_mut() = Some(nw);
+            }
         });
         let st = ctx.upd.clone();
         let w = ui.as_weak();
@@ -2351,6 +2412,7 @@ fn main() -> anyhow::Result<()> {
         accent: Rc::new(Cell::new(settings.accent)),
         dark: Rc::new(Cell::new(settings.theme == 2)),
         upd: upd_state,
+        notes: Rc::new(RefCell::new(None)),
         mgr: mgr.clone(),
         appdata: appdata.clone(),
         home: home.clone(),
@@ -2560,6 +2622,7 @@ fn main() -> anyhow::Result<()> {
                 last_accent = acc_now;
                 for (_, w) in wins.borrow().iter() { w.set_accent_kind(acc_now); }
                 if let Some(w) = done_win.as_ref() { w.set_accent_kind(acc_now); }
+                if let Some(w) = ctx.notes.borrow().as_ref() { w.set_accent_kind(acc_now); }
                 for (_, w) in pv_wins.iter() { w.set_accent_kind(acc_now); }
             }
             // the theme reaches every detached window too, including one that is already open
@@ -2886,6 +2949,9 @@ fn main() -> anyhow::Result<()> {
             }
             if done_win.as_ref().map(|w| !w.window().is_visible()).unwrap_or(false) {
                 done_win = None; // closed: free it
+            }
+            if ctx.notes.borrow().as_ref().map(|w| !w.window().is_visible()).unwrap_or(false) {
+                *ctx.notes.borrow_mut() = None; // closed: free it
             }
             if done_win.is_none() {
                 while let Some(id) = done_q.pop_front() {
