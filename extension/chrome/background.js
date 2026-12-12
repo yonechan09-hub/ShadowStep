@@ -737,7 +737,9 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === "pickable") {
     (async () => {
       const c = await cfg();
-      if (!c.token) return sendResponse({ pick: false, sizes: [] });
+      // no token: nothing can be asked of the app, and the pill must say that instead of claiming the video has no
+      // sizes. Nothing is sent either, because a send without a token cannot succeed
+      if (!c.token) return sendResponse({ pick: false, sizes: [], audio: "", why: "no-token" });
       const page = msg.page || "";
       // the app reads the page itself; the page's own session cookies go with it, the same as a download
       const r = await call(c, "/pickable", { url: page, cookie: await cookieHeader(page) }, 25000);

@@ -227,6 +227,12 @@
         }
         asking = false;
         lab.textContent = LABEL;
+        if (why === "no-token") {
+          // the token is missing, so the app was never asked anything: say that, and send nothing
+          noteMenu("Add the token in the popup");
+          setTimeout(closeMenu, 7000);
+          return;
+        }
         if (why === "no-answer") {
           // nothing came back from the app: say that, because "no sizes" and "no app" are not the same thing
           sendVideo(undefined);
