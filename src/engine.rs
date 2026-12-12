@@ -421,6 +421,7 @@ impl Manager {
         // unfinished download data lives here: <appdata>/tmp unless Settings points it somewhere else
         let tmp = tmp_root;
         fs::create_dir_all(&tmp)?;
+        sweep_jars(&tmp); // a cookie jar from a run that was killed never deleted itself
         let conn = Connection::open(data_dir.join("shadowstep.db"))?;
         // the database is a few hundred rows at most: 512 KB of page cache instead of SQLite's
         // default 2 MB is plenty, and it is memory that is never given back while the app runs
@@ -2203,7 +2204,34 @@ fn cookie_file(dir: &Path, url: &str, header: &str) -> Option<PathBuf> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let p = dir.join(format!("cookies-{stamp}.txt"));
     std::fs::write(&p, body).ok()?;
+    #[cfg(unix)]
+    {
+        // on Windows the file inherits the user's own profile ACLs; elsewhere the mode is set explicitly
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
     Some(p)
+}
+
+/// A cookie jar must never outlive the run that asked for it: this is called on every way out, including the failure
+/// and timeout paths, and anything a crash leaves behind is swept at the next start.
+async fn drop_jar(p: &Option<PathBuf>) {
+    if let Some(p) = p {
+        let _ = tokio::fs::remove_file(p).await;
+    }
+}
+
+/// Remove every cookie jar a previous run left behind (a crash or a kill cannot delete its own): called once at start
+/// and again before each new jar is written.
+fn sweep_jars(root: &Path) {
+    let Ok(rd) = fs::read_dir(root) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if name.starts_with("cookies-") && name.ends_with(".txt") {
+            let _ = fs::remove_file(&p);
+        }
+    }
 }
 
 /// What the user reads when the tool cannot read a site. The tool's own words go to the log, never to a window.
@@ -3131,6 +3159,7 @@ impl Manager {
                 cmd.arg("--referer").arg(&referer);
             }
             // the site's own cookies, so a site that asks for a session can be read without a sign-in prompt
+            sweep_jars(&m.tmp_dir());
             let jar = cookie_file(&m.tmp_dir(), &url, &cookie);
             if let Some(p) = &jar {
                 cmd.arg("--cookies").arg(p);
@@ -3144,20 +3173,23 @@ impl Manager {
             #[cfg(windows)]
             cmd.creation_flags(0x0800_0000);
             let out = match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {
-                // the jar lives for this one call and is removed below, before anything is returned
                 Ok(Ok(o)) => o,
-                Ok(Err(e)) => return done(Err(e.to_string())),
-                Err(_) => return done(Err(("The site took too long to answer").to_string())),
+                Ok(Err(e)) => {
+                    drop_jar(&jar).await;
+                    return done(Err(e.to_string()));
+                }
+                Err(_) => {
+                    drop_jar(&jar).await;
+                    return done(Err(("The site took too long to answer").to_string()));
+                }
             };
+            drop_jar(&jar).await; // the jar lives for this one call, whatever the tool said
             if !out.status.success() {
                 let err = decode_helper_bytes(&out.stderr);
                 let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().trim_start_matches("ERROR: ").to_string();
                 dbg_log(&format!("formats: tool said {:?}", line)); // the tool's words are for the log, not for a window
                 let msg = if line.contains("Unsupported URL") { ("No video on that page").to_string() } else { tool_short(&line) };
                 return done(Err(msg));
-            }
-            if let Some(p) = &jar {
-                let _ = tokio::fs::remove_file(p).await;
             }
             match serde_json::from_slice::<serde_json::Value>(&out.stdout) {
                 Ok(j) => done(Ok(fmt_choices(&j))),
@@ -3526,7 +3558,9 @@ impl Manager {
         // the page's own cookies in a jar for this run: a site that asks for a session is read without a sign-in prompt
         let jar = {
             let c = it.cookie.lock().unwrap().clone();
-            cookie_file(&vtmp, &it.link(), &c)
+            let root = self.tmp_dir();
+            sweep_jars(&root);
+            cookie_file(&root, &it.link(), &c)
         };
         if let Some(p) = &jar {
             cmd.arg("--cookies").arg(p);
@@ -3617,6 +3651,7 @@ impl Manager {
             }
         }
         let status = child.wait().await?;
+        drop_jar(&jar).await; // whichever way the tool ended, the jar is gone before anything else happens
         let err_text = eh.await.unwrap_or_default();
         if !status.success() {
             let raw = err_text
@@ -3631,9 +3666,6 @@ impl Manager {
             // Anything else is one short line: the tool's own text is logged, never shown.
             dbg_log(&format!("ytdlp: tool said {:?}", raw));
             let msg = if raw.contains("Unsupported URL") { ("No video on that page").to_string() } else { tool_short(&raw) };
-            if let Some(p) = &jar {
-                let _ = tokio::fs::remove_file(p).await;
-            }
             bail!("{}", msg);
         }
         let Some(mut p) = final_path else { bail!("the video tool produced no file") };
