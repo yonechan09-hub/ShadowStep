@@ -1494,6 +1494,10 @@ impl Manager {
                 self.set_link(&ex, &url);
                 ex.error.lock().unwrap().clear();
                 ex.expired.store(false, Relaxed);
+                // a download that is picked up again takes the choice made for this attempt, not the one it was first
+                // started with: the newest pick is the one that decides
+                ex.vq.store(opts.vq.filter(|q| *q <= 4).unwrap_or(255), Relaxed);
+                *ex.fmt.lock().unwrap() = split_fmt(&opts.fmt);
                 if start {
                     self.start(&ex);
                 }
@@ -1545,6 +1549,11 @@ impl Manager {
             *it.src_fallback.lock().unwrap() = opts.src.clone();
         }
         it.vq.store(opts.vq.filter(|q| *q <= 4).unwrap_or(255), Relaxed);
+        // the format picked in the window, on the item itself: the database row had it and the running download did not,
+        // so a picked format only took effect after a restart
+        if !opts.fmt.trim().is_empty() {
+            *it.fmt.lock().unwrap() = split_fmt(&opts.fmt);
+        }
         // the address came from the page's own request: nothing in the page names this file, so it is downloaded as it
         // is, with one retry on the next freshest address and, when it came with one, its audio track joined on.
         if opts.sniff || !opts.audio.trim().is_empty() || !opts.alt.trim().is_empty() {
