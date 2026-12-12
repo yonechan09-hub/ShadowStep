@@ -749,14 +749,23 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     u.set_dlg_size(first_size.into());
     u.set_dlg_folder(u.get_folder_text());
     u.set_dlg_more(more as i32);
-    // quality: only for a video, and the saved setting is always the first entry, so nothing changes for someone
-    // who never opens the list
+    // quality: the choice is there for every video from the first moment, before the site is asked and even when it
+    // never answers. The saved setting stays first, so nothing changes for someone who never opens the list; a site
+    // that can be read replaces this ladder with its own formats a moment later.
     u.set_dlg_fmt_show(media);
     u.set_dlg_fmt_sel(0);
     u.set_dlg_fmt_open(false);
-    u.set_dlg_fmt_list(ModelRc::new(VecModel::from(vec![SharedString::from("From Settings")])));
+    let mut labels = vec![SharedString::from("From Settings")];
+    let mut ids: Vec<String> = vec![String::new()];
+    if media {
+        for (label, vq) in [("Best available", 0u8), ("1080p", 1), ("720p", 2), ("480p", 3), ("Audio only", 4)] {
+            labels.push(SharedString::from(label));
+            ids.push(format!("vq:{vq}"));
+        }
+    }
+    u.set_dlg_fmt_list(ModelRc::new(VecModel::from(labels)));
     u.set_dlg_fmt_note(if media { ("Reading the formats...").to_string() } else { String::new() }.into());
-    *fmts.lock().unwrap() = vec![String::new()];
+    *fmts.lock().unwrap() = ids;
     u.set_dlg_open(true);
     bring_front(&u);
     if media {
@@ -781,7 +790,7 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
                         u.set_dlg_fmt_list(ModelRc::new(VecModel::from(labels)));
                         u.set_dlg_fmt_note("".into());
                     }
-                    Err(e) => u.set_dlg_fmt_note(format!("{} ({})", ("Could not read this site's formats, the saved quality is used").to_string(), e).into()),
+                    Err(e) => u.set_dlg_fmt_note(format!("{} ({})", ("Could not read this site's formats, the quality picked here is used").to_string(), e).into()),
                 }
             });
         });
@@ -877,7 +886,10 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &
         if u.get_dlg_fmt_show() {
             let sel = u.get_dlg_fmt_sel().max(0) as usize;
             let id = fmts.lock().unwrap().get(sel).cloned().unwrap_or_default();
-            if !id.is_empty() {
+            if let Some(q) = id.strip_prefix("vq:") {
+                // a rung of the window's own ladder: the engine's quality number, used whatever the settings say
+                opts.vq = q.parse::<u8>().ok().filter(|x| *x <= 4);
+            } else if !id.is_empty() {
                 let label = u.get_dlg_fmt_list().row_data(sel).map(|x| x.to_string()).unwrap_or_default();
                 opts.fmt = format!("{}|{}", id, label);
             }
