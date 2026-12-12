@@ -46,6 +46,7 @@ pub struct AddOpts {
     pub gallery: bool,     // image gallery: use the gallery tool (gallery-dl) even if the site isn't in the known list
     pub vq: Option<u8>,    // video: quality chosen for this one download (0 best, 1 = 1080p, 2 = 720p, 3 = 480p, 4 = audio only); None = the saved setting
     pub fmt: String,       // video: the exact format picked for this download as "id|label"; empty = the saved quality setting
+    pub src: String,       // video: the media element's own address, tried as a plain download if the tool cannot read the page
 }
 
 /// One entry of a quality list: the yt-dlp selector, and what the user reads next to it.
@@ -106,6 +107,7 @@ pub struct Item {
     fmt: Mutex<(String, String)>, // video: the format picked for this download (id, label); empty = the saved setting
     note: Mutex<String>, // what a helper tool is doing right now ("Reading video info"): shown while it runs,
                          // cleared when the run ends, and never stored as the name
+    src_fallback: Mutex<String>, // video: the element's own address, for the plain download that follows a tool failure
 }
 
 #[derive(Clone)]
@@ -167,6 +169,7 @@ impl Item {
             page_media: AtomicU8::new(0),
             fmt: Mutex::new((String::new(), String::new())),
             note: Mutex::new(String::new()),
+            src_fallback: Mutex::new(String::new()),
         })
     }
     /// What the helper tool is doing right now, empty when nothing is: a running item's state, never its name.
@@ -1508,6 +1511,9 @@ impl Manager {
         *it.tmp_root.lock().unwrap() = self.tmp_dir();
         it.queue.store(self.cur_queue.load(Relaxed), Relaxed);
         *it.src_file.lock().unwrap() = opts_src;
+        if kind == 1 && !opts.src.trim().is_empty() && opts.src != it.url {
+            *it.src_fallback.lock().unwrap() = opts.src.clone();
+        }
         it.vq.store(opts.vq.filter(|q| *q <= 4).unwrap_or(255), Relaxed);
         self.items.lock().unwrap().push(it.clone());
         if start {
@@ -3029,6 +3035,26 @@ impl Manager {
             return Err(anyhow::anyhow!("stopped")); // paused or removed while the tool ran, not a "no video here"
         }
         let _ = tokio::fs::remove_dir_all(self.item_tdir(it)).await;
+        // the video element's own address, when the extension sent one: on a site the tool has no extractor for it is
+        // the only thing that identifies the file. One plain download with the referer and cookies that came with it,
+        // and the cookies are dropped the moment it is over, whichever way it went.
+        let src = it.src_fallback.lock().unwrap().clone();
+        if !src.is_empty() && src != it.link() {
+            let page_link = it.link();
+            // named after the address we are actually downloading, so the row says what the file is
+            let n = name_from_url(&src);
+            if !n.is_empty() && n != "download" {
+                *it.name.lock().unwrap() = n;
+            }
+            self.set_link(it, &src);
+            let r = self.run(it).await;
+            it.cookie.lock().unwrap().clear();
+            if r.is_ok() {
+                return Ok(());
+            }
+            self.set_link(it, &page_link);
+            let _ = tokio::fs::remove_dir_all(self.item_tdir(it)).await;
+        }
         if is_page {
             // the reply was a page: it is not sent to the tool a second time, and if it lands it is named as the page
             // it is (the rename waits for the download, so a failure never leaves a .html name with no file behind it)

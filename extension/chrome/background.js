@@ -378,7 +378,7 @@ api.runtime.onInstalled.addListener(async () => {
 });
 
 // One place decides what to send: a direct file, a magnet link, a video site page, or the best video the page loaded.
-async function pickAndSend(c, { url, page, vq, video }) {
+async function pickAndSend(c, { url, page, vq, video, src }) {
   const post = async (path, body) => {
     const r = await call(c, path, Object.assign({ url: "", referer: "", cookie: "", filename: "" }, body));
     return !!(r && r.ok);
@@ -387,13 +387,17 @@ async function pickAndSend(c, { url, page, vq, video }) {
   if (/^magnet:/i.test(url)) return post("/add", { url });
   if (/^https?:/i.test(url)) {
     // `video` = the address is a video the tool should read itself (a manifest, or a page we decided to send)
-    if (video || MEDIA_SITE_RE.test(url)) return post("/media", { url, vq });
+    if (video || MEDIA_SITE_RE.test(url)) {
+      return post("/media", { url, vq, src: src || "", referer: page || "", cookie: await cookieHeader(url) });
+    }
     return post("/add", { url, referer: page || "", cookie: await cookieHeader(url) });
   }
   // Nothing fetchable was given: the button over a video, a blob: stream inside the player, or the page-video
   // menu item. The page is then the only thing worth sending, and the app decides what is on it. YouTube used to
   // be the only page allowed here because every other site had no way to read one; the app reads pages now.
-  if (/^https?:/i.test(page || "")) return post("/media", { url: page, vq });
+  if (/^https?:/i.test(page || "")) {
+    return post("/media", { url: page, vq, src: src || "", referer: page, cookie: await cookieHeader(page) });
+  }
   return false;
 }
 
@@ -406,17 +410,40 @@ const MANIFEST = /\.(m3u8|mpd)(\?|#|$)/i;
 // its src is usually a signed CDN address that only the player can fetch, or a blob: stream, so what goes is the
 // PAGE, exactly as if the address had been pasted into ShadowStep. A src that really is a file goes as itself,
 // and a manifest goes to the video tool as itself.
+// The address of the page the click happened on. The tab's own address is the one that carries the path and the
+// query: a page URL that is only an origin ("https://www.facebook.com/") is not the address of a video, so the
+// tab's is used instead whenever it says more.
+function bareAddress(u) {
+  try {
+    const x = new URL(u);
+    return (x.pathname === "/" || x.pathname === "") && !x.search && !x.hash;
+  } catch (e) {
+    return true;
+  }
+}
+function pageHref(info, tab) {
+  const tabUrl = (tab && tab.url) || "";
+  const page = (info && info.pageUrl) || "";
+  if (!page) return tabUrl;
+  if (bareAddress(page) && tabUrl && !bareAddress(tabUrl)) return tabUrl;
+  return page;
+}
+
 function sendTarget(info, tab) {
-  const page = info.pageUrl || (tab && tab.url) || "";
+  const page = pageHref(info, tab);
   if (info.menuItemId === "shadowstep-video") return { url: "", page }; // the page, as a video page
   const link = info.linkUrl || "";
   if (link) return { url: link, page }; // a real link is taken as it is
   const src = info.srcUrl || "";
   const media = info.mediaType === "video" || info.mediaType === "audio";
+  // a real http(s) address for the media itself: worth sending even when the page is what we try first, because on a
+  // site the video tool cannot read it is the only thing that identifies the file. A blob: one is useless outside
+  // the page that made it.
+  const usableSrc = /^https?:/i.test(src) ? src : "";
   if (media && src) {
     if (DIRECT_MEDIA.test(src)) return { url: src, page };
     if (MANIFEST.test(src)) return { url: src, page, video: true };
-    return { url: "", page }; // a CDN address or a blob: stream: the page is the only thing worth sending
+    return { url: "", page, src: usableSrc }; // a CDN address or a blob: stream: the page is what gets tried first
   }
   return { url: src, page }; // an image, or anything else: the address itself
 }
@@ -432,7 +459,7 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     return badge(r && r.ok ? "OK" : "!");
   }
   const t = sendTarget(info, tab);
-  const ok = await pickAndSend(c, { url: t.url, page: t.page, video: t.video });
+  const ok = await pickAndSend(c, { url: t.url, page: t.page, video: t.video, src: t.src });
   badge(ok ? "OK" : "!");
 });
 

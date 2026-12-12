@@ -21,6 +21,8 @@ struct AddReq {
     gallery: bool, // treat the link as an image gallery (gallery-dl)
     #[serde(default)]
     vq: Option<u8>, // video quality for this one download: 0 best, 1 = 1080p, 2 = 720p, 3 = 480p, 4 = audio only; missing = the saved setting
+    #[serde(default)]
+    src: String, // video: the media element's own address, tried as a plain download when the video tool cannot read the page
 }
 
 fn hdr(name: &str, value: &str) -> Option<Header> {
@@ -86,7 +88,7 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
             let _ = req.as_reader().take(1 << 20).read_to_string(&mut body);
             match serde_json::from_str::<AddReq>(&body) {
                 Ok(a) if a.url.starts_with("http://") || a.url.starts_with("https://") || a.url.starts_with("magnet:") => {
-                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: a.filename, force_media: false, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new() });
+                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: a.filename, force_media: false, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: String::new() });
                     let out = match r {
                         Some(id) => format!("{{\"ok\":true,\"id\":{}}}", id),
                         None => r#"{"ok":true,"queued":true}"#.to_string(),
@@ -121,7 +123,9 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
             let _ = req.as_reader().take(1 << 20).read_to_string(&mut body);
             match serde_json::from_str::<AddReq>(&body) {
                 Ok(a) if a.url.starts_with("http://") || a.url.starts_with("https://") => {
-                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: String::new(), filename: String::new(), force_media: !a.gallery, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new() });
+                    // the cookies travel with this one request: they live in the item's memory only, are never
+                    // written to disk, never shown and never logged, and are cleared once the attempt is over
+                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: !a.gallery, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: a.src });
                     let out = match r {
                         Some(id) => format!("{{\"ok\":true,\"id\":{}}}", id),
                         None => r#"{"ok":true,"queued":true}"#.to_string(),
