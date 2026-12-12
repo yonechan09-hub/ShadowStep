@@ -45,7 +45,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item "target/release/shadowstep.exe" "$out/shadowstep.exe"
           Copy-Item "README.md", "THIRD_PARTY_NOTICES.md" $out
-          Copy-Item -Recurse "extension" "$out/extension"
           Copy-Item -Recurse "licenses" "$out/licenses"
           Compress-Archive -Path "portable/ShadowStep/*" -DestinationPath "ShadowStep-portable-win64.zip" -Force
 
@@ -95,7 +94,7 @@ jobs:
             - `ShadowStep-portable-win64.zip` - unzip anywhere and run `shadowstep.exe` (add an empty `portable.txt` next to it to keep everything in that folder).
             - `ShadowStep-setup-win64.exe` - installer: Start menu entry, optional desktop shortcut, uninstaller, per user by default.
 
-            Both include the browser extension in the `extension` folder.
+            The browser extension is not in these files: it comes signed from the store page, and the app adds it for you (How to install, in the app).
           files: |
             ShadowStep-portable-win64.zip
             installer/Output/ShadowStep-setup-win64.exe

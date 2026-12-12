@@ -1548,6 +1548,114 @@ export component UpdateNotesWindow inherits Window {
     }
 }
 
+// How to install the extension: one section per browser, and the honest state of each. Firefox has a signed file on
+// the release; Chrome has no store listing and only takes the folder in this install, unpacked.
+export component InstallHelpWindow inherits Window {
+    default-font-family: "Manrope";
+    in-out property <int> accent-kind <=> Tokens.accent;
+    in-out property <bool> dark-mode <=> Tokens.dark;
+    in-out property <bool> busy: false;
+    in property <string> ext-line: "Press it and Firefox asks you to add it.";
+    in property <string> chrome-line: "Opens the extensions page in Chrome, Edge or Brave.";
+    callback close-window();
+    callback get-extension();
+    callback open-chrome-page();
+    title: "How to install the extension";
+    icon: @image-url("../assets/logo.png");
+    always-on-top: true;
+    background: Tokens.bg;
+    min-width: 600px;
+    max-width: 600px;
+    min-height: 420px;
+    max-height: 620px;
+    preferred-width: 600px;
+    preferred-height: 540px;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 13px;
+            Rectangle {
+                width: 38px;
+                height: 38px;
+                border-radius: 12px;
+                background: Tokens.ind;
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        Image { source: Icons.doc; colorize: Tokens.on-ind; width: 20px; height: 20px; image-fit: contain; }
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: "How to install the extension"; color: Tokens.txt; font-size: 15px; font-weight: 700; overflow: elide; }
+                Text { text: "The extension comes signed from the store. Chrome has none."; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
+            }
+            VerticalLayout { alignment: center; IconBtn { d: Icons.close; clicked => { root.close-window(); } } }
+        }
+        Rectangle { height: 1px; background: Tokens.brd; }
+        Flickable {
+            vertical-stretch: 1;
+            min-height: 0px;
+            viewport-height: hcol.preferred-height;
+            hcol := VerticalLayout {
+                spacing: 12px;
+                padding-right: 6px;
+                alignment: start;
+
+                // Firefox: a signed file on the release page, and one press
+                Rectangle {
+                    border-radius: 12px;
+                    background: Tokens.surf;
+                    border-width: 1px;
+                    border-color: Tokens.brd;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 9px;
+                        Text { text: "Firefox"; color: Tokens.txt; font-size: 13px; font-weight: 700; }
+                        Text { text: "Press the button: the app downloads the signed file from the release page and opens it, and Firefox shows its own Add prompt. That prompt is the install; nothing is added behind your back."; color: Tokens.txt2; font-size: 12px; font-weight: 500; wrap: word-wrap; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            SolidBtn { label: root.busy ? "Downloading..." : "Get the extension"; h: 28px; clicked => { root.get-extension(); } }
+                        }
+                        Text { text: root.ext-line; width: 500px; color: Tokens.muted; font-size: 11px; font-weight: 500; wrap: word-wrap; }
+                    }
+                }
+
+                // Chrome: no store listing, and only the folder in this install
+                Rectangle {
+                    border-radius: 12px;
+                    background: Tokens.surf;
+                    border-width: 1px;
+                    border-color: Tokens.brd;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 9px;
+                        Text { text: "Chrome"; color: Tokens.txt; font-size: 13px; font-weight: 700; }
+                        Text { text: "Chrome only adds extensions from its own store, and this one has no listing there. A program outside the browser cannot install one, so this button cannot add anything: it opens the extensions page, which is all that is allowed."; color: Tokens.txt2; font-size: 12px; font-weight: 500; wrap: word-wrap; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            GhostBtn { label: "Open the extensions page"; h: 28px; clicked => { root.open-chrome-page(); } }
+                        }
+                        Text { text: root.chrome-line; width: 500px; color: Tokens.muted; font-size: 11px; font-weight: 500; wrap: word-wrap; }
+                        Text { text: "No Chrome build ships with ShadowStep any more, so the page will show nothing to load. It appears there once a signed Chrome listing exists."; color: Tokens.muted; font-size: 11px; font-weight: 500; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Tokens.brd; }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            GhostBtn { label: "Close"; clicked => { root.close-window(); } }
+        }
+    }
+}
+
 export component TorrentFilesWindow inherits Window {
     default-font-family: "Manrope";
     in-out property <int> accent-kind <=> Tokens.accent;
@@ -1748,10 +1856,27 @@ export component MainWindow inherits Window {
     in-out property <string> upd-text;
     in-out property <string> upd-notes;
     in-out property <bool> upd-busy: false;
+    // the extension is its own update: the release number moves even when the extension does not, so this notice keys
+    // off the extension version and never off the app's
+    in-out property <bool> ext-upd-show: false;
+    in-out property <string> ext-upd-text: "Extension";
+    in-out property <bool> ext-busy: false;
+    in-out property <string> ext-line: "Press it and Firefox asks you to add it.";
+    // Check for updates: one press, both answers, kept under the sidebar row
+    in-out property <bool> chk-open: false;
+    in-out property <bool> chk-busy: false;
+    in-out property <string> chk-app: "";
+    in-out property <string> chk-ext: "";
+    in-out property <bool> chk-app-new: false;
+    in-out property <bool> chk-ext-new: false;
     in-out property <bool> upd-menu: false; // the badge's Later / Don't check menu
     callback upd-install();
     callback upd-later();
     callback upd-never();
+    callback ext-get();
+    callback ext-later();
+    callback chk-run();
+    callback install-help();
     in property <string> app-version: "1.0.0";
     in-out property <bool> grab-open: false;
     in-out property <string> grab-text;
@@ -2165,6 +2290,34 @@ export component MainWindow inherits Window {
                     }
                 }
 
+                // a newer extension on the release, apart from an app update: the same shape as the update badge,
+                // because it is the same kind of thing (press it and the file arrives)
+                if root.ext-upd-show : Rectangle {
+                    height: 30px;
+                    width: Math.max(66px, exl.preferred-width + 65px);
+                    border-radius: 15px;
+                    background: exh.has-hover && !root.ext-busy ? Tokens.ind : Tokens.ind-soft;
+                    border-width: 1px;
+                    border-color: Tokens.ind;
+                    exh := TouchArea { mouse-cursor: pointer; enabled: !root.ext-busy; clicked => { root.ext-get(); } }
+                    HorizontalLayout {
+                        alignment: center;
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        VerticalLayout { alignment: center; Ico { d: Icons.download; sz: 14px; tint: Tokens.ind-text; } }
+                        VerticalLayout { alignment: center; exl := Text { text: root.ext-busy ? "Downloading..." : root.ext-upd-text; color: Tokens.ind-text; font-size: 12px; font-weight: 700; vertical-alignment: center; } }
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 5px;
+                            background: exm.has-hover ? Tokens.ind-soft : transparent;
+                            Ico { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; d: Icons.close; sz: 12px; tint: Tokens.ind-text; }
+                            exm := TouchArea { mouse-cursor: pointer; clicked => { root.ext-later(); } }
+                        }
+                    }
+                }
+
                 // theme: Light / Dark
                 Rectangle {
                     width: 116px;
@@ -2250,6 +2403,8 @@ export component MainWindow inherits Window {
                         }
                     }
                     NavItem { label: "Open .torrent file"; icon: Icons.doc; clicked => { root.grab-torrent-file(); } }
+                    // the extension: where it comes from, and how each browser takes it
+                    NavItem { label: "How to install"; icon: Icons.doc; clicked => { root.install-help(); } }
 
                     // engines
                     VerticalLayout {
@@ -2276,6 +2431,27 @@ export component MainWindow inherits Window {
                         NavItem { label: "Failed"; icon: Icons.checkx; count: "\{root.count-failed}"; active: root.filter == 10; clicked => { root.set-filter(10); } }
                         NavItem { label: "Trash"; icon: Icons.trash; count: "\{root.count-trash}"; active: root.filter == 4; clicked => { root.set-filter(4); } }
 
+                    }
+
+                    // updates: one press asks about the app and the extension together, and both answers stay here
+                    VerticalLayout {
+                        spacing: 1px;
+                        Text { text: "UPDATES"; color: Tokens.muted; font-size: 12px; font-weight: 600; letter-spacing: 0.8px; padding-left: 10px; padding-top: 6px; padding-bottom: 3px; }
+                        NavItem { label: root.chk-busy ? "Checking..." : "Check for updates"; icon: Icons.download; clicked => { root.chk-run(); } }
+                        if root.chk-open : Rectangle {
+                            background: Tokens.subtle;
+                            border-radius: 9px;
+                            border-width: 1px;
+                            border-color: Tokens.brd;
+                            VerticalLayout {
+                                padding: 9px;
+                                spacing: 7px;
+                                Text { text: root.chk-app; color: Tokens.txt; font-size: 11px; font-weight: 500; wrap: word-wrap; }
+                                if root.chk-app-new : GhostBtn { label: "Get the app update"; h: 26px; clicked => { root.upd-install(); } }
+                                if root.chk-ext != "" : Text { text: root.chk-ext; color: Tokens.txt; font-size: 11px; font-weight: 500; wrap: word-wrap; }
+                                if root.chk-ext-new : GhostBtn { label: "Get the extension"; h: 26px; clicked => { root.ext-get(); } }
+                            }
+                        }
                     }
 
                     Rectangle { vertical-stretch: 1; min-height: 0px; }

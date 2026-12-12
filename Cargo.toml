@@ -17,6 +17,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 getrandom = "0.2"
 sha2 = "0.10"
+# reading the extension's own manifest out of the signed xpi (a zip), so the update check names the real version
+flate2 = "1"
 arboard = { version = "3", default-features = false }
 # SVG decoding only: Slint's own "Made with Slint" mark in the About dialog is an SVG
 i-slint-core = { version = "1.8", default-features = false, features = ["svg"] }
