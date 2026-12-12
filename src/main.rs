@@ -724,6 +724,9 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     let torrent = is_torrent(&url);
     let gallery = !torrent && (opts.gallery || is_gallery_site(&url));
     let media = !torrent && !gallery && (opts.force_media || is_media_site(&url));
+    // a video or audio file of its own: the window still says so and still carries the Quality row, because he asked
+    // for it on every video, but there is one file at that address and the row says that instead of pretending
+    let direct = !media && !torrent && !gallery && engine::is_direct_media(&url);
     let locked = media || torrent || gallery;
     u.set_dlg_url(url.clone().into());
     let first_name = if torrent { torrent_name(&url) } else if gallery { gallery_folder(&url) } else if media { String::new() } else { name_from_url(&url) };
@@ -752,7 +755,7 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     // quality: the choice is there for every video from the first moment, before the site is asked and even when it
     // never answers. The saved setting stays first, so nothing changes for someone who never opens the list; a site
     // that can be read replaces this ladder with its own formats a moment later.
-    u.set_dlg_fmt_show(media);
+    u.set_dlg_fmt_show(media || direct);
     u.set_dlg_fmt_sel(0);
     u.set_dlg_fmt_open(false);
     let mut labels = vec![SharedString::from("From Settings")];
@@ -762,9 +765,23 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
             labels.push(SharedString::from(label));
             ids.push(format!("vq:{vq}"));
         }
+    } else if direct {
+        // the same ladder, because he wants the choice on every video, and it does something: the video rungs all
+        // download the one file that address holds, and Audio only takes the sound out of it with ffmpeg
+        for (label, vq) in [("Best available", 0u8), ("1080p", 1), ("720p", 2), ("480p", 3), ("Audio only", 4)] {
+            labels.push(SharedString::from(label));
+            ids.push(format!("vq:{vq}"));
+        }
     }
     u.set_dlg_fmt_list(ModelRc::new(VecModel::from(labels)));
-    u.set_dlg_fmt_note(if media { ("Reading the formats...").to_string() } else { String::new() }.into());
+    let fmt_note = if media {
+        "Reading the formats...".to_string()
+    } else if direct {
+        "This address holds one video file: the video choices download it, Audio only takes its sound out.".to_string()
+    } else {
+        String::new()
+    };
+    u.set_dlg_fmt_note(fmt_note.into());
     *fmts.lock().unwrap() = ids;
     u.set_dlg_open(true);
     bring_front(&u);

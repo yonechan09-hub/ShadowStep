@@ -1578,6 +1578,8 @@ impl Manager {
             it.waiting.store(false, Relaxed);
             let r = if it.ctl.load(Relaxed) != RUN {
                 Err(anyhow::anyhow!("stopped"))
+            } else if it.vq.load(Relaxed) == 4 && is_direct_media(&it.url) {
+                m.run_audio_only(&it).await
             } else if it.sniff.load(Relaxed) {
                 m.run_sniffed(&it).await
             } else if it.torrent {
@@ -2843,6 +2845,17 @@ pub fn gallery_folder(u: &str) -> String {
 }
 
 /// True when the link ends in a typical file extension (rar, zip, mp4, part001 ...).
+/// The address is a video or audio file itself, not a page: there is one file behind it and nothing to choose.
+pub fn is_direct_media(u: &str) -> bool {
+    let path = u.split(['?', '#']).next().unwrap_or("");
+    let last = path.rsplit('/').next().unwrap_or("");
+    let Some((_, ext)) = last.rsplit_once('.') else { return false };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp4" | "m4v" | "webm" | "mkv" | "mov" | "avi" | "mp3" | "m4a" | "aac" | "ogg" | "flac" | "wav" | "opus"
+    )
+}
+
 pub fn looks_like_file(u: &str) -> bool {
     let path = u.split(['?', '#']).next().unwrap_or("");
     let last = path.rsplit('/').next().unwrap_or("");
@@ -3145,6 +3158,55 @@ impl Manager {
                 }
             }
         }
+    }
+
+    /// A video file asked for as audio only: the file is fetched, its sound is taken out with ffmpeg, and the video is
+    /// removed. A file that ffmpeg cannot read stays as it is, and the row says so rather than pretending.
+    async fn run_audio_only(&self, it: &Arc<Item>) -> Result<()> {
+        it.hold_done.store(true, Relaxed); // the download landing is not the job landing
+        let r = self.audio_only_inner(it).await;
+        it.hold_done.store(false, Relaxed);
+        r
+    }
+
+    async fn audio_only_inner(&self, it: &Arc<Item>) -> Result<()> {
+        self.run(it).await?;
+        let src = it.path();
+        let stem = match src.file_stem() {
+            Some(s) => s.to_string_lossy().into_owned(),
+            None => "audio".to_string(),
+        };
+        let out = it.dir.join(format!("{stem}.m4a"));
+        if !self.ensure_ffmpeg(it).await? {
+            bail!("this file was downloaded, but ffmpeg is missing, so its sound could not be taken out");
+        }
+        let ff = self.tools.join("ffmpeg.exe");
+        let mut cmd = tokio::process::Command::new(&ff);
+        cmd.arg("-y")
+            .arg("-i")
+            .arg(&src)
+            .arg("-vn")
+            .arg("-c:a")
+            .arg("copy")
+            .arg(&out)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let res = cmd.output().await?;
+        if !res.status.success() || !out.exists() {
+            let err = decode_helper_bytes(&res.stderr);
+            let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ffmpeg failed").trim().to_string();
+            bail!("the file was downloaded but its sound could not be taken out ({}); it is kept as it is", last);
+        }
+        let _ = tokio::fs::remove_file(&src).await;
+        *it.name.lock().unwrap() = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(stem);
+        let sz = tokio::fs::metadata(&out).await.map(|m| m.len()).unwrap_or(0);
+        it.size.store(sz, Relaxed);
+        it.done.store(sz, Relaxed);
+        it.mark_completed();
+        Ok(())
     }
 
     /// A download whose address the page itself used (a feed preview, where the element plays from a blob: and the
