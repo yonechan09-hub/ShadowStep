@@ -14,10 +14,13 @@ async function check(port, token) {
 }
 
 (async () => {
-  const c = await api.storage.local.get({ port: 6819, token: "", enabled: true, shiftBypass: true });
+  const c = await api.storage.local.get({ port: 6819, token: "", enabled: true, shiftBypass: true, vq: 0 });
   $("token").value = c.token; $("port").value = c.port; $("enabled").checked = c.enabled;
   $("shiftb").checked = c.shiftBypass !== false;
   $("shiftb").onchange = () => api.storage.local.set({ shiftBypass: $("shiftb").checked });
+  // the choice for videos sent from this browser: remembered, so pressing the pill never asks again
+  $("qvq").value = String(c.vq == null ? 0 : c.vq);
+  $("qvq").onchange = () => api.storage.local.set({ vq: Number($("qvq").value) || 0 });
   check(c.port, c.token);
   $("save").onclick = async () => {
     const v = { port: Number($("port").value) || 6819, token: $("token").value.trim(), enabled: $("enabled").checked };

@@ -1,6 +1,6 @@
 // ShadowStep browser extension (Chrome / Brave / Edge / Firefox)
 const api = globalThis.browser ?? globalThis.chrome;
-const DEFAULTS = { port: 6819, token: "", enabled: true, shiftBypass: true, pausedHosts: [] };
+const DEFAULTS = { port: 6819, token: "", enabled: true, shiftBypass: true, pausedHosts: [], vq: 0 };
 const handled = new Set();
 
 // --- Firefox: stop the request at the network layer, so Firefox never starts its own download ---
@@ -284,7 +284,7 @@ function sniffedCandidates(tabId) {
 
 // Nothing the page exposes can be downloaded here, so the request the page made is the only route. Returns true when
 // the app took it.
-async function offerSniffed(c, tab, page) {
+async function offerSniffed(c, tab, page, vq) {
   try {
     if (!tab || tab.id == null || tab.id < 0) return false;
     await loadTab(tab.id); // Chrome may have woken from sleep with an empty map
@@ -292,6 +292,7 @@ async function offerSniffed(c, tab, page) {
     const cand = b.v || b.m;
     if (!cand) return false;
     const r = await call(c, "/sniff", {
+      vq: typeof vq === "number" ? vq : undefined,
       url: cand.url,
       audio: cand.kind === "video" && b.a && b.a.url !== cand.url ? b.a.url : "",
       alt: b.alt ? b.alt.url : "",
@@ -672,13 +673,14 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     return badge(r && r.ok ? "OK" : "!");
   }
   const t = sendTarget(info, tab);
+  const pick = Number(c.vq) || 0;
   if (t.sniff) {
-    if (await offerSniffed(c, tab, t.page)) return badge("OK");
-    if (t.fallback) return badge((await pickAndSend(c, t.fallback)) ? "OK" : "!");
+    if (await offerSniffed(c, tab, t.page, pick)) return badge("OK");
+    if (t.fallback) return badge((await pickAndSend(c, Object.assign({ vq: pick }, t.fallback))) ? "OK" : "!");
     const shown = await say(tab, OPEN_FIRST); // nothing was recorded: say what to do instead of failing silently
     return badge(shown ? "" : "!");
   }
-  const ok = await pickAndSend(c, { url: t.url, page: t.page, video: t.video, src: t.src });
+  const ok = await pickAndSend(c, { url: t.url, page: t.page, video: t.video, src: t.src, vq: pick });
   badge(ok ? "OK" : "!");
 });
 
@@ -732,6 +734,9 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     const c = await cfg();
     if (!c.token) return sendResponse({ ok: false, why: "no-token" });
+    // the choice made in the popup travels with every grab the page itself does not speak for; the app honours it
+    // through the page and says so when it cannot
+    const pick = msg.vq === undefined || msg.vq === null ? Number(c.vq) || 0 : cleanVq(msg.vq);
     if (msg.type === "magnet") {
       const r = await call(c, "/add", { url: msg.url, referer: "", cookie: "", filename: "" });
       return sendResponse({ ok: !!(r && r.ok) });
@@ -747,15 +752,15 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (bareOrigin(page)) {
         // sniffer first (Chrome exposes a plain https CDN address where Firefox shows blob:), then the element's real
         // http(s) address, then ask the person to open the video first. Never the bare page as the link.
-        if (await offerSniffed(c, sender.tab, page)) return sendResponse({ ok: true });
+        if (await offerSniffed(c, sender.tab, page, pick)) return sendResponse({ ok: true });
         if (/^https?:/i.test(msg.src || "")) {
-          const ok = await pickAndSend(c, { url: msg.src, page, vq: cleanVq(msg.vq) });
+          const ok = await pickAndSend(c, { url: msg.src, page, vq: pick });
           return sendResponse({ ok });
         }
         return sendResponse({ ok: false, why: "open-first" });
       }
       // the page decides, not the video's own address (YouTube plays from blob: streams)
-      const ok = await pickAndSend(c, { url: "", page, vq: cleanVq(msg.vq) });
+      const ok = await pickAndSend(c, { url: "", page, vq: pick });
       return sendResponse({ ok });
     }
     if (msg.type === "media") {
