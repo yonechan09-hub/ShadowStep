@@ -19,7 +19,7 @@ Take the newest file from [Releases](../../releases).
 - `ShadowStep-portable-win64.zip` - unzip anywhere and run `shadowstep.exe`. Nothing is installed.
 - `ShadowStep-setup-win64.exe` - a normal per-user installer: Start menu entry, optional desktop shortcut, uninstaller.
 
-Neither one carries the browser extension: it is the signed build from the store, and the app adds it for you (press **How to install** in the app, or the box at the end of the installer).
+Both carry the browser extension in an `extension` folder. Firefox adds the signed store build in one press (**Extension installation** in the app, or the box at the end of the installer); Chrome loads that folder once, and the same window gives the steps.
 
 ## Features
 
@@ -61,7 +61,12 @@ Right-click any download for pause, speed limit, schedule and "delete with files
 3. Click the ShadowStep button, paste the token from the tray menu ("Copy browser-extension token") and press Save.
 
 **Chrome / Brave / Edge**
-There is no Chrome build to install. ShadowStep used to ship a hand-placed copy of the extension in its own folder; that copy is gone, and nothing on disk carries a Chrome extension any more. Chrome would need a signed listing of its own, and there is none.
+The Chrome build ships with ShadowStep, in the `extension\chrome` folder next to the program. Chrome takes it as an unpacked folder, once:
+1. Open `chrome://extensions` and turn on Developer mode.
+2. Press "Load unpacked" and choose that folder (**Extension installation** in the app opens it for you).
+3. Paste the token from the tray menu ("Copy browser-extension token") into the popup and press Save.
+
+It is not in the Chrome Web Store, so Chrome shows a "Disable developer mode extensions" prompt when it starts; that is normal for an unpacked extension, and keeping developer mode on keeps it loaded.
 
 **Running the Firefox extension unsigned** (developers, or a browser that allows it). This one does not survive a restart:
 1. Use Firefox ESR, Developer Edition or Nightly, and set `xpinstall.signatures.required` to `false` in `about:config`.

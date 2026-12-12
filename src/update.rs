@@ -75,6 +75,7 @@ pub struct State {
     pub ext_busy: AtomicBool,        // the extension is being fetched
     pub ext_dismissed: AtomicBool,   // the extension notice was closed this run
     pub ext_note: Mutex<String>,     // where the downloaded extension went, for the line in Settings
+    pub ext_started: Mutex<Option<std::time::Instant>>, // when the extension fetch began
     pub checking: AtomicBool,        // a manual "Check for updates" press is running
     pub report: Mutex<Report>,       // what that press found
 }
@@ -96,6 +97,7 @@ impl Default for State {
             ext_busy: AtomicBool::new(false),
             ext_dismissed: AtomicBool::new(false),
             ext_note: Mutex::new(String::new()),
+            ext_started: Mutex::new(None),
             checking: AtomicBool::new(false),
             report: Mutex::new(Report::default()),
         }
@@ -261,6 +263,7 @@ fn parse(body: &str) -> Option<Info> {
 fn client(secs: u64) -> Option<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(secs))
+        .connect_timeout(Duration::from_secs(10))
         .user_agent(UA)
         .build()
         .ok()
@@ -561,16 +564,48 @@ pub fn get_ext(dir: PathBuf, st: Arc<State>) {
     if st.ext_busy.swap(true, Ordering::Relaxed) {
         return;
     }
+    if let Ok(mut g) = st.ext_started.lock() {
+        *g = Some(std::time::Instant::now());
+    }
     std::thread::spawn(move || {
-        let msg = match get_ext_now(&dir, &st) {
-            Ok(m) => m,
-            Err(e) => format!("The extension did not download: {}.", e),
+        // whatever happens inside, the line ends up saying something: a panic is not allowed to leave the button
+        // sitting on "Downloading..." with nothing behind it
+        let msg = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| get_ext_now(&dir, &st))) {
+            Ok(Ok(m)) => m,
+            Ok(Err(e)) => format!("The extension did not download: {}.", e),
+            Err(_) => "The extension did not download: something went wrong inside the app. Press it again to retry."
+                .to_string(),
         };
         if let Ok(mut g) = st.ext_note.lock() {
             *g = msg;
         }
+        if let Ok(mut g) = st.ext_started.lock() {
+            *g = None;
+        }
         st.ext_busy.store(false, Ordering::Relaxed);
     });
+}
+
+/// A last guard for the UI: a fetch that has run longer than any honest download needs ends in a sentence instead of a
+/// spinner, and the flag is cleared so the button works again.
+pub fn ext_watchdog(st: &Arc<State>) -> Option<String> {
+    if !st.ext_busy.load(Ordering::Relaxed) {
+        return None;
+    }
+    let started = st.ext_started.lock().ok().and_then(|g| *g);
+    let Some(t) = started else { return None };
+    if t.elapsed() < Duration::from_secs(90) {
+        return None;
+    }
+    if let Ok(mut g) = st.ext_started.lock() {
+        *g = None;
+    }
+    st.ext_busy.store(false, Ordering::Relaxed);
+    let line = "The extension did not download: it took too long. Press it again to retry.".to_string();
+    if let Ok(mut g) = st.ext_note.lock() {
+        *g = line.clone();
+    }
+    Some(line)
 }
 
 /// The installer download. It reports how far it has got, and it gives up rather than sitting there: the whole request

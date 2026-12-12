@@ -1147,6 +1147,14 @@ fn open_help(ctx: &Ctx) -> Option<InstallHelpWindow> {
     let w = InstallHelpWindow::new().ok()?;
     w.set_accent_kind(ctx.accent.get());
     w.set_dark_mode(ctx.dark.get());
+    // the Chrome build ships next to the program (the installer and the portable zip both carry extension\chrome)
+    let chrome = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.join("extension").join("chrome")))
+        .filter(|p| p.is_dir())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    w.set_chrome_path(chrome.clone().into());
     {
         let ww = w.as_weak();
         w.on_close_window(move || {
@@ -1157,10 +1165,25 @@ fn open_help(ctx: &Ctx) -> Option<InstallHelpWindow> {
     }
     {
         let ww = w.as_weak();
-        w.on_open_chrome_page(move || {
-            let line = open_chrome_page();
+        let p = std::path::PathBuf::from(chrome.clone());
+        w.on_open_chrome_folder(move || {
+            let line = if p.is_dir() {
+                open_folder(&p);
+                "Opened the folder.".to_string()
+            } else {
+                "This install has no extension folder next to the program.".to_string()
+            };
             if let Some(w) = ww.upgrade() {
                 w.set_chrome_line(line.into());
+            }
+        });
+    }
+    {
+        let ww = w.as_weak();
+        w.on_copy_chrome_url(move || {
+            copy_to_clipboard("chrome://extensions");
+            if let Some(w) = ww.upgrade() {
+                w.set_copy_line("Copied".into());
             }
         });
     }
@@ -1177,46 +1200,7 @@ fn open_help(ctx: &Ctx) -> Option<InstallHelpWindow> {
             std::thread::spawn(move || update::get_ext(d, st));
         });
     }
-    {
-        // the line under the button follows the real outcome, and the button leaves "Downloading..." either way
-        let ww = w.as_weak();
-        let st = ctx.upd.clone();
-        slint::Timer::default().start(slint::TimerMode::Repeated, Duration::from_millis(400), move || {
-            let Some(w) = ww.upgrade() else { return };
-            if w.get_busy() && !st.ext_busy.load(Relaxed) {
-                w.set_busy(false);
-            }
-            let n = st.ext_note.lock().map(|g| g.clone()).unwrap_or_default();
-            if !n.is_empty() && n != w.get_ext_line().to_string() {
-                w.set_ext_line(n.into());
-            }
-        });
-    }
     Some(w)
-}
-
-/// Open a chrome:// page. Only a Chromium browser can show it, and only by being started with it, so the known
-/// installs are tried in order and the address goes to the clipboard when there is none. The answer is the line the
-/// window shows, so a press always ends in something that happened.
-fn open_chrome_page() -> String {
-    let mut cands: Vec<std::path::PathBuf> = Vec::new();
-    for k in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
-        if let Ok(base) = std::env::var(k) {
-            let b = std::path::PathBuf::from(base);
-            cands.push(b.join("Google").join("Chrome").join("Application").join("chrome.exe"));
-            cands.push(b.join("Microsoft").join("Edge").join("Application").join("msedge.exe"));
-            cands.push(b.join("BraveSoftware").join("Brave-Browser").join("Application").join("brave.exe"));
-        }
-    }
-    for c in cands {
-        if c.is_file() {
-            let mut cmd = std::process::Command::new(&c);
-            let _ = hidden(&mut cmd).arg("chrome://extensions").spawn();
-            return "Opened the extensions page.".to_string();
-        }
-    }
-    copy_to_clipboard("chrome://extensions");
-    "No Chrome, Edge or Brave was found, so the address was copied. Paste it in the address bar.".to_string()
 }
 
 fn open_notes(info: &update::Info, accent: i32, dark: bool, appdata: &Path, st: &Arc<update::State>) -> Option<UpdateNotesWindow> {
@@ -1249,35 +1233,9 @@ fn open_notes(info: &update::Info, accent: i32, dark: bool, appdata: &Path, st: 
         });
     }
     {
-        // the window follows the download: how far it has got while it runs, and what went wrong when it stops. The
-        // button never stays on "Downloading..." without a reason on screen.
-        let ww = w.as_weak();
-        let st = st.clone();
-        slint::Timer::default().start(
-            slint::TimerMode::Repeated,
-            Duration::from_millis(400),
-            move || {
-                let busy = st.busy.load(Relaxed);
-                let (done, total) = st.progress.lock().map(|g| *g).unwrap_or((0, 0));
-                let err = st.error.lock().map(|g| g.clone()).unwrap_or_default();
-                let Some(w) = ww.upgrade() else { return };
-                if w.get_busy() && !busy {
-                    w.set_busy(false);
-                }
-                let status = if busy {
-                    if total > 0 {
-                        format!("Downloading: {:.1} MB of {:.1} MB", done as f64 / 1_048_576.0, total as f64 / 1_048_576.0)
-                    } else {
-                        "Downloading...".to_string()
-                    }
-                } else {
-                    err
-                };
-                if w.get_status() != status {
-                    w.set_status(status.into());
-                }
-            },
-        );
+        // Both windows are driven from the app's own timer instead (see the poll loop): a Timer made here is a
+        // temporary, and a dropped Slint timer stops, so nothing it was asked to do ever ran. That is why a window
+        // could sit on "Downloading..." for the rest of the run with no progress and no reason.
     }
     w.show().ok()?;
     Some(w)
@@ -2821,6 +2779,50 @@ fn main() -> anyhow::Result<()> {
                         w.set_chk_ext_new(!r.ext_new.is_empty());
                     }
                     w.set_chk_open(true);
+                }
+            }
+            // The two separate windows follow their own download from here. A Slint timer created inside a callback is
+            // dropped as soon as the callback returns, and a dropped timer stops, so this is the only place that can
+            // keep them honest: the button leaves "Downloading...", the line reports progress, and a stop always ends
+            // in a sentence.
+            update::ext_watchdog(&ctx.upd);
+            if let Some(h) = ctx.help.borrow().as_ref() {
+                let busy = ctx.upd.ext_busy.load(Relaxed);
+                if h.get_busy() && !busy {
+                    h.set_busy(false);
+                }
+                let line = if busy {
+                    let (got, total) = ctx.upd.progress.lock().map(|g| *g).unwrap_or((0, 0));
+                    if total > 0 {
+                        format!("Downloading the extension... {} KB of {} KB", got / 1024, total / 1024)
+                    } else {
+                        "Downloading the extension...".to_string()
+                    }
+                } else {
+                    ctx.upd.ext_note.lock().map(|g| g.clone()).unwrap_or_default()
+                };
+                if !line.is_empty() && line != h.get_ext_line().to_string() {
+                    h.set_ext_line(line.into());
+                }
+            }
+            if let Some(nw) = ctx.notes.borrow().as_ref() {
+                let busy = ctx.upd.busy.load(Relaxed);
+                let (done, total) = ctx.upd.progress.lock().map(|g| *g).unwrap_or((0, 0));
+                let err = ctx.upd.error.lock().map(|g| g.clone()).unwrap_or_default();
+                if nw.get_busy() && !busy {
+                    nw.set_busy(false);
+                }
+                let status = if busy {
+                    if total > 0 {
+                        format!("Downloading: {:.1} MB of {:.1} MB", done as f64 / 1_048_576.0, total as f64 / 1_048_576.0)
+                    } else {
+                        "Downloading...".to_string()
+                    }
+                } else {
+                    err
+                };
+                if nw.get_status() != status {
+                    nw.set_status(status.into());
                 }
             }
             // the update check can land after the window opened: show the bar when it does

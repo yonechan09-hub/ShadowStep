@@ -1556,10 +1556,13 @@ export component InstallHelpWindow inherits Window {
     in-out property <bool> dark-mode <=> Tokens.dark;
     in-out property <bool> busy: false;
     in property <string> ext-line: "Press it and Firefox asks you to add it.";
-    in property <string> chrome-line: "Opens the extensions page in Chrome, Edge or Brave.";
+    in property <string> chrome-path; // the folder this install carries the Chrome build in
+    in property <string> chrome-line: "Opens that folder in Explorer.";
+    in property <string> copy-line: "Copy the address";
     callback close-window();
     callback get-extension();
-    callback open-chrome-page();
+    callback open-chrome-folder();
+    callback copy-chrome-url();
     title: "How to install the extension";
     icon: @image-url("../assets/logo.png");
     always-on-top: true;
@@ -1593,7 +1596,7 @@ export component InstallHelpWindow inherits Window {
                 alignment: center;
                 spacing: 2px;
                 Text { text: "How to install the extension"; color: Tokens.txt; font-size: 15px; font-weight: 700; overflow: elide; }
-                Text { text: "The extension comes signed from the store. Chrome has none."; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
+                Text { text: "Firefox adds it in one press. Chrome loads the folder it ships in."; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
             }
             VerticalLayout { alignment: center; IconBtn { d: Icons.close; clicked => { root.close-window(); } } }
         }
@@ -1636,13 +1639,21 @@ export component InstallHelpWindow inherits Window {
                         padding: 14px;
                         spacing: 9px;
                         Text { text: "Chrome"; color: Tokens.txt; font-size: 13px; font-weight: 700; }
-                        Text { text: "Chrome only adds extensions from its own store, and this one has no listing there. A program outside the browser cannot install one, so this button cannot add anything: it opens the extensions page, which is all that is allowed."; color: Tokens.txt2; font-size: 12px; font-weight: 500; wrap: word-wrap; }
+                        Text { text: "The Chrome build is in this folder. Chrome takes it as an unpacked folder, once:"; color: Tokens.txt2; font-size: 12px; font-weight: 500; wrap: word-wrap; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "1. Open chrome://extensions"; color: Tokens.txt; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+                            GhostBtn { label: root.copy-line; h: 26px; clicked => { root.copy-chrome-url(); } }
+                        }
+                        Text { text: "2. Turn on Developer mode, top right."; color: Tokens.txt; font-size: 12px; font-weight: 500; wrap: word-wrap; }
+                        Text { text: "3. Press Load unpacked and choose the folder below."; color: Tokens.txt; font-size: 12px; font-weight: 500; wrap: word-wrap; }
+                        Text { text: root.chrome-path; width: 500px; color: Tokens.txt2; font-size: 11.5px; font-weight: 500; overflow: elide; }
                         HorizontalLayout {
                             spacing: 10px;
-                            GhostBtn { label: "Open the extensions page"; h: 28px; clicked => { root.open-chrome-page(); } }
+                            GhostBtn { label: "Open the folder"; h: 28px; enabled: root.chrome-path != ""; clicked => { root.open-chrome-folder(); } }
                         }
                         Text { text: root.chrome-line; width: 500px; color: Tokens.muted; font-size: 11px; font-weight: 500; wrap: word-wrap; }
-                        Text { text: "No Chrome build ships with ShadowStep any more, so the page will show nothing to load. It appears there once a signed Chrome listing exists."; color: Tokens.muted; font-size: 11px; font-weight: 500; wrap: word-wrap; }
+                        Text { text: "It is not in the Chrome Web Store, so Chrome warns about developer extensions when it starts; that is normal for an unpacked one. This copy has not been tried in Chrome yet."; color: Tokens.muted; font-size: 11px; font-weight: 500; wrap: word-wrap; }
                     }
                 }
             }
