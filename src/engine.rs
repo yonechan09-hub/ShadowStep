@@ -47,6 +47,8 @@ pub struct AddOpts {
     pub vq: Option<u8>,    // video: quality chosen for this one download (0 best, 1 = 1080p, 2 = 720p, 3 = 480p, 4 = audio only); None = the saved setting
     pub fmt: String,       // video: the exact format picked for this download as "id|label"; empty = the saved quality setting
     pub src: String,       // video: the media element's own address, tried as a plain download if the tool cannot read the page
+    pub audio: String,     // sniffed: the audio track's own address, joined to the video by ffmpeg
+    pub alt: String,       // sniffed: the next freshest address for the same video, one retry when a signed one expires
 }
 
 /// One entry of a quality list: the yt-dlp selector, and what the user reads next to it.
@@ -108,6 +110,10 @@ pub struct Item {
     note: Mutex<String>, // what a helper tool is doing right now ("Reading video info"): shown while it runs,
                          // cleared when the run ends, and never stored as the name
     src_fallback: Mutex<String>, // video: the element's own address, for the plain download that follows a tool failure
+    audio: Mutex<String>, // sniffed: the audio track's own address, joined to the video by ffmpeg
+    alt: Mutex<String>,   // sniffed: the next freshest address for the same video, the one retry
+    pub sniff: AtomicBool, // true = the address is one the page itself requested, so nothing else identifies the file
+    hold_done: AtomicBool, // one step of a longer job: finishing it must not read as the whole download finishing
 }
 
 #[derive(Clone)]
@@ -170,6 +176,10 @@ impl Item {
             fmt: Mutex::new((String::new(), String::new())),
             note: Mutex::new(String::new()),
             src_fallback: Mutex::new(String::new()),
+            audio: Mutex::new(String::new()),
+            alt: Mutex::new(String::new()),
+            sniff: AtomicBool::new(false),
+            hold_done: AtomicBool::new(false),
         })
     }
     /// What the helper tool is doing right now, empty when nothing is: a running item's state, never its name.
@@ -1515,6 +1525,13 @@ impl Manager {
             *it.src_fallback.lock().unwrap() = opts.src.clone();
         }
         it.vq.store(opts.vq.filter(|q| *q <= 4).unwrap_or(255), Relaxed);
+        // the address came from the page's own request: nothing in the page names this file, so it is downloaded as it
+        // is, with one retry on the next freshest address and, when it came with one, its audio track joined on.
+        if !opts.audio.trim().is_empty() || !opts.alt.trim().is_empty() {
+            it.sniff.store(true, Relaxed);
+            *it.audio.lock().unwrap() = opts.audio.clone();
+            *it.alt.lock().unwrap() = opts.alt.clone();
+        }
         self.items.lock().unwrap().push(it.clone());
         if start {
             self.start(&it);
@@ -1560,6 +1577,8 @@ impl Manager {
             it.waiting.store(false, Relaxed);
             let r = if it.ctl.load(Relaxed) != RUN {
                 Err(anyhow::anyhow!("stopped"))
+            } else if it.sniff.load(Relaxed) {
+                m.run_sniffed(&it).await
             } else if it.torrent {
                 m.run_torrent(&it).await
             } else if it.gallery {
@@ -1980,7 +1999,9 @@ impl Manager {
         let sz = fs::metadata(&final_path).map(|m| m.len()).unwrap_or(total);
         it.size.store(sz, Relaxed);
         it.done.store(sz, Relaxed);
-        it.mark_completed();
+        if !it.hold_done.load(Relaxed) {
+            it.mark_completed(); // a track of a sniffed pair holds this until the merge is done
+        }
         let _ = tokio::fs::remove_dir_all(&tdir).await;
         Ok(())
     }
@@ -2131,6 +2152,9 @@ fn fmt_choices(j: &serde_json::Value) -> Vec<FmtChoice> {
 
 /// Not a failure: the address answered with a page, so the video tool gets a turn before the page is saved.
 const PAGE_ERR: &str = "shadowstep: the link answered with a page, not a file";
+
+/// The video of a sniffed pair landed and its audio track did not: a silent file must never read as a success.
+const AUDIO_FAILED: &str = "the video downloaded but its audio track did not, so the file would have been silent";
 
 fn is_page_err(e: &anyhow::Error) -> bool {
     e.to_string() == PAGE_ERR
@@ -3117,6 +3141,134 @@ impl Manager {
                 }
             }
         }
+    }
+
+    /// A download whose address the page itself used (a feed preview, where the element plays from a blob: and the
+    /// page address is only the site). The addresses are signed and expire, so the freshest one is tried and then the
+    /// next one, once, and a failure says which attempt failed and why.
+    async fn run_sniffed(&self, it: &Arc<Item>) -> Result<()> {
+        let first = it.link();
+        let alt = it.alt.lock().unwrap().clone();
+        let audio = it.audio.lock().unwrap().clone();
+        if first.is_empty() {
+            bail!("no video address was recorded for that page");
+        }
+        let mut tries: Vec<(String, &str)> = vec![(first.clone(), "the address the page played")];
+        if !alt.trim().is_empty() && alt != first {
+            tries.push((alt, "the next address recorded for that page"));
+        }
+        let mut said: Vec<String> = Vec::new();
+        for (url, what) in tries {
+            self.set_link(it, &url);
+            match self.fetch_sniffed(it, &audio).await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    if e.to_string().starts_with(AUDIO_FAILED) {
+                        it.cookie.lock().unwrap().clear();
+                        let _ = tokio::fs::remove_dir_all(self.item_tdir(it)).await;
+                        *it.name.lock().unwrap() = sniffed_name(&it.url, false); // the row names the video it tried
+                        return Err(e); // the audio track is the failure: another video address cannot fix it
+                    }
+                    said.push(format!("{} did not download ({})", what, e));
+                    let _ = tokio::fs::remove_dir_all(self.item_tdir(it)).await;
+                    it.size.store(0, Relaxed);
+                    it.done.store(0, Relaxed);
+                }
+            }
+        }
+        it.cookie.lock().unwrap().clear(); // the cookies live for these attempts only
+        *it.name.lock().unwrap() = sniffed_name(&it.url, false); // the row names the video it tried, not a part file
+        bail!("{}", said.join("; "))
+    }
+
+    /// The video track, then the audio track when the page played them apart, then the two joined by ffmpeg.
+    async fn fetch_sniffed(&self, it: &Arc<Item>, audio: &str) -> Result<()> {
+        it.hold_done.store(true, Relaxed); // a track landing is not the download landing
+        let r = self.fetch_sniffed_inner(it, audio).await;
+        it.hold_done.store(false, Relaxed);
+        r
+    }
+
+    async fn fetch_sniffed_inner(&self, it: &Arc<Item>, audio: &str) -> Result<()> {
+        // the video track under a name of its own: the row's real name is decided once the merge is done
+        *it.name.lock().unwrap() = "video part.mp4".to_string();
+        self.run(it).await?;
+        let vpath = it.path();
+        if audio.trim().is_empty() {
+            return self.finish_sniffed(it, &vpath, None).await;
+        }
+        let page_link = it.link();
+        *it.name.lock().unwrap() = "audio part.m4a".to_string();
+        self.set_link(it, audio);
+        let r = self.run(it).await;
+        it.cookie.lock().unwrap().clear();
+        let apath = it.path();
+        self.set_link(it, &page_link);
+        if let Err(e) = r {
+            // the video is on disk and the audio is not: a silent file is not a download, and the address that failed
+            // is the audio one, so there is nothing to gain from retrying the video address
+            let _ = tokio::fs::remove_file(&vpath).await;
+            bail!("{} ({})", AUDIO_FAILED, e);
+        }
+        self.finish_sniffed(it, &vpath, Some(&apath)).await
+    }
+
+    /// The result of a sniffed download: the video as it is, or the two tracks joined. Nothing reads as done until the
+    /// file the row points at is the file that exists.
+    async fn finish_sniffed(&self, it: &Arc<Item>, vpath: &Path, apath: Option<&Path>) -> Result<()> {
+        let name = sniffed_name(&it.link(), apath.is_some()); // the address that worked, not the one that failed
+        let to = it.dir.join(&name);
+        match apath {
+            None => {
+                if vpath != to {
+                    tokio::fs::rename(vpath, &to).await?;
+                }
+            }
+            Some(a) => {
+                if !self.ensure_ffmpeg(it).await? {
+                    bail!("the video and its audio track were both downloaded, but ffmpeg is missing, so they could not be joined");
+                }
+                let ff = self.tools.join("ffmpeg.exe");
+                let mut cmd = tokio::process::Command::new(&ff);
+                cmd.arg("-y")
+                    .arg("-i")
+                    .arg(vpath)
+                    .arg("-i")
+                    .arg(a)
+                    .arg("-map")
+                    .arg("0:v:0")
+                    .arg("-map")
+                    .arg("1:a:0")
+                    .arg("-c")
+                    .arg("copy")
+                    .arg("-movflags")
+                    .arg("+faststart")
+                    .arg(&to)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::piped());
+                #[cfg(windows)]
+                cmd.creation_flags(0x0800_0000);
+                let out = cmd.output().await?;
+                if !out.status.success() {
+                    let err = decode_helper_bytes(&out.stderr);
+                    let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ffmpeg failed").trim().to_string();
+                    bail!(
+                        "the two tracks were downloaded but could not be joined ({}); they are in {}",
+                        last,
+                        it.dir.to_string_lossy()
+                    );
+                }
+                let _ = tokio::fs::remove_file(vpath).await;
+                let _ = tokio::fs::remove_file(a).await;
+            }
+        }
+        *it.name.lock().unwrap() = name;
+        let sz = tokio::fs::metadata(it.path()).await.map(|m| m.len()).unwrap_or(0);
+        it.size.store(sz, Relaxed);
+        it.done.store(sz, Relaxed);
+        it.mark_completed();
+        Ok(())
     }
 
     async fn run_gallery(&self, it: &Arc<Item>) -> Result<()> {
@@ -4254,6 +4406,24 @@ fn sanitize(n: &str) -> String {
         .collect();
     let cleaned = cleaned.trim().trim_matches('.').trim().to_string();
     cleaned.chars().take(150).collect()
+}
+
+/// The name a sniffed download lands under: the address's own name, always a video file, and the join of two tracks
+/// is an mp4 whatever the two parts were called.
+fn sniffed_name(url: &str, merged: bool) -> String {
+    let n = name_from_url(url);
+    let base = if n.is_empty() { "video".to_string() } else { n };
+    let stem = match base.rsplit_once('.') {
+        Some((s, e)) if !e.is_empty() && e.chars().count() <= 4 && e.chars().all(|c| c.is_ascii_alphanumeric()) => s.to_string(),
+        _ => base.clone(),
+    };
+    if merged {
+        format!("{stem}.mp4")
+    } else if stem == base {
+        format!("{base}.mp4")
+    } else {
+        base
+    }
 }
 
 pub fn name_from_url(u: &str) -> String {

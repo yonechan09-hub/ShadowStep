@@ -25,6 +25,19 @@ struct AddReq {
     src: String, // video: the media element's own address, tried as a plain download when the video tool cannot read the page
 }
 
+#[derive(Deserialize)]
+struct SniffReq {
+    url: String,
+    #[serde(default)]
+    audio: String, // the audio track the page played apart from the video, joined by ffmpeg
+    #[serde(default)]
+    alt: String, // the next freshest address for the same video: one retry when a signed one has expired
+    #[serde(default)]
+    referer: String,
+    #[serde(default)]
+    cookie: String,
+}
+
 fn hdr(name: &str, value: &str) -> Option<Header> {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).ok()
 }
@@ -88,7 +101,7 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
             let _ = req.as_reader().take(1 << 20).read_to_string(&mut body);
             match serde_json::from_str::<AddReq>(&body) {
                 Ok(a) if a.url.starts_with("http://") || a.url.starts_with("https://") || a.url.starts_with("magnet:") => {
-                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: a.filename, force_media: false, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: String::new() });
+                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: a.filename, force_media: false, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: String::new(), audio: String::new(), alt: String::new() });
                     let out = match r {
                         Some(id) => format!("{{\"ok\":true,\"id\":{}}}", id),
                         None => r#"{"ok":true,"queued":true}"#.to_string(),
@@ -125,7 +138,25 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
                 Ok(a) if a.url.starts_with("http://") || a.url.starts_with("https://") => {
                     // the cookies travel with this one request: they live in the item's memory only, are never
                     // written to disk, never shown and never logged, and are cleared once the attempt is over
-                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: !a.gallery, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: a.src });
+                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: !a.gallery, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: a.src, audio: String::new(), alt: String::new() });
+                    let out = match r {
+                        Some(id) => format!("{{\"ok\":true,\"id\":{}}}", id),
+                        None => r#"{"ok":true,"queued":true}"#.to_string(),
+                    };
+                    respond(req, 200, &out, cors)
+                }
+                _ => respond(req, 400, r#"{"ok":false,"error":"bad request"}"#, cors),
+            }
+        }
+        (Method::Post, "/sniff") => {
+            let mut body = String::new();
+            let _ = req.as_reader().take(1 << 20).read_to_string(&mut body);
+            match serde_json::from_str::<SniffReq>(&body) {
+                Ok(a) if a.url.starts_with("http://") || a.url.starts_with("https://") => {
+                    // an address the page itself requested, so the cookies go with these requests only: they live in
+                    // the item's memory, are never written to disk, never shown and never logged, and are dropped once
+                    // the attempts are over
+                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: false, gallery: false, src_file: String::new(), vq: None, fmt: String::new(), src: String::new(), audio: a.audio, alt: a.alt });
                     let out = match r {
                         Some(id) => format!("{{\"ok\":true,\"id\":{}}}", id),
                         None => r#"{"ok":true,"queued":true}"#.to_string(),
