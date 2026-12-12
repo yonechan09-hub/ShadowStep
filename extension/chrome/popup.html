@@ -67,6 +67,16 @@
   .sw input:checked::after { left: 14px; }
   .sw b { font-weight: 600; }
 
+  #pauselistwrap { flex-direction: column; gap: 9px; }
+  #pauselist { display: flex; flex-direction: column; gap: 6px; }
+  .prow { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; border-radius: 9px;
+          background: var(--field); border: 1px solid var(--brd); }
+  .prow span { flex: 1; min-width: 0; font: 600 12px "Manrope", system-ui, sans-serif; color: var(--txt);
+               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prow button { height: 24px; padding: 0 9px; border-radius: 12px; font: 700 11px "Manrope", system-ui, sans-serif;
+                 background: transparent; color: var(--txt2); border: 1px solid var(--brd); }
+  .prow button:hover { background: var(--hover); border-color: var(--brd2); color: var(--txt); }
+
   button { height: 34px; border: 0; border-radius: 17px; font: 700 12.5px "Manrope", system-ui, sans-serif;
            cursor: pointer; padding: 0 16px; }
   .primary { background: var(--pri); color: var(--on-pri); }
@@ -110,6 +120,16 @@
     <label class="sw"><input type="checkbox" id="shiftb"><b>Shift+Click = download in the browser</b></label>
     <label class="sw"><input type="checkbox" id="vbtn"><b>Show the button over videos</b></label>
     <label class="sw" id="siterow" style="display:none"><input type="checkbox" id="sitebtn"><b>Show it on <span id="sitename"></span></b></label>
+  </div>
+
+  <div class="card">
+    <div class="cap">This site</div>
+    <label class="sw"><input type="checkbox" id="pausesite"><b>Pause on <span id="pausehost">this site</span></b></label>
+    <div class="hint" style="margin:0">No downloads are taken here and the video button stays away. It applies at once, no reload.</div>
+    <div id="pauselistwrap" style="display:none">
+      <div class="cap">Paused sites</div>
+      <div id="pauselist"></div>
+    </div>
   </div>
 
   <div class="card" id="vqcard" style="display:none">

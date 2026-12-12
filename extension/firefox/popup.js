@@ -68,6 +68,58 @@ loadMedia();
   };
 })();
 
+// Pause on this site: nothing is taken there and the video button stays away. The list is shared with the
+// background and the content script through storage.local, the one storage API Firefox MV2 and Chrome MV3 agree on.
+(async () => {
+  const key = (h) => String(h || "").toLowerCase().replace(/^www\./, "");
+  const listOf = async () => {
+    const s = await api.storage.local.get({ pausedHosts: [] });
+    return Array.isArray(s.pausedHosts) ? s.pausedHosts.map(key).filter(Boolean) : [];
+  };
+  let host = "";
+  try {
+    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    host = key(new URL(tab.url).hostname);
+  } catch (e) {}
+  const covers = (list) => !!host && list.some((s) => host === s || host.endsWith("." + s));
+  const draw = async () => {
+    const hosts = await listOf();
+    $("pausesite").checked = covers(hosts);
+    const list = $("pauselist");
+    list.textContent = "";
+    $("pauselistwrap").style.display = hosts.length ? "flex" : "none";
+    for (const h of hosts) {
+      const row = document.createElement("div");
+      row.className = "prow";
+      const name = document.createElement("span");
+      name.textContent = h;
+      const rm = document.createElement("button");
+      rm.textContent = "Remove";
+      rm.onclick = async () => {
+        const cur = await listOf();
+        await api.storage.local.set({ pausedHosts: cur.filter((x) => x !== h) });
+        draw();
+      };
+      row.appendChild(name);
+      row.appendChild(rm);
+      list.appendChild(row);
+    }
+  };
+  $("pausehost").textContent = host || "this site";
+  if (!host) {
+    $("pausesite").disabled = true;
+  } else {
+    $("pausesite").onchange = async () => {
+      const cur = await listOf();
+      const rest = cur.filter((s) => !(host === s || host.endsWith("." + s)));
+      if ($("pausesite").checked) rest.push(host);
+      await api.storage.local.set({ pausedHosts: rest });
+      draw();
+    };
+  }
+  draw();
+})();
+
 // the button over videos can be dragged; this puts it back in the top-right corner
 $("resetpos").onclick = async () => {
   await api.storage.local.remove("btnPos");

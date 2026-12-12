@@ -3,14 +3,15 @@
   const api = typeof browser !== "undefined" ? browser : chrome;
 
   // popup options: the video button can be switched off everywhere, or only on some sites
-  const cfg = { videoButton: true, hiddenSites: [], btnPos: null }; // btnPos: where the user dragged the button, as fractions of the video (0..1)
+  const cfg = { videoButton: true, hiddenSites: [], btnPos: null, pausedHosts: [] }; // btnPos: where the user dragged the button, as fractions of the video (0..1)
   function loadCfg() {
     try {
       api.storage.local
-        .get({ videoButton: true, hiddenSites: [], btnPos: null })
+        .get({ videoButton: true, hiddenSites: [], btnPos: null, pausedHosts: [] })
         .then((r) => {
           cfg.videoButton = r.videoButton !== false;
           cfg.hiddenSites = Array.isArray(r.hiddenSites) ? r.hiddenSites : [];
+          cfg.pausedHosts = Array.isArray(r.pausedHosts) ? r.pausedHosts : [];
           const bp = r.btnPos;
           cfg.btnPos = bp && typeof bp.fx === "number" && typeof bp.fy === "number" ? bp : null;
         })
@@ -19,8 +20,18 @@
   }
   loadCfg();
   try { api.storage.onChanged.addListener(loadCfg); } catch (e) {}
+  // the whole site is paused in the popup: no button here, whatever the other settings say
+  function hostPaused() {
+    const h = location.hostname.toLowerCase().replace(/^www\./, "");
+    return (cfg.pausedHosts || []).some((k) => {
+      const s = String(k || "").toLowerCase().replace(/^www\./, "");
+      return !!s && (h === s || h.endsWith("." + s));
+    });
+  }
+
   function buttonAllowed() {
     if (!cfg.videoButton) return false;
+    if (hostPaused()) return false;
     const h = location.hostname.replace(/^www\./, "");
     if (!(h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be")) return false; // YouTube only
     return !cfg.hiddenSites.some((s) => h === s || h.endsWith("." + s));
@@ -94,6 +105,16 @@
   let last = 0;
   let dragging = false; // the button is being dragged right now
   let justDragged = false; // the click that ends a drag must not send anything
+  // the site can be paused while the button is on screen: take it away at once instead of waiting for a reload
+  try {
+    api.storage.onChanged.addListener(() => {
+      if (btn && !buttonAllowed()) {
+        btn.style.display = "none";
+        closeMenu();
+      }
+    });
+  } catch (e) {}
+
   const LABEL = "\u2193 ShadowStep";
   const QUALITIES = [["Best", 0], ["1080p", 1], ["720p", 2], ["480p", 3], ["Audio only", 4]];
 

@@ -1,6 +1,6 @@
 // ShadowStep browser extension (Chrome / Brave / Edge / Firefox)
 const api = globalThis.browser ?? globalThis.chrome;
-const DEFAULTS = { port: 6819, token: "", enabled: true, shiftBypass: true };
+const DEFAULTS = { port: 6819, token: "", enabled: true, shiftBypass: true, pausedHosts: [] };
 const handled = new Set();
 
 // --- Firefox: stop the request at the network layer, so Firefox never starts its own download ---
@@ -14,6 +14,21 @@ async function refreshCache() {
 }
 refreshCache();
 try { api.storage.onChanged.addListener(() => refreshCache()); } catch (e) {}
+
+// A site the user paused in the popup: nothing is taken there and the video button never appears. The list is
+// kept in storage.local, which is the same API in Firefox MV2 and Chrome MV3, and read from the copy that is
+// refreshed on every storage change, so the change takes effect on the next request without a page reload.
+function hostKey(h) {
+  return String(h || "").toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+}
+function isPaused(list, ...urls) {
+  const keys = (Array.isArray(list) ? list : []).map(hostKey).filter(Boolean);
+  if (!keys.length) return false;
+  return urls.some((u) => {
+    const h = hostKey(hostOf(u || ""));
+    return !!h && keys.some((k) => h === k || h.endsWith("." + k));
+  });
+}
 
 // Is ShadowStep answering right now? Only then is it safe to cancel a request: if the app is not
 // running the browser must keep the download, so the user never loses a file.
@@ -135,6 +150,7 @@ async function sendTaken(info) {
 function onHeadersReceived(details) {
   try {
     if (!cache.enabled || !cache.token) return {};
+    if (isPaused(cache.pausedHosts, details.originUrl, details.documentUrl, details.url)) return {}; // paused site: Firefox keeps it
     if (!DL_TYPES.has(details.type)) return {};
     if (isOwnUrl(details.url) || isHandedBack(details.url)) return {};
     if (wasTaken(details.url)) return { cancel: true }; // the download event already handed this one over
@@ -262,6 +278,10 @@ async function doIntercept(item) {
   const c = await cfg();
   if (!c.enabled || !c.token) return false;
   const url = item.finalUrl || item.url;
+  if (isPaused(c.pausedHosts, item.referrer, url)) {
+    dbg("paused site, browser kept it: " + (baseName(item.filename) || url).slice(0, 60));
+    return false;
+  }
   if (isHandedBack(url) || isHandedBack(item.url)) return false; // we already gave this one back to the browser
   if (wasTaken(url) || wasTaken(item.url)) return false; // the request was already handed to ShadowStep
   if (c.shiftBypass) {
