@@ -378,7 +378,7 @@ api.runtime.onInstalled.addListener(async () => {
 });
 
 // One place decides what to send: a direct file, a magnet link, a video site page, or the best video the page loaded.
-async function pickAndSend(c, { url, page, vq }) {
+async function pickAndSend(c, { url, page, vq, video }) {
   const post = async (path, body) => {
     const r = await call(c, path, Object.assign({ url: "", referer: "", cookie: "", filename: "" }, body));
     return !!(r && r.ok);
@@ -386,7 +386,8 @@ async function pickAndSend(c, { url, page, vq }) {
   url = url || "";
   if (/^magnet:/i.test(url)) return post("/add", { url });
   if (/^https?:/i.test(url)) {
-    if (MEDIA_SITE_RE.test(url)) return post("/media", { url, vq });
+    // `video` = the address is a video the tool should read itself (a manifest, or a page we decided to send)
+    if (video || MEDIA_SITE_RE.test(url)) return post("/media", { url, vq });
     return post("/add", { url, referer: page || "", cookie: await cookieHeader(url) });
   }
   // Nothing fetchable was given: the button over a video, a blob: stream inside the player, or the page-video
@@ -394,6 +395,30 @@ async function pickAndSend(c, { url, page, vq }) {
   // be the only page allowed here because every other site had no way to read one; the app reads pages now.
   if (/^https?:/i.test(page || "")) return post("/media", { url: page, vq });
   return false;
+}
+
+// A media file this address really is, so it can be downloaded as itself.
+const DIRECT_MEDIA = /\.(mp4|m4v|webm|mov|mkv|m4a|mp3|aac|ogg|flac|wav)(\?|#|$)/i;
+// A stream manifest: the video tool reads those itself, and a plain download would only save the playlist text.
+const MANIFEST = /\.(m3u8|mpd)(\?|#|$)/i;
+
+// What a right-click should send. A link or an image is the file itself. A video or audio element is different:
+// its src is usually a signed CDN address that only the player can fetch, or a blob: stream, so what goes is the
+// PAGE, exactly as if the address had been pasted into ShadowStep. A src that really is a file goes as itself,
+// and a manifest goes to the video tool as itself.
+function sendTarget(info, tab) {
+  const page = info.pageUrl || (tab && tab.url) || "";
+  if (info.menuItemId === "shadowstep-video") return { url: "", page }; // the page, as a video page
+  const link = info.linkUrl || "";
+  if (link) return { url: link, page }; // a real link is taken as it is
+  const src = info.srcUrl || "";
+  const media = info.mediaType === "video" || info.mediaType === "audio";
+  if (media && src) {
+    if (DIRECT_MEDIA.test(src)) return { url: src, page };
+    if (MANIFEST.test(src)) return { url: src, page, video: true };
+    return { url: "", page }; // a CDN address or a blob: stream: the page is the only thing worth sending
+  }
+  return { url: src, page }; // an image, or anything else: the address itself
 }
 
 api.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -406,10 +431,8 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     const r = await call(c, "/media", { url: gurl, referer: "", cookie: "", filename: "", gallery: true });
     return badge(r && r.ok ? "OK" : "!");
   }
-  const ok = await pickAndSend(c, {
-    url: info.menuItemId === "shadowstep-video" ? "" : info.linkUrl || info.srcUrl || "",
-    page: info.pageUrl || (tab && tab.url) || "",
-  });
+  const t = sendTarget(info, tab);
+  const ok = await pickAndSend(c, { url: t.url, page: t.page, video: t.video });
   badge(ok ? "OK" : "!");
 });
 

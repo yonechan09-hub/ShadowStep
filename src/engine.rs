@@ -32,6 +32,8 @@ const MAX_PARALLEL_DOWNLOADS: usize = 6; // hard cap over all queues together
 const MIN_BLOCK: u64 = 1 << 20; // 1 MiB: a 20 MB file splits into all 16 parts instead of 5, so the connections are actually used
 const MAX_BLOCK: u64 = 64 << 20;
 const NAME_BATCH_CAP_SECS: u64 = 15; // a Grab links batch is never held up longer than this by a slow host
+// A page smaller than this is an error or consent page, not a video page: a real one is never that small
+const PAGE_MIN_BYTES: u64 = 4096;
 
 /// Extra info the browser extension sends along with a link.
 #[derive(Default)]
@@ -1799,7 +1801,10 @@ impl Manager {
                 let link = it.link.lock().unwrap();
                 looks_like_page(&link, &ctype, fname.is_some())
             };
-            if page {
+            // a tiny HTML reply is an error or consent page ("URL signature expired" and friends): handing that to
+            // the video tool only dresses a refusal up as a success, so it is downloaded as the file it is
+            let tiny = total > 0 && total < PAGE_MIN_BYTES;
+            if page && !tiny {
                 it.page_media.store(1, Relaxed);
                 *it.name.lock().unwrap() = ("Looking for a video").to_string();
                 it.size.store(0, Relaxed);
