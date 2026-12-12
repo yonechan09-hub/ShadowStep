@@ -35,6 +35,8 @@ pub struct State {
     pub etag: Mutex<String>,
     pub note: Mutex<String>, // last message, for the log and the popup
     pub win_shown: AtomicBool, // the What's new window has been opened this run
+    pub progress: Mutex<(u64, u64)>, // bytes downloaded and the size the server announced, while the installer is fetched
+    pub error: Mutex<String>,        // why the last attempt failed, empty when there is nothing to say
 }
 
 impl Default for State {
@@ -46,6 +48,8 @@ impl Default for State {
             etag: Mutex::new(String::new()),
             note: Mutex::new(String::new()),
             win_shown: AtomicBool::new(false),
+            progress: Mutex::new((0, 0)),
+            error: Mutex::new(String::new()),
         }
     }
 }
@@ -244,20 +248,43 @@ pub fn spawn(dir: PathBuf, st: Arc<State>) {
     });
 }
 
-fn download(url: &str, to: &Path) -> Result<(), String> {
-    let cl = client(900).ok_or_else(|| "no http client".to_string())?;
-    let mut r = cl.get(url).send().map_err(|e| e.to_string())?;
+/// The installer download. It reports how far it has got, and it gives up rather than sitting there: the whole request
+/// has a minute, which is many times what 8 MB needs, so a stalled connection ends as a failure the window can show.
+fn download(url: &str, to: &Path, st: &State) -> Result<(), String> {
+    let cl = client(60).ok_or_else(|| "no http client".to_string())?;
+    let mut r = cl.get(url).send().map_err(|e| if e.is_timeout() { "the download timed out".to_string() } else { e.to_string() })?;
     if !r.status().is_success() {
-        return Err(format!("HTTP {}", r.status()));
+        return Err(format!("the release server answered HTTP {}", r.status()));
+    }
+    let total = r.content_length().unwrap_or(0);
+    if let Ok(mut g) = st.progress.lock() {
+        *g = (0, total);
     }
     let mut f = std::fs::File::create(to).map_err(|e| e.to_string())?;
     let mut buf = [0u8; 64 * 1024];
+    let mut got: u64 = 0;
     loop {
-        let n = r.read(&mut buf).map_err(|e| e.to_string())?;
+        let n = match r.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                return Err(if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock {
+                    "the download stopped and did not continue".to_string()
+                } else {
+                    e.to_string()
+                })
+            }
+        };
         if n == 0 {
             break;
         }
         f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        got += n as u64;
+        if let Ok(mut g) = st.progress.lock() {
+            *g = (got, total);
+        }
+    }
+    if total > 0 && got < total {
+        return Err(format!("the download stopped after {:.1} MB of {:.1} MB", got as f64 / 1_048_576.0, total as f64 / 1_048_576.0));
     }
     Ok(())
 }
@@ -304,8 +331,17 @@ pub fn install(dir: PathBuf, st: Arc<State>) {
         (info.setup_url.clone(), info.setup_digest.clone(), tmp.join("ShadowStep-setup-win64.exe"))
     };
     note(&st, format!("downloading {}", info.version));
-    if let Err(e) = download(&url, &file) {
+    if let Ok(mut g) = st.error.lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = st.progress.lock() {
+        *g = (0, 0);
+    }
+    if let Err(e) = download(&url, &file, &st) {
         note(&st, format!("download failed: {}", e));
+        if let Ok(mut g) = st.error.lock() {
+            *g = format!("The update did not download: {}. Press Download now to try again.", e);
+        }
         st.busy.store(false, Ordering::Relaxed);
         return;
     }

@@ -1485,6 +1485,7 @@ export component UpdateNotesWindow inherits Window {
     in property <string> headline: "What's new";
     in property <string> notes;
     in-out property <bool> busy: false;
+    in property <string> status; // what the download is doing, or why it stopped
     callback close-window();
     callback install();
     title: root.headline;
@@ -1536,6 +1537,7 @@ export component UpdateNotesWindow inherits Window {
                 Text { text: root.notes; color: Tokens.txt2; font-size: 12.5px; font-weight: 500; wrap: word-wrap; }
             }
         }
+        if root.status != "" : Text { text: root.status; color: Tokens.txt2; font-size: 12px; font-weight: 600; wrap: word-wrap; }
         Rectangle { height: 1px; background: Tokens.brd; }
         HorizontalLayout {
             spacing: 8px;

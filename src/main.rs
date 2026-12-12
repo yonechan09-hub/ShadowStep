@@ -1152,7 +1152,8 @@ fn open_notes(info: &update::Info, accent: i32, dark: bool, appdata: &Path, st: 
         });
     }
     {
-        // the install thread clears its flag when it is done, whichever way it went
+        // the window follows the download: how far it has got while it runs, and what went wrong when it stops. The
+        // button never stays on "Downloading..." without a reason on screen.
         let ww = w.as_weak();
         let st = st.clone();
         slint::Timer::default().start(
@@ -1160,10 +1161,23 @@ fn open_notes(info: &update::Info, accent: i32, dark: bool, appdata: &Path, st: 
             Duration::from_millis(400),
             move || {
                 let busy = st.busy.load(Relaxed);
-                if let Some(w) = ww.upgrade() {
-                    if w.get_busy() && !busy {
-                        w.set_busy(false);
+                let (done, total) = st.progress.lock().map(|g| *g).unwrap_or((0, 0));
+                let err = st.error.lock().map(|g| g.clone()).unwrap_or_default();
+                let Some(w) = ww.upgrade() else { return };
+                if w.get_busy() && !busy {
+                    w.set_busy(false);
+                }
+                let status = if busy {
+                    if total > 0 {
+                        format!("Downloading: {:.1} MB of {:.1} MB", done as f64 / 1_048_576.0, total as f64 / 1_048_576.0)
+                    } else {
+                        "Downloading...".to_string()
                     }
+                } else {
+                    err
+                };
+                if w.get_status() != status {
+                    w.set_status(status.into());
                 }
             },
         );
