@@ -21,6 +21,12 @@ Take the newest file from [Releases](../../releases).
 
 Both carry the browser extension in an `extension` folder. Firefox adds the signed store build in one press (**Extension installation** in the app, or the box at the end of the installer); Chrome loads that folder once, and the same window gives the steps.
 
+**Requirements.** Windows 10 or newer, 64-bit. The installer checks this and will not run on anything older. The portable zip is not checked, but it needs Windows 10 or newer in practice because it relies on `tar.exe`. The first time a feature needs a helper tool (aria2, yt-dlp, gallery-dl, ffmpeg) ShadowStep downloads it, so that moment needs an internet connection.
+
+**Windows will warn on first run.** Neither `ShadowStep-setup-win64.exe` nor `shadowstep.exe` is code-signed, so Windows SmartScreen shows "Windows protected your PC" the first time you open a downloaded copy. Choose **More info**, then **Run anyway**. The warning is about the missing signature, not about anything found in the file.
+
+**Updates.** **Check for updates** in the sidebar looks for a newer app and a newer extension in one press and says plainly when there is nothing new. Only the newest release is kept on the Releases page.
+
 ## Features
 
 ### Downloads
@@ -32,7 +38,7 @@ Magnet links and `.torrent` files through aria2. Choose the files before the dow
 <img src="docs/screenshots/extension-overlay.png" width="820" alt="The ↓ ShadowStep button on the player of a video page">
 
 ### Video sites
-YouTube and other yt-dlp sites, at the quality in Settings or picked for one download (Best, 1080p, 720p, 480p, audio only).
+YouTube and other yt-dlp sites, at the quality in Settings (Best available, 1080p, 720p, 480p or Audio only), or picked for one download from the sizes that site really offers for that video.
 
 ### Galleries
 Flickr, DeviantArt, Pixiv, ArtStation, Imgur albums and Wikimedia Commons categories, through gallery-dl. All pictures of a gallery land in one folder.
@@ -54,6 +60,8 @@ Light and dark, Manrope for text, JetBrains Mono for the numbers, hairline borde
 Right-click any download for pause, speed limit, schedule and "delete with files". A progress window per download and a completed window when a file finishes. Lives in the tray and keeps downloading with no window open. Portable mode, start with Windows, and `shadowstep.exe <url or magnet>` from the command line.
 
 ## Browser extension
+
+**Videos in a feed.** On a feed or home page (an address that is only the site, such as `facebook.com`) the page itself does not name the video, so the **↓ ShadowStep** button and the right-click menu send the video request the page made while it played. If none has been seen yet, they say "Open the video first": play the video for a moment, or open it on its own page, and press the button again. This works the same in Firefox and Chrome.
 
 **Firefox**
 1. Download [shadowstep-firefox.xpi](https://github.com/yonechan09-hub/ShadowStep/releases/latest/download/shadowstep-firefox.xpi) and open it, or drag it into a Firefox window.
