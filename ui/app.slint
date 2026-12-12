@@ -1405,12 +1405,13 @@ export component DoneWindow inherits Window {
     in property <string> name;
     in property <string> size-text;
     in property <string> save-to;
+    in property <string> headline: "Download complete";
     in property <int> more: 0;
     in-out property <bool> repaint: false;
     callback open-file();
     callback open-folder();
     callback close-window();
-    title: "Download complete";
+    title: root.headline;
     icon: @image-url("../assets/logo.png");
     always-on-top: true;
     background: Tokens.bg;
@@ -1446,7 +1447,7 @@ export component DoneWindow inherits Window {
                 horizontal-stretch: 1;
                 alignment: center;
                 spacing: 2px;
-                Text { text: "Download complete"; color: Tokens.txt; font-size: 15px; font-weight: 700; }
+                Text { text: root.headline; color: Tokens.txt; font-size: 15px; font-weight: 700; }
                 Text { text: root.more > 0 ? ("+\{root.more} more finished") : ""; color: Tokens.em-text; font-size: 12px; font-weight: 600; }
             }
             VerticalLayout { alignment: center; GhostBtn { label: "Close"; clicked => { root.close-window(); } } }

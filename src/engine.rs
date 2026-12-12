@@ -1838,10 +1838,13 @@ impl Manager {
                 let link = it.link.lock().unwrap();
                 looks_like_page(&link, &ctype, fname.is_some())
             };
+            // a video is never an HTML body: on a video request an HTML reply is a page whatever the address looks
+            // like (a /watch/episode-36.html address is a page, not a file), so it is never saved as the video
+            let html = it.media && is_html_type(&ctype);
             // a tiny HTML reply is an error or consent page ("URL signature expired" and friends): handing that to
             // the video tool only dresses a refusal up as a success, so it is downloaded as the file it is
             let tiny = total > 0 && total < PAGE_MIN_BYTES;
-            if page && !tiny {
+            if (page || html) && (!tiny || it.media) {
                 it.page_media.store(1, Relaxed);
                 *it.note.lock().unwrap() = ("Looking for a video").to_string();
                 it.size.store(0, Relaxed);
@@ -2138,6 +2141,11 @@ fn looks_like_page(url: &str, ctype: &str, server_named: bool) -> bool {
     if server_named || looks_like_file(url) {
         return false; // the server named a file, or the address ends in one: it is a download, not a page
     }
+    is_html_type(ctype)
+}
+
+/// The reply is a web page, whatever the address or the server calls it.
+fn is_html_type(ctype: &str) -> bool {
     let ct = ctype.trim().to_ascii_lowercase();
     ct.starts_with("text/html") || ct.starts_with("application/xhtml")
 }
@@ -3039,6 +3047,7 @@ impl Manager {
         // the only thing that identifies the file. One plain download with the referer and cookies that came with it,
         // and the cookies are dropped the moment it is over, whichever way it went.
         let src = it.src_fallback.lock().unwrap().clone();
+        let mut src_err = String::new();
         if !src.is_empty() && src != it.link() {
             let page_link = it.link();
             // named after the address we are actually downloading, so the row says what the file is
@@ -3052,8 +3061,26 @@ impl Manager {
             if r.is_ok() {
                 return Ok(());
             }
+            if let Err(e) = r {
+                src_err = if is_page_err(&e) { "it was a page, not a video".to_string() } else { e.to_string() };
+            }
             self.set_link(it, &page_link);
             let _ = tokio::fs::remove_dir_all(self.item_tdir(it)).await;
+        }
+        if it.media {
+            // the request was a video (the button over one, the right-click on one, or a link on a video site), so the
+            // page is not what was asked for and is never saved in the video's place: this fails, writes nothing, and
+            // says what was tried. Saving the page here is what once reported a web page as a finished video.
+            it.page_media.store(0, Relaxed);
+            it.size.store(0, Relaxed);
+            it.done.store(0, Relaxed);
+            it.note.lock().unwrap().clear();
+            let what = if src_err.is_empty() {
+                format!("the video tool could not read it: {}", media_err)
+            } else {
+                format!("the video tool could not read it: {}; the video's own address did not download either: {}", media_err, src_err)
+            };
+            return Err(anyhow::anyhow!("no video found on this page ({})", what));
         }
         if is_page {
             // the reply was a page: it is not sent to the tool a second time, and if it lands it is named as the page
@@ -3068,7 +3095,15 @@ impl Manager {
                 if is_page {
                     let n = it.name();
                     if !n.contains('.') {
-                        *it.name.lock().unwrap() = page_file_name(&it.url);
+                        // the file on disk carries the name it was downloaded under, so it is renamed with the row:
+                        // otherwise the row says 31340.html while the disk still has 31340, and "Open file" finds
+                        // nothing. If the rename does not go through, the row keeps the name the file really has.
+                        let new = page_file_name(&it.url);
+                        let from = it.dir.join(&n);
+                        let to = it.dir.join(&new);
+                        if from != to && tokio::fs::rename(&from, &to).await.is_ok() {
+                            *it.name.lock().unwrap() = new;
+                        }
                     }
                 }
                 Ok(())

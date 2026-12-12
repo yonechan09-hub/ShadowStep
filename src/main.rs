@@ -1099,6 +1099,8 @@ fn open_done(it: &Arc<Item>, more: usize, accent: i32, dark: bool) -> Option<Don
     w.set_accent_kind(accent);
     w.set_dark_mode(dark);
     w.set_name(it.name().into());
+    // a saved page is not a finished video: the window says which of the two happened
+    w.set_headline(if it.page_media.load(Relaxed) == 2 { "Page saved" } else { "Download complete" }.into());
     let sz = it.size.load(Relaxed) as f64;
     let size_txt = if sz > 0.0 { fmt_size(sz) } else { ("Unknown").to_string() };
     w.set_size_text(size_txt.into());
@@ -2712,8 +2714,9 @@ fn main() -> anyhow::Result<()> {
                 }
                 // the tag is the file's own type on every row, torrent or not: the engine is readable
                 // from the Peers / Quality cell, it does not belong in the type tag
-                let ext: String = if it.media {
-                    // a video is a video whatever its file is called, and its name may have no extension at all
+                let ext: String = if it.media && it.page_media.load(Relaxed) != 2 {
+                    // a video is a video whatever its file is called, and its name may have no extension at all; a
+                    // page saved in the video's place is the page, so it is tagged as the file it really is
                     "VID".to_string()
                 } else if it.gallery {
                     "IMG".to_string()
