@@ -749,6 +749,8 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         audio: r && typeof r.audio === "string" ? r.audio : "",
         // the app did not answer at all: not running, the token refused, or the request blocked before it landed
         why: r ? (typeof r.why === "string" ? r.why : "") : "no-answer",
+        // the app's own words about a failure, so the pill can say the real reason instead of a stand-in sentence
+        detail: r && typeof r.detail === "string" ? r.detail : "",
       });
     })();
     return true;
