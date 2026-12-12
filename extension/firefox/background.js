@@ -334,8 +334,9 @@ if (api.downloads.onDeterminingFilename) {
 }
 
 const MEDIA_SITE_RE = /^https?:\/\/([a-z0-9-]+\.)*(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|twitch\.tv|tiktok\.com|twitter\.com|x\.com|facebook\.com|instagram\.com|soundcloud\.com|reddit\.com)\//i;
-// Video catching (the button over videos, the page-video menu item and the popup button) works on YouTube only.
-const YT_RE = /^https?:\/\/([a-z0-9-]+\.)*(youtube\.com|youtu\.be)\//i;
+// The button drawn over videos is YouTube only (the content script decides that). The page-level controls, the
+// "Download this page's video" menu item and the popup button, work on any site: the app reads the page itself
+// and says "No video on that page" when there is nothing on it.
 
 api.runtime.onInstalled.addListener(async () => {
   try { await api.contextMenus.removeAll(); } catch (e) {}
@@ -385,8 +386,6 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     const r = await call(c, "/media", { url: gurl, referer: "", cookie: "", filename: "", gallery: true });
     return badge(r && r.ok ? "OK" : "!");
   }
-  // "Download this page's video" is for YouTube pages only; the link menu item still takes any link
-  if (info.menuItemId === "shadowstep-video" && !YT_RE.test(info.pageUrl || (tab && tab.url) || "")) return badge("!");
   const ok = await pickAndSend(c, {
     url: info.menuItemId === "shadowstep-video" ? "" : info.linkUrl || info.srcUrl || "",
     page: info.pageUrl || (tab && tab.url) || "",
@@ -458,7 +457,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return sendResponse({ ok });
     }
     if (msg.type === "media") {
-      if (!YT_RE.test(msg.url || "")) return sendResponse({ ok: false });
+      if (!/^https?:/i.test(msg.url || "")) return sendResponse({ ok: false });
       const r = await call(c, "/media", { url: msg.url, referer: "", cookie: "", filename: "", vq: cleanVq(msg.vq) });
       return sendResponse({ ok: !!(r && r.ok) });
     }

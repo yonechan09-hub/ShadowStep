@@ -26,11 +26,11 @@ async function check(port, token) {
   };
 })();
 
-// "Download this page's video": only on YouTube pages
+// "Download this page's video": on any page, the app reads the page and says so when there is nothing on it
 async function loadMedia() {
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   if (!tab) return;
-  if (/^https?:\/\/([a-z0-9-]+\.)*(youtube\.com|youtu\.be)\//i.test(tab.url || "")) {
+  if (/^https?:/i.test(tab.url || "")) {
     const vb = $("vid");
     vb.style.display = "block";
     $("vqcard").style.display = "flex";
