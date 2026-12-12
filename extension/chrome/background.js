@@ -147,8 +147,86 @@ async function sendTaken(info) {
   dbg("ShadowStep refused, browser took it: " + (info.filename || info.url).slice(0, 60));
 }
 
+// --- what the page itself fetched ---------------------------------------------------------------
+// A site that plays from a blob: (Facebook's feed) never puts a file address anywhere in the page, so the only thing
+// that can be downloaded is the request the page itself made. Every response already passes through the listener
+// below, so they are written down here, per tab, and offered when he asks. Nothing is cancelled or changed: this only
+// watches. The addresses are signed and short-lived, so an old one is never offered.
+const MEDIA_TTL = 10 * 60 * 1000; // an entry older than this is not worth offering
+const MEDIA_FRESH = 20 * 1000; // "the one he is looking at": fetched within this window of the click
+const MEDIA_PAIR = 3000; // an audio track has to be this close to its video track to belong to it
+const MEDIA_MAX = 40; // per tab
+const mediaByTab = new Map(); // tabId -> [{ url, ct, kind, len, page, at }]
+
+function mediaKind(url, ct) {
+  if (/^audio\//i.test(ct)) return "audio";
+  if (/mpegurl|dash\+xml/i.test(ct) || /\.(m3u8|mpd)(\?|#|$)/i.test(url)) return "manifest";
+  if (/\.(m4a|mp4a|aac|mp3|ogg|flac|wav)(\?|#|$)/i.test(url)) return "audio";
+  return "video";
+}
+
+function rememberMedia(details) {
+  try {
+    if (details.tabId == null || details.tabId < 0) return;
+    const type = details.type || "";
+    if (type === "main_frame" || type === "sub_frame") return; // a page is not a video
+    const ct = (headerVal(details.responseHeaders, "content-type") || "").toLowerCase();
+    const isMedia = /^(video|audio)\//i.test(ct) || /mpegurl|dash\+xml/i.test(ct);
+    if (!isMedia) return; // a page, a script, an image: not this
+    const len = Number(headerVal(details.responseHeaders, "content-length") || 0) || 0;
+    const at = Date.now();
+    const list = mediaByTab.get(details.tabId) || [];
+    const i = list.findIndex((r) => r.url === details.url);
+    if (i >= 0) {
+      list[i].at = at;
+      if (len) list[i].len = len;
+      if (ct) list[i].ct = ct;
+    } else {
+      list.push({ url: details.url, ct, kind: mediaKind(details.url, ct), len, page: details.documentUrl || details.originUrl || "", at });
+    }
+    list.sort((a, b) => a.at - b.at);
+    mediaByTab.set(details.tabId, list.filter((r) => at - r.at <= MEDIA_TTL).slice(-MEDIA_MAX));
+  } catch (e) {}
+}
+
+// the newest candidate first: the preview he is looking at is the one still being fetched, and a preload for the next
+// post in the feed was fetched earlier. Size only breaks a tie inside the same couple of seconds.
+function sniffedCandidates(tabId) {
+  const now = Date.now();
+  const fresh = (mediaByTab.get(tabId) || []).filter((r) => now - r.at <= MEDIA_FRESH);
+  fresh.sort((a, b) => (b.at - a.at) || (b.len - a.len));
+  const v = fresh.find((r) => r.kind === "video");
+  const m = fresh.find((r) => r.kind === "manifest");
+  const alt = fresh.filter((r) => r.kind === "video").find((r) => r !== v);
+  const a = fresh.find((r) => r.kind === "audio" && v && Math.abs(r.at - v.at) <= MEDIA_PAIR);
+  return { v, m, alt, a };
+}
+
+// Nothing the page exposes can be downloaded here, so the request the page made is the only route. Returns true when
+// the app took it.
+async function offerSniffed(c, tab, page) {
+  try {
+    if (!tab || tab.id == null || tab.id < 0) return false;
+    const b = sniffedCandidates(tab.id);
+    const cand = b.v || b.m;
+    if (!cand) return false;
+    const r = await call(c, "/sniff", {
+      url: cand.url,
+      audio: cand.kind === "video" && b.a ? b.a.url : "",
+      alt: b.alt ? b.alt.url : "",
+      referer: page || "",
+      cookie: await cookieHeader(cand.url),
+    });
+    dbg("sniffed offer: " + cand.kind + " " + (r && r.ok ? "taken" : "refused"));
+    return !!(r && r.ok);
+  } catch (e) {
+    return false;
+  }
+}
+
 function onHeadersReceived(details) {
   try {
+    rememberMedia(details); // before every early return: the list has to fill even with the app closed
     if (!cache.enabled || !cache.token) return {};
     if (isPaused(cache.pausedHosts, details.originUrl, details.documentUrl, details.url)) return {}; // paused site: Firefox keeps it
     if (!DL_TYPES.has(details.type)) return {};
@@ -183,6 +261,23 @@ if (IS_MV2) {
     }
   } catch (e) {}
 }
+
+// one tab's list can never be offered to another: the key is the tab id, and it goes when the tab does, and when the
+// tab loads a different page.
+try {
+  api.tabs.onRemoved.addListener((id) => mediaByTab.delete(id));
+} catch (e) {}
+try {
+  if (api.webRequest && api.webRequest.onBeforeRequest) {
+    api.webRequest.onBeforeRequest.addListener(
+      (d) => {
+        if (d.type === "main_frame" && d.tabId >= 0) mediaByTab.delete(d.tabId);
+      },
+      { urls: ["http://*/*", "https://*/*"] },
+      []
+    );
+  }
+} catch (e) {}
 
 async function cfg() {
   const s = await api.storage.local.get(DEFAULTS);
@@ -449,8 +544,9 @@ function sendTarget(info, tab) {
   // site the video tool cannot read it is the only thing that identifies the file. A blob: one is useless outside
   // the page that made it.
   const usableSrc = /^https?:/i.test(src) ? src : "";
-  // both conditions, never one: a real element address on a bare-origin page is still worth sending
-  if (media && !usableSrc && bareOrigin(page)) return { notice: OPEN_FIRST };
+  // both conditions, never one: a real element address on a bare-origin page is still worth sending. When they hold,
+  // nothing the page exposes can be downloaded, so the request the page itself made is offered instead.
+  if (media && !usableSrc && bareOrigin(page)) return { sniff: true, page };
   if (media && src) {
     if (DIRECT_MEDIA.test(src)) return { url: src, page };
     if (MANIFEST.test(src)) return { url: src, page, video: true };
@@ -482,8 +578,9 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     return badge(r && r.ok ? "OK" : "!");
   }
   const t = sendTarget(info, tab);
-  if (t.notice) {
-    const shown = await say(tab, t.notice);
+  if (t.sniff) {
+    if (await offerSniffed(c, tab, t.page)) return badge("OK");
+    const shown = await say(tab, OPEN_FIRST); // nothing was recorded: say what to do instead of failing silently
     return badge(shown ? "" : "!");
   }
   const ok = await pickAndSend(c, { url: t.url, page: t.page, video: t.video, src: t.src });
@@ -549,8 +646,15 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return sendResponse({ ok });
     }
     if (msg.type === "video") {
+      const page = (sender.tab && sender.tab.url) || msg.page;
+      // a feed preview: the page is only the site and the element plays from a blob:, so the request the page made is
+      // the only thing that can be downloaded. Everything else keeps today's behaviour untouched.
+      if (bareOrigin(page) && !/^https?:/i.test(msg.src || "")) {
+        if (await offerSniffed(c, sender.tab, page)) return sendResponse({ ok: true });
+        return sendResponse({ ok: false, why: "open-first" });
+      }
       // the page decides, not the video's own address (YouTube plays from blob: streams)
-      const ok = await pickAndSend(c, { url: "", page: (sender.tab && sender.tab.url) || msg.page, vq: cleanVq(msg.vq) });
+      const ok = await pickAndSend(c, { url: "", page, vq: cleanVq(msg.vq) });
       return sendResponse({ ok });
     }
     if (msg.type === "media") {

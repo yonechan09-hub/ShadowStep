@@ -130,19 +130,17 @@
       lab.textContent = txt;
       setTimeout(() => { lab.textContent = LABEL; }, 1800);
     };
-    // he has not opened the video yet: the page is only the site itself and the element plays from a blob the page
-    // made, so there is nothing to download. Say that instead of sending a request that cannot work.
-    if (bareOrigin(location.href) && !/^https?:/i.test(v.currentSrc || v.src || "")) {
-      reset(OPEN_FIRST);
-      return;
-    }
     lab.textContent = "Sending...";
     const msg = { type: "video", src: v.currentSrc || v.src || "", page: location.href };
     if (vq !== undefined) msg.vq = vq; // nothing picked: the saved setting decides
     try {
       api.runtime
         .sendMessage(msg)
-        .then((r) => reset(r && r.ok ? "Sent \u2713" : "Failed"))
+        .then((r) => {
+          if (r && r.ok) return reset("Sent \u2713");
+          // nothing the page made was caught, and nothing in it can be downloaded: say what to do instead
+          return reset(r && r.why === "open-first" ? OPEN_FIRST : "Failed");
+        })
         .catch(() => reset("Failed"));
     } catch (err) {
       reset("Failed");
