@@ -346,6 +346,12 @@
   // elsewhere or with sound on.
   function isPreview(v) {
     const s = vst(v);
+    // A real video inside a post is not a hover preview: Facebook's feed wraps every post's video in its own link, and
+    // that is exactly where he wants the button. A thumbnail strip, a recommendation rail or a hover preview is not a
+    // video of its own inside a post, so the three signals below still keep those out.
+    const post = !!v.closest('article, [role="article"]');
+    const real = isFinite(v.duration) && v.duration > 60;
+    if (post && real) return false;
     return !!(v.loop || s.looped || v.closest("a[href]") || !(s.away || s.sound));
   }
 
@@ -448,6 +454,14 @@
     if (cur !== v) closeMenu();
     cur = v;
     b.style.display = "block";
+    positionBtn(v);
+  }
+
+  // Where the button sits over its video: in the corner by default, or wherever it was dragged to, kept inside the
+  // viewport either way.
+  function positionBtn(v) {
+    const b = ensureBtn();
+    const r = v.getBoundingClientRect();
     if (cfg.btnPos) {
       const left = r.left + cfg.btnPos.fx * Math.max(r.width - b.offsetWidth, 0);
       const top = r.top + cfg.btnPos.fy * Math.max(r.height - b.offsetHeight, 0);
@@ -458,6 +472,24 @@
       b.style.left = Math.max(Math.min(r.right - b.offsetWidth - 10, window.innerWidth - b.offsetWidth - 4), 4) + "px";
     }
   }
+
+  // A fixed button does not move with the page: the feed scrolls under it and it hangs over whatever is there now.
+  // It follows its own video, and it goes the moment that video leaves the screen.
+  let followT = 0;
+  function follow() {
+    if (!cur || !btn || btn.style.display !== "block") return;
+    const now = Date.now();
+    if (now - followT < 50) return;
+    followT = now;
+    const r = cur.getBoundingClientRect();
+    if (r.bottom <= 4 || r.top >= window.innerHeight - 4 || r.right <= 4 || r.left >= window.innerWidth - 4) {
+      hideBtn();
+      return;
+    }
+    positionBtn(cur);
+  }
+  document.addEventListener("scroll", follow, true);
+  window.addEventListener("resize", follow);
 
   document.addEventListener(
     "mousemove",
@@ -473,9 +505,14 @@
         const els = document.elementsFromPoint(e.clientX, e.clientY);
         const v = els.find((el) => el.tagName === "VIDEO");
         for (const other of document.querySelectorAll("video")) sample(other, other === v);
+        const onBtn = !!(btn && els.some((el) => el === btn || btn.contains(el)));
         if (v) {
+          clearTimeout(hideT); // resting on the video is not a reason to take the button away
           place(v);
-          schedHide();
+        } else if (onBtn) {
+          clearTimeout(hideT);
+        } else if (!(menu && menu.style.display === "block")) {
+          hideBtn(); // the pointer left the video and is not on the button: it belongs to the video, so it goes
         }
       } catch (err) {}
     },
