@@ -240,6 +240,14 @@
           setTimeout(closeMenu, 7000);
           return;
         }
+        if (why === "probe") {
+          // the app read the page and could not: say what it said, and send nothing. A failed probe is not a video
+          // without sizes, and it is not something to quietly turn into a download of the played stream either
+          const detail = r && typeof r.detail === "string" ? r.detail.trim() : "";
+          noteMenu(detail || "This page could not be read, so there is no size to pick");
+          setTimeout(closeMenu, 7000);
+          return;
+        }
         if (why === "tool-failed") {
           sendVideo(undefined);
           noteMenu("The video tool could not be downloaded");
