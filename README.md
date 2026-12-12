@@ -56,7 +56,7 @@ Right-click any download for pause, speed limit, schedule and "delete with files
 ## Browser extension
 
 **Firefox**
-1. Download [shadowstep-firefox.xpi](https://github.com/yonechan09-hub/ShadowStep/releases/download/v1.0.40/shadowstep-firefox.xpi) and open it, or drag it into a Firefox window.
+1. Download [shadowstep-firefox.xpi](https://github.com/yonechan09-hub/ShadowStep/releases/latest/download/shadowstep-firefox.xpi) and open it, or drag it into a Firefox window.
 2. Firefox asks "Add ShadowStep?" - click **Add**. It stays installed across restarts.
 3. Click the ShadowStep button, paste the token from the tray menu ("Copy browser-extension token") and press Save.
 
