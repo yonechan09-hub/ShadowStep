@@ -184,13 +184,21 @@
     menu.style.display = "block";
   }
 
-  function fillMenu(sizes) {
+  function fillMenu(sizes, audio) {
     while (menu.firstChild) menu.removeChild(menu.firstChild);
     for (const sz of sizes) {
       const it = document.createElement("div");
       it.textContent = sz.label;
       it.className = "ss-item";
       press(it, () => sendVideo(0, sz.fmt));
+      menu.appendChild(it);
+    }
+    // the sound on its own is not a size, so it sits under them and is never mixed in with the heights
+    if (audio) {
+      const it = document.createElement("div");
+      it.textContent = "Audio only";
+      it.className = "ss-item";
+      press(it, () => sendVideo(4, audio));
       menu.appendChild(it);
     }
   }
@@ -205,8 +213,9 @@
       asking = false;
       lab.textContent = LABEL;
       const sizes = r && Array.isArray(r.sizes) ? r.sizes.filter((x) => x && x.fmt && x.label) : [];
-      if (sizes.length) {
-        fillMenu(sizes);
+      const audio = r && typeof r.audio === "string" ? r.audio : "";
+      if (sizes.length || audio) {
+        fillMenu(sizes, audio);
         menu.style.display = "block";
         return;
       }

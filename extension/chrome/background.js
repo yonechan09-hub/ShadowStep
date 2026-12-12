@@ -741,7 +741,11 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const page = msg.page || "";
       // the app reads the page itself; the page's own session cookies go with it, the same as a download
       const r = await call(c, "/pickable", { url: page, cookie: await cookieHeader(page) }, 25000);
-      sendResponse({ pick: !!(r && r.pick), sizes: (r && Array.isArray(r.sizes) ? r.sizes : []) });
+      sendResponse({
+        pick: !!(r && r.pick),
+        sizes: r && Array.isArray(r.sizes) ? r.sizes : [],
+        audio: r && typeof r.audio === "string" ? r.audio : "",
+      });
     })();
     return true;
   }

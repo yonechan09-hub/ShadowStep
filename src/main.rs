@@ -739,7 +739,9 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
         ("Image gallery (all the pictures)").to_string()
     } else if media {
         // a size picked on the button over the video: the window says so instead of naming a rung of the old ladder
-        if !opts.fmt.is_empty() {
+        if opts.vq == Some(4) {
+            ("Audio only").to_string()
+        } else if !opts.fmt.is_empty() {
             ("Video, the size you picked").to_string()
         } else {
         match opts.vq {

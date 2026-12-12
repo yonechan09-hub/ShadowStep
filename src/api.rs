@@ -155,7 +155,14 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
                 for c in list.iter().filter(|c| c.height > 0) {
                     sizes.push(format!("{{\"label\":{},\"fmt\":{}}}", json_str(&format!("{}p", c.height)), json_str(&c.id)));
                 }
-                let out = format!("{{\"ok\":true,\"pick\":{},\"sizes\":[{}]}}", !sizes.is_empty(), sizes.join(","));
+                // the sound on its own is not a size: it is named apart, so the list can put it after the heights
+                let audio = list.iter().find(|c| c.height == 0 && !c.id.is_empty()).map(|c| c.id.clone()).unwrap_or_default();
+                let out = format!(
+                    "{{\"ok\":true,\"pick\":{},\"sizes\":[{}],\"audio\":{}}}",
+                    !sizes.is_empty() || !audio.is_empty(),
+                    sizes.join(","),
+                    json_str(&audio)
+                );
                 respond(req, 200, &out, cors)
             });
         }
