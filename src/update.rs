@@ -13,6 +13,10 @@ use sha2::{Digest, Sha256};
 
 const API: &str = "https://api.github.com/repos/yonechan09-hub/ShadowStep/releases/latest";
 const PAGE: &str = "https://github.com/yonechan09-hub/ShadowStep/releases";
+const RELEASE_BASE: &str = "https://github.com/yonechan09-hub/ShadowStep/releases";
+/// The one extension asset the app downloads. Exact, never "any .xpi": a temporary asset with that suffix once took
+/// its place and the button answered 404.
+const XPI_NAME: &str = "shadowstep-firefox.xpi";
 const UA: &str = "ShadowStep-updater";
 
 /// The extension version this build ships, read from the manifest at compile time so it can never drift from the
@@ -249,8 +253,11 @@ fn parse(body: &str) -> Option<Info> {
         } else if name.ends_with(".zip") {
             i.zip_url = url;
             i.zip_digest = dig;
-        } else if name.ends_with(".xpi") {
-            i.xpi_url = url;
+        } else if name == XPI_NAME && i.xpi_url.is_empty() {
+            // the one asset the app ever downloads. Matching the exact name and stopping at the first hit keeps a
+            // stray .xpi on the release from taking its place, and the address is rebuilt from the canonical
+            // latest/download path rather than trusting the one the API handed back
+            i.xpi_url = format!("{}/latest/download/{}", RELEASE_BASE, XPI_NAME);
             i.xpi_digest = dig;
         }
     }
@@ -290,6 +297,13 @@ fn run(dir: &Path, st: &Arc<State>, force: bool) -> Report {
         }
     };
     if resp.status().as_u16() == 304 {
+        // nothing changed, but the address the button uses is rebuilt from the canonical path every time, so a dead
+        // one can never be held for the rest of the run
+        if let Ok(mut g) = st.ext.lock() {
+            if let Some(e) = g.as_mut() {
+                e.url = format!("{}/latest/download/{}", RELEASE_BASE, XPI_NAME);
+            }
+        }
         return rep; // nothing changed since the last check
     }
     if !resp.status().is_success() {

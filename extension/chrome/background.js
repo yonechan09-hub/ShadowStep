@@ -572,7 +572,9 @@ async function pickAndSend(c, { url, page, vq, video, src }) {
     if (video || MEDIA_SITE_RE.test(url)) {
       return post("/media", { url, vq, src: src || "", referer: page || "", cookie: await cookieHeader(url) });
     }
-    return post("/add", { url, referer: page || "", cookie: await cookieHeader(url) });
+    // the quality and the element's own address travel here too: a direct address is exactly the case where the
+    // window used to open on "From Settings" because the field never left the extension
+    return post("/add", { url, referer: page || "", cookie: await cookieHeader(url), vq, src: src || "" });
   }
   // Nothing fetchable was given: the button over a video, a blob: stream inside the player, or the page-video
   // menu item. The page is then the only thing worth sending, and the app decides what is on it. YouTube used to
