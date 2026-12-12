@@ -675,7 +675,7 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     return badge(r && r.ok ? "OK" : "!");
   }
   const t = sendTarget(info, tab);
-  const pick = Number(c.vq) || 0;
+  const pick = 0; // the menu path asks nothing and sends the best the page offers
   if (t.sniff) {
     if (await offerSniffed(c, tab, t.page, pick)) return badge("OK");
     if (t.fallback) return badge((await pickAndSend(c, Object.assign({ vq: pick }, t.fallback))) ? "OK" : "!");
@@ -731,6 +731,15 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     sendResponse({ ok: true });
     return;
+  }
+  if (msg && msg.type === "pickable") {
+    (async () => {
+      const c = await cfg();
+      if (!c.token) return sendResponse({ pick: false });
+      const r = await call(c, "/pickable", { url: msg.page || "" });
+      sendResponse({ pick: !!(r && r.pick) });
+    })();
+    return true;
   }
   if (!msg || !["media", "magnet", "video", "link"].includes(msg.type)) return;
   (async () => {

@@ -726,7 +726,6 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     let media = !torrent && !gallery && (opts.force_media || is_media_site(&url));
     // a video or audio file of its own: the window still says so and still carries the Quality row, because he asked
     // for it on every video, but there is one file at that address and the row says that instead of pretending
-    let direct = !media && !torrent && !gallery && engine::is_direct_media(&url);
     let locked = media || torrent || gallery;
     u.set_dlg_url(url.clone().into());
     let first_name = if torrent { torrent_name(&url) } else if gallery { gallery_folder(&url) } else if media { String::new() } else { name_from_url(&url) };
@@ -759,62 +758,8 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     // A control is either real or absent. The ladder is offered where the video tool can honour a resolution: a site
     // page, or an address that came with a page to probe. A bare direct address is one rendition and a sniffed stream
     // is the file the page played, so neither gets a dropdown that cannot change anything.
-    // the same rule the engine uses: a ladder is offered only where the page will really be probed, so a listing
-    // page never shows a choice that cannot act
-    let page_here = {
-        let r = opts.referer.trim();
-        r.starts_with("http") && !looks_like_file(r) && r != url && crate::engine::is_single_video_page(r)
-    };
-    let ladder = media || (direct && page_here);
-    u.set_dlg_fmt_show(ladder);
-    u.set_dlg_fmt_sel(0);
-    u.set_dlg_fmt_open(false);
-    if !ladder {
-        let why = if opts.sniff {
-            "The file the page played"
-        } else {
-            "This link is one file, so there is no size to pick"
-        };
-        u.set_dlg_fmt_note(why.into());
-    }
-    let mut labels = vec![SharedString::from("From Settings")];
-    let mut ids: Vec<String> = vec![String::new()];
-    if media {
-        for (label, vq) in [("Best available", 0u8), ("1080p", 1), ("720p", 2), ("480p", 3), ("Audio only", 4)] {
-            labels.push(SharedString::from(label));
-            ids.push(format!("vq:{vq}"));
-        }
-    } else if direct && ladder {
-        // an address with a page behind it: the page is probed, so these rungs can be honoured there
-        for (label, vq) in [("Best available", 0u8), ("1080p", 1), ("720p", 2), ("480p", 3), ("Audio only", 4)] {
-            labels.push(SharedString::from(label));
-            ids.push(format!("vq:{vq}"));
-        }
-    }
-    let label_text: Vec<String> = labels.iter().map(|x| x.to_string()).collect();
-    u.set_dlg_fmt_list(ModelRc::new(VecModel::from(labels)));
-    // the request may already carry a quality (the extension's arrow menu); the window opens on it, and changing it here
-    // is what counts, because the pick is written over whatever arrived
-    let mut sel = 0usize;
-    if let Some(q) = opts.vq.filter(|q| *q <= 4) {
-        if let Some(i) = ids.iter().position(|id| id == &format!("vq:{q}")) {
-            sel = i;
-        }
-    }
-    u.set_dlg_fmt_sel(sel as i32);
-    let opened = pick_size(sel, &ids, &label_text);
-    if !opened.is_empty() {
-        u.set_dlg_size(opened.into());
-    }
-    let fmt_note = if media {
-        "Reading the formats...".to_string()
-    } else if direct {
-        "This address holds one video file: the video choices download it, Audio only takes its sound out.".to_string()
-    } else {
-        String::new()
-    };
-    u.set_dlg_fmt_note(fmt_note.into());
-    *fmts.lock().unwrap() = ids;
+    // no quality control lives in this window: the choice that acts is the one the extension sent, or the saved
+    // setting when it sent none
     u.set_dlg_open(true);
     bring_front(&u);
     if media {
@@ -836,10 +781,11 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
                             sel.push(c.id.clone());
                         }
                         *ids.lock().unwrap() = sel;
-                        u.set_dlg_fmt_list(ModelRc::new(VecModel::from(labels)));
-                        u.set_dlg_fmt_note("".into());
+
                     }
-                    Err(e) => u.set_dlg_fmt_note(format!("{} ({})", ("Could not read this site's formats, the quality picked here is used").to_string(), e).into()),
+                    Err(e) => {
+                        let _ = e; // the window shows no format list any more: nothing to say here
+                    }
                 }
             });
         });
@@ -885,7 +831,7 @@ fn show_batch_confirm(u: &MainWindow, items: Vec<(String, String)>, folder: Stri
 }
 
 /// Start (or save for later) the download shown in the "new download" window, then close it.
-fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &Batch, start: bool, fmts: &FmtIds) {
+fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &Batch, start: bool) {
     let Some(u) = w.upgrade() else { return };
     // a Grab links batch: the window was opened once for the whole thing, so the folder is the only question
     if u.get_dlg_batch() {
@@ -931,20 +877,6 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &
         }
     };
     {
-        // the format picked in the window, as "id|label" for the engine (empty = the saved quality setting)
-        if u.get_dlg_fmt_show() {
-            let sel = u.get_dlg_fmt_sel().max(0) as usize;
-            let ids = fmts.lock().unwrap().clone();
-            let labels: Vec<String> = (0..u.get_dlg_fmt_list().row_count())
-                .filter_map(|i| u.get_dlg_fmt_list().row_data(i).map(|x| x.to_string()))
-                .collect();
-            let (vq, fmt) = window_choice(sel, &ids, &labels);
-            opts.vq = vq;
-            opts.fmt = fmt;
-        } else {
-            opts.vq = None;
-            opts.fmt.clear();
-        }
         let name = u.get_dlg_name().trim().to_string();
         if !name.is_empty() && !is_media_site(&url) && !is_gallery_site(&url) && !opts.gallery && !opts.force_media && !is_torrent(&url) {
             opts.filename = name;
@@ -1258,54 +1190,8 @@ fn open_notes(info: &update::Info, accent: i32, dark: bool, appdata: &Path, st: 
     Some(w)
 }
 
-/// The size a format's own label carries ("1080p · mp4 · 74.4 MB"), or empty when the tool did not know it.
-fn label_size(label: &str) -> String {
-    label
-        .split('\u{00b7}')
-        .map(|p| p.trim())
-        .find(|p| {
-            let u = p.to_ascii_uppercase();
-            (u.ends_with("MB") || u.ends_with("GB") || u.ends_with("KB")) && p.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
-        })
-        .unwrap_or("")
-        .to_string()
-}
 
-/// What the Size row says for the row he just picked: a real format's own size, or, where a rung's size cannot be known
-/// before it starts, what it will be. Empty means the row keeps what the window opened with.
-fn pick_size(sel: usize, ids: &[String], labels: &[String]) -> String {
-    let id = ids.get(sel).cloned().unwrap_or_default();
-    if let Some(q) = id.strip_prefix("vq:") {
-        return match q.parse::<u8>().ok() {
-            Some(0) => "Best quality, the size shows when it starts".to_string(),
-            Some(1) => "Up to 1080p, the size shows when it starts".to_string(),
-            Some(2) => "Up to 720p, the size shows when it starts".to_string(),
-            Some(3) => "Up to 480p, the size shows when it starts".to_string(),
-            Some(4) => "Audio only, the size shows when it starts".to_string(),
-            _ => String::new(),
-        };
-    }
-    if id.is_empty() {
-        return String::new(); // From Settings: the window's own line stands
-    }
-    let s = label_size(labels.get(sel).map(|x| x.as_str()).unwrap_or(""));
-    if s.is_empty() { "This format's size is not known until it starts".to_string() } else { s }
-}
 
-/// What the window's quality pick means for this one download, and nothing else: From Settings means no per-download
-/// choice at all, a rung of the ladder is the engine's own quality number, a real format is the tool's selector. Both
-/// outputs are always written back, so a value inherited from an earlier window cannot survive.
-fn window_choice(sel: usize, ids: &[String], labels: &[String]) -> (Option<u8>, String) {
-    let id = ids.get(sel).cloned().unwrap_or_default();
-    if let Some(q) = id.strip_prefix("vq:") {
-        return (q.parse::<u8>().ok().filter(|x| *x <= 4), String::new());
-    }
-    if id.is_empty() {
-        return (None, String::new());
-    }
-    let label = labels.get(sel).cloned().unwrap_or_default();
-    (None, format!("{}|{}", id, label))
-}
 
 /// The small "Download complete" window (like IDM): Open file / Open folder location / Close.
 fn open_done(it: &Arc<Item>, more: usize, accent: i32, dark: bool) -> Option<DoneWindow> {
@@ -1774,39 +1660,19 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let w = ui.as_weak();
         let c = cur.clone();
         let b = batch.clone();
-        let f = dlg_fmts.clone();
-        ui.on_dlg_start(move || finish_dlg(&m, &w, &c, &b, true, &f));
+        ui.on_dlg_start(move || finish_dlg(&m, &w, &c, &b, true));
     }
     {
         let m = mgr.clone();
         let w = ui.as_weak();
         let c = cur.clone();
         let b = batch.clone();
-        let f = dlg_fmts.clone();
-        ui.on_dlg_later(move || finish_dlg(&m, &w, &c, &b, false, &f));
+        ui.on_dlg_later(move || finish_dlg(&m, &w, &c, &b, false));
     }
     {
         let w = ui.as_weak();
         let c = cur.clone();
         let b = batch.clone();
-        // the Size row follows the pick: a format's own size, or what a rung will be
-        {
-            let fmts = ctx.dlg_fmts.clone();
-            let size0 = ctx.dlg_size0.clone();
-            let w = ui.as_weak();
-            ui.on_fmt_picked(move |i: i32| {
-                let Some(u) = w.upgrade() else { return };
-                let ids = fmts.lock().map(|g| g.clone()).unwrap_or_default();
-                let labels: Vec<String> = (0..u.get_dlg_fmt_list().row_count())
-                    .filter_map(|k| u.get_dlg_fmt_list().row_data(k).map(|x| x.to_string()))
-                    .collect();
-                let line = pick_size(i.max(0) as usize, &ids, &labels);
-                let line = if line.is_empty() { size0.borrow().clone() } else { line };
-                if !line.is_empty() {
-                    u.set_dlg_size(line.into());
-                }
-            });
-        }
         ui.on_dlg_cancel(move || {
             c.borrow_mut().take();
             // a cancelled batch gives the links back in the Grab links box, so nothing is lost by looking first

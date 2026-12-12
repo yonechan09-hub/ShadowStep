@@ -156,6 +156,34 @@
     return "";
   }
 
+  // Pressing the pill offers the sizes for this video. The app is the one that decides whether a size can be picked
+  // for this page (the same classifier it uses to download), so the pill never promises a choice it cannot honour.
+  function openSizes() {
+    if (!cur) return;
+    const page = permalink(cur) || location.href;
+    let answered = false;
+    const ask = (ok) => {
+      if (answered) return;
+      answered = true;
+      if (ok) {
+        menu.style.display = "block";
+      } else {
+        const reset = (txt) => {
+          lab.textContent = txt;
+          setTimeout(() => { lab.textContent = LABEL; }, 2200);
+        };
+        reset("The size cannot be chosen here");
+        sendVideo(undefined);
+      }
+    };
+    try {
+      api.runtime.sendMessage({ type: "pickable", page }).then((r) => ask(!!(r && r.pick))).catch(() => ask(false));
+      setTimeout(() => ask(false), 1200); // no answer: offer nothing rather than a list that cannot act
+    } catch (e) {
+      ask(false);
+    }
+  }
+
   function sendVideo(vq) {
     if (!cur) return;
     const v = cur;
@@ -272,7 +300,7 @@
     lab = document.createElement("span");
     lab.textContent = LABEL;
     lab.className = "ss-lab";
-    press(lab, () => sendVideo(undefined));
+    press(lab, () => openSizes());
     const arrow = document.createElement("span");
     arrow.textContent = "\u25BE";
     arrow.title = "Choose the quality for this download";

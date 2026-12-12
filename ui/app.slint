@@ -2071,12 +2071,6 @@ export component MainWindow inherits Window {
     in-out property <int> dlg-more: 0;
     in-out property <bool> dlg-batch: false; // the same window, opened once for a whole Grab links batch
     // quality for one video download: the real formats the site offers, the saved setting first
-    in-out property <bool> dlg-fmt-show: false;
-    in-out property <string> dlg-fmt-note;
-    in-out property <[string]> dlg-fmt-list;
-    in-out property <int> dlg-fmt-sel: 0;
-    in-out property <bool> dlg-fmt-open: false;
-    callback fmt-picked(int);
     callback dlg-start();
     callback dlg-later();
     callback dlg-cancel();
@@ -3371,57 +3365,6 @@ export component MainWindow inherits Window {
                         border-color: Tokens.brd;
                         Text { x: 11px; y: 0px; height: parent.height; width: parent.width - 22px; text: root.dlg-size; color: Tokens.txt; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; }
                     }
-                    if root.dlg-fmt-show : Text { text: "Quality"; color: Tokens.txt2; font-size: 12px; font-weight: 600; }
-                    if root.dlg-fmt-show : Rectangle {
-                        height: 34px;
-                        border-radius: 10px;
-                        background: Tokens.field;
-                        border-width: 1px;
-                        border-color: root.dlg-fmt-open ? Tokens.ind : Tokens.brd;
-                        Text {
-                            x: 11px;
-                            y: 0px;
-                            height: parent.height;
-                            width: parent.width - 44px;
-                            text: root.dlg-fmt-list.length > 0 ? root.dlg-fmt-list[Math.min(root.dlg-fmt-sel, root.dlg-fmt-list.length - 1)] : ("From Settings");
-                            color: Tokens.txt;
-                            font-size: 13px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        Image { x: parent.width - 28px; y: (parent.height - 12px) / 2; width: 12px; height: 12px; source: Icons.down; colorize: Tokens.txt2; }
-                        TouchArea { clicked => { root.dlg-fmt-open = !root.dlg-fmt-open; } }
-                    }
-                    if root.dlg-fmt-show && root.dlg-fmt-open : Rectangle {
-                        border-radius: 10px;
-                        background: Tokens.surf;
-                        border-width: 1px;
-                        border-color: Tokens.brd;
-                        VerticalLayout {
-                            padding: 4px;
-                            spacing: 1px;
-                            for f[i] in root.dlg-fmt-list : Rectangle {
-                                height: 30px;
-                                border-radius: 7px;
-                                background: i == root.dlg-fmt-sel ? Tokens.ind-soft : transparent;
-                                Text {
-                                    x: 9px;
-                                    y: 0px;
-                                    height: parent.height;
-                                    width: parent.width - 18px;
-                                    text: f;
-                                    color: i == root.dlg-fmt-sel ? Tokens.ind-text : Tokens.txt;
-                                    font-size: 12.5px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-                                TouchArea { clicked => { root.dlg-fmt-sel = i; root.dlg-fmt-open = false; root.fmt-picked(i); } }
-                            }
-                        }
-                    }
-                    if root.dlg-fmt-show && root.dlg-fmt-note != "" : Text { text: root.dlg-fmt-note; color: Tokens.muted; font-size: 11px; font-weight: 500; wrap: word-wrap; }
                     Rectangle { height: 6px; background: transparent; }
                     if !root.dlg-batch : HorizontalLayout {
                         spacing: 8px;
