@@ -720,7 +720,7 @@ type Batch = Arc<Mutex<GrabBatch>>;
 type FmtIds = Arc<Mutex<Vec<String>>>; // Arc<Mutex<..>>: the list is filled from the event loop callback
 
 /// Show the "new download" window for one link (file name and size are checked in the background).
-fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, more: usize, cur: &Cur, fmts: &FmtIds) {
+fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, more: usize, cur: &Cur, fmts: &FmtIds, size0: &Rc<RefCell<String>>) {
     let torrent = is_torrent(&url);
     let gallery = !torrent && (opts.gallery || is_gallery_site(&url));
     let media = !torrent && !gallery && (opts.force_media || is_media_site(&url));
@@ -749,6 +749,7 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     } else {
         ("Checking...").to_string()
     };
+    *size0.borrow_mut() = first_size.clone();
     u.set_dlg_size(first_size.into());
     u.set_dlg_folder(u.get_folder_text());
     u.set_dlg_more(more as i32);
@@ -773,8 +774,21 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
             ids.push(format!("vq:{vq}"));
         }
     }
+    let label_text: Vec<String> = labels.iter().map(|x| x.to_string()).collect();
     u.set_dlg_fmt_list(ModelRc::new(VecModel::from(labels)));
-    u.set_dlg_fmt_sel(0); // after the list, so a window never opens on the previous window's pick
+    // the request may already carry a quality (the extension's arrow menu); the window opens on it, and changing it here
+    // is what counts, because the pick is written over whatever arrived
+    let mut sel = 0usize;
+    if let Some(q) = opts.vq.filter(|q| *q <= 4) {
+        if let Some(i) = ids.iter().position(|id| id == &format!("vq:{q}")) {
+            sel = i;
+        }
+    }
+    u.set_dlg_fmt_sel(sel as i32);
+    let opened = pick_size(sel, &ids, &label_text);
+    if !opened.is_empty() {
+        u.set_dlg_size(opened.into());
+    }
     let fmt_note = if media {
         "Reading the formats...".to_string()
     } else if direct {
@@ -1189,6 +1203,40 @@ fn open_notes(info: &update::Info, accent: i32, dark: bool, appdata: &Path, st: 
     Some(w)
 }
 
+/// The size a format's own label carries ("1080p · mp4 · 74.4 MB"), or empty when the tool did not know it.
+fn label_size(label: &str) -> String {
+    label
+        .split('\u{00b7}')
+        .map(|p| p.trim())
+        .find(|p| {
+            let u = p.to_ascii_uppercase();
+            (u.ends_with("MB") || u.ends_with("GB") || u.ends_with("KB")) && p.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+        })
+        .unwrap_or("")
+        .to_string()
+}
+
+/// What the Size row says for the row he just picked: a real format's own size, or, where a rung's size cannot be known
+/// before it starts, what it will be. Empty means the row keeps what the window opened with.
+fn pick_size(sel: usize, ids: &[String], labels: &[String]) -> String {
+    let id = ids.get(sel).cloned().unwrap_or_default();
+    if let Some(q) = id.strip_prefix("vq:") {
+        return match q.parse::<u8>().ok() {
+            Some(0) => "Best quality, the size shows when it starts".to_string(),
+            Some(1) => "Up to 1080p, the size shows when it starts".to_string(),
+            Some(2) => "Up to 720p, the size shows when it starts".to_string(),
+            Some(3) => "Up to 480p, the size shows when it starts".to_string(),
+            Some(4) => "Audio only, the size shows when it starts".to_string(),
+            _ => String::new(),
+        };
+    }
+    if id.is_empty() {
+        return String::new(); // From Settings: the window's own line stands
+    }
+    let s = label_size(labels.get(sel).map(|x| x.as_str()).unwrap_or(""));
+    if s.is_empty() { "This format's size is not known until it starts".to_string() } else { s }
+}
+
 /// What the window's quality pick means for this one download, and nothing else: From Settings means no per-download
 /// choice at all, a rung of the ladder is the engine's own quality number, a real format is the tool's selector. Both
 /// outputs are always written back, so a value inherited from an earlier window cannot survive.
@@ -1405,6 +1453,7 @@ struct Ctx {
     cur: Cur,
     batch: Batch, // a Grab links batch waiting in the same window
     dlg_fmts: FmtIds, // the formats behind the quality list in that window
+    dlg_size0: Rc<RefCell<String>>, // what the Size row said when the window opened, so From Settings can put it back
     cm_fmts: FmtIds,  // the same for the row menu
     wins: Wins,
     qsel: Rc<Cell<i64>>,
@@ -1620,6 +1669,24 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let w = ui.as_weak();
         let c = cur.clone();
         let b = batch.clone();
+        // the Size row follows the pick: a format's own size, or what a rung will be
+        {
+            let fmts = ctx.dlg_fmts.clone();
+            let size0 = ctx.dlg_size0.clone();
+            let w = ui.as_weak();
+            ui.on_fmt_picked(move |i: i32| {
+                let Some(u) = w.upgrade() else { return };
+                let ids = fmts.lock().map(|g| g.clone()).unwrap_or_default();
+                let labels: Vec<String> = (0..u.get_dlg_fmt_list().row_count())
+                    .filter_map(|k| u.get_dlg_fmt_list().row_data(k).map(|x| x.to_string()))
+                    .collect();
+                let line = pick_size(i.max(0) as usize, &ids, &labels);
+                let line = if line.is_empty() { size0.borrow().clone() } else { line };
+                if !line.is_empty() {
+                    u.set_dlg_size(line.into());
+                }
+            });
+        }
         ui.on_dlg_cancel(move || {
             c.borrow_mut().take();
             // a cancelled batch gives the links back in the Grab links box, so nothing is lost by looking first
@@ -2455,6 +2522,7 @@ fn main() -> anyhow::Result<()> {
         cur: Rc::new(RefCell::new(None)),
         batch: Arc::new(Mutex::new(GrabBatch::default())),
         dlg_fmts: Arc::new(Mutex::new(Vec::new())),
+        dlg_size0: Rc::new(RefCell::new(String::new())),
         cm_fmts: Arc::new(Mutex::new(Vec::new())),
         wins: Rc::new(RefCell::new(HashMap::new())),
         qsel: Rc::new(Cell::new(0i64)), // 0 = all queues
@@ -2609,7 +2677,7 @@ fn main() -> anyhow::Result<()> {
                     let next = q.borrow_mut().pop_front();
                     if let Some((url, o)) = next {
                         let more = q.borrow().len();
-                        show_confirm(u, &m, url, o, more, &cur, &ctx.dlg_fmts);
+                        show_confirm(u, &m, url, o, more, &cur, &ctx.dlg_fmts, &ctx.dlg_size0);
                     }
                 }
             }

@@ -1939,6 +1939,7 @@ export component MainWindow inherits Window {
     in-out property <[string]> dlg-fmt-list;
     in-out property <int> dlg-fmt-sel: 0;
     in-out property <bool> dlg-fmt-open: false;
+    callback fmt-picked(int);
     callback dlg-start();
     callback dlg-later();
     callback dlg-cancel();
@@ -3211,7 +3212,7 @@ export component MainWindow inherits Window {
                                     vertical-alignment: center;
                                     overflow: elide;
                                 }
-                                TouchArea { clicked => { root.dlg-fmt-sel = i; root.dlg-fmt-open = false; } }
+                                TouchArea { clicked => { root.dlg-fmt-sel = i; root.dlg-fmt-open = false; root.fmt-picked(i); } }
                             }
                         }
                     }
