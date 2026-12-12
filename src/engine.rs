@@ -3004,10 +3004,12 @@ pub fn is_single_video_page(u: &str) -> bool {
             }
         }
     }
-    // youtu.be/<id> and any host whose single segment is a long id
+    // youtu.be/<id> and any host whose whole path is one id: vimeo.com/123456789, youtu.be/<11 chars>
     if ids == 0 {
         if let Some(last) = segs.last() {
-            if segs.len() == 1 && last.len() >= 11 && looks_id(last) {
+            let all_digits = last.chars().all(|c| c.is_ascii_digit());
+            let one_id = (all_digits && last.len() >= 6) || (looks_id(last) && last.len() >= 11);
+            if segs.len() == 1 && one_id {
                 ids = 1;
             }
         }
