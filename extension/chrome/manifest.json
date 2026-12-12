@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ShadowStep",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Send browser downloads to the ShadowStep download manager.",
   "permissions": [
     "downloads",

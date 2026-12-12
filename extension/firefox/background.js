@@ -731,8 +731,14 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const page = (sender.tab && sender.tab.url) || msg.page;
       // a feed preview: the page is only the site and the element plays from a blob:, so the request the page made is
       // the only thing that can be downloaded. Everything else keeps today's behaviour untouched.
-      if (bareOrigin(page) && !/^https?:/i.test(msg.src || "")) {
+      if (bareOrigin(page)) {
+        // sniffer first (Chrome exposes a plain https CDN address where Firefox shows blob:), then the element's real
+        // http(s) address, then ask the person to open the video first. Never the bare page as the link.
         if (await offerSniffed(c, sender.tab, page)) return sendResponse({ ok: true });
+        if (/^https?:/i.test(msg.src || "")) {
+          const ok = await pickAndSend(c, { url: msg.src, page, vq: cleanVq(msg.vq) });
+          return sendResponse({ ok });
+        }
         return sendResponse({ ok: false, why: "open-first" });
       }
       // the page decides, not the video's own address (YouTube plays from blob: streams)

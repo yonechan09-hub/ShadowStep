@@ -3589,18 +3589,23 @@ impl Manager {
                 cmd.arg("--ffmpeg-location").arg(&self.tools);
             }
         } else if use_ff {
-            let f = match height {
-                Some(h) => format!("bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/b"),
-                None => "bv*+ba/b".to_string(),
+            // the height is a sort preference, never a filter with "best" behind it: res:H = the best H, else the highest
+            // under H, else the lowest above it, so a 480 request can no longer fall through to a 720 file
+            let sort = match height {
+                Some(h) => format!("res:{h},ext:mp4:m4a"),
+                None => "res,ext:mp4:m4a".to_string(),
             };
-            cmd.arg("-f").arg(f).arg("-S").arg("res,ext:mp4:m4a").arg("--merge-output-format").arg("mp4");
+            cmd.arg("-f").arg("bv*+ba/b").arg("-S").arg(sort).arg("--merge-output-format").arg("mp4");
             cmd.arg("--ffmpeg-location").arg(&self.tools);
         } else {
-            let f = match height {
-                Some(h) => format!("b[ext=mp4][height<={h}]/b[height<={h}]/b[ext=mp4]/b"),
-                None => "b[ext=mp4]/b".to_string(),
-            };
-            cmd.arg("-f").arg(f);
+            match height {
+                Some(h) => {
+                    cmd.arg("-f").arg("b").arg("-S").arg(format!("res:{h},ext:mp4"));
+                }
+                None => {
+                    cmd.arg("-f").arg("b[ext=mp4]/b");
+                }
+            }
         }
         cmd.arg("-P").arg(format!("home:{}", it.dir.display()));
         cmd.arg("-P").arg(format!("temp:{}", vtmp.display()));
