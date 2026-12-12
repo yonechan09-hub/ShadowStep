@@ -19,7 +19,7 @@ Take the newest file from [Releases](../../releases).
 - `ShadowStep-portable-win64.zip` - unzip anywhere and run `shadowstep.exe`. Nothing is installed.
 - `ShadowStep-setup-win64.exe` - a normal per-user installer: Start menu entry, optional desktop shortcut, uninstaller.
 
-Both carry the browser extension in an `extension` folder, the same build as the signed Firefox file on the release. Firefox adds the signed build in one press (**Extension installation** in the app, or the box at the end of the installer); Chrome loads that folder once, and the same window gives the steps.
+Both carry the browser extension in an `extension` folder, the same build as the signed Firefox file on the release; the installer also offers it as a checkbox at the end.
 
 **Installing the extension from the app.** The sidebar's **Extension installation** opens **How to install the extension**, with a section for each browser. In the Firefox section, **Get the extension** downloads the signed file from the release page and opens it, so Firefox shows its own Add prompt: that prompt is the install, and nothing is added behind your back. In the Chrome section the numbered steps sit next to **Copy the address**, which copies `chrome://extensions` for the address bar, and **Open the folder**, which opens the extension folder this install carries.
 
@@ -37,10 +37,10 @@ HTTP and HTTPS with resume, several connections per file, queues, a global or pe
 ### Torrents
 Magnet links and `.torrent` files through aria2. Choose the files before the download starts, and watch seeds, peers, upload speed, total uploaded and ratio. A torrent with no peers shows Finding peers, then Stalled, and returns to Downloading on its own when data arrives.
 
-<img src="docs/screenshots/extension-overlay.png" width="820" alt="The ↓ ShadowStep button on the player of a video page">
-
 ### Video sites
-YouTube and other yt-dlp sites. The size is chosen on the button over the video, from the sizes that video really offers: the list is read again on every press, highest first, with **Audio only** at the end. Picking one downloads that size. The right-click menu sends the best available and offers no choice, and the download window has no quality choice either. The quality in Settings (Best available, 1080p, 720p, 480p or Audio only) is the default used when no size was picked. The video tool is fetched the first time a size list is asked for, and the button says so while that happens.
+YouTube and other yt-dlp sites. The size is chosen on the button over the video, from the sizes that video really offers, and picking one downloads that size. The download window has no quality choice. The quality in Settings (Best available, 1080p, 720p, 480p or Audio only) is the default used when no size was picked. The video tool is fetched the first time a size list is asked for, and the button says so while that happens.
+
+<img src="docs/screenshots/extension-overlay.png" width="820" alt="The ↓ ShadowStep button on the player of a video page">
 
 ### Galleries
 Flickr, DeviantArt, Pixiv, ArtStation, Imgur albums and Wikimedia Commons categories, through gallery-dl. All pictures of a gallery land in one folder.
@@ -63,7 +63,7 @@ Right-click any download for pause, speed limit, schedule and "delete with files
 
 ## Browser extension
 
-**The size of a video.** Press the **↓ ShadowStep** button over a video and it reads the sizes that video offers, then lists them, highest first, with **Audio only** as the last entry; picking one sends that size. The list is that video's own, read again on every press, so a video whose best is 480 shows 480 and nothing else. It keeps working after the video changes: open another video in the same tab and the button comes back on it.
+**The size of a video.** Press the **↓ ShadowStep** button over a video and it reads the sizes that video offers, then lists them, highest first, with **Audio only** as the last entry. The list is that video's own, read again on every press, so a video whose best is 480 shows 480 and nothing else. It keeps working after the video changes: open another video in the same tab and the button comes back on it.
 
 Where the list cannot be offered, the button says why, in the place the list would have opened, instead of sending quietly. "This page could not be read, so there is no size to pick" when the app could not read the page, or the tool's own sentence in its place when the app has one to give, and nothing is sent. "Add the token in the popup" when the extension has no token yet, and nothing is sent. "ShadowStep did not answer" when the app is not running, "The video tool could not be downloaded" when the tool could not be fetched, and "Only the streaming quality is available. Change it in the player and it will change." when the page really has no size to choose - in those three the file is sent as the page plays it. If the site's own session cookies get in the way of reading the sizes, the read is tried once without them.
 
