@@ -21,6 +21,8 @@ Take the newest file from [Releases](../../releases).
 
 Both carry the browser extension in an `extension` folder, the same build as the signed Firefox file on the release. Firefox adds the signed build in one press (**Extension installation** in the app, or the box at the end of the installer); Chrome loads that folder once, and the same window gives the steps.
 
+**Installing the extension from the app.** The sidebar's **Extension installation** opens **How to install the extension**, with a section for each browser. In the Firefox section, **Get the extension** downloads the signed file from the release page and opens it, so Firefox shows its own Add prompt: that prompt is the install, and nothing is added behind your back. In the Chrome section the numbered steps sit next to **Copy the address**, which copies `chrome://extensions` for the address bar, and **Open the folder**, which opens the extension folder this install carries.
+
 **Requirements.** Windows 10 or newer, 64-bit. The installer checks this and will not run on anything older. The portable zip is not checked, but it needs Windows 10 or newer in practice because it relies on `tar.exe`. The first time a feature needs a helper tool (aria2, yt-dlp, gallery-dl, ffmpeg) ShadowStep downloads it, so that moment needs an internet connection.
 
 **Windows will warn on first run.** Neither `ShadowStep-setup-win64.exe` nor `shadowstep.exe` is code-signed, so Windows SmartScreen shows "Windows protected your PC" the first time you open a downloaded copy. Choose **More info**, then **Run anyway**. The warning is about the missing signature, not about anything found in the file.
