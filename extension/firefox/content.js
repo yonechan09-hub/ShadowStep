@@ -279,6 +279,33 @@
     return best;
   }
 
+  // What a video has done since the page opened: played while the pointer was somewhere else, been unmuted, and
+  // whether it has looped. A hover preview is muted, loops, and only exists while the pointer is over it, so it
+  // never collects any of these. A real video collects them as soon as it is watched, and pausing or muting it
+  // afterwards does not take them away, which is why neither makes the button disappear.
+  const vstate = new WeakMap();
+  function vst(v) {
+    let s = vstate.get(v);
+    if (!s) {
+      s = { away: false, sound: false, looped: false, t: 0 };
+      vstate.set(v, s);
+    }
+    return s;
+  }
+  function sample(v, pointerOnIt) {
+    const s = vst(v);
+    if (!v.muted && v.volume > 0) s.sound = true;
+    if (!v.paused && v.currentTime > 0 && !pointerOnIt) s.away = true;
+    if (s.t > 0 && v.currentTime + 0.5 < s.t) s.looped = true; // the time went backwards: it is looping
+    s.t = v.currentTime;
+  }
+  // A hover preview never qualifies: it sits inside a link, it loops, and it has never played with the pointer
+  // elsewhere or with sound on.
+  function isPreview(v) {
+    const s = vst(v);
+    return !!(v.loop || s.looped || v.closest("a[href]") || !(s.away || s.sound));
+  }
+
   let dwellEl = null;
   let dwellAt = 0;
   let dwellTimer = null;
@@ -289,6 +316,10 @@
       return;
     }
     if (v !== largestVideo()) {
+      hideBtn();
+      return;
+    }
+    if (isPreview(v)) {
       hideBtn();
       return;
     }
@@ -345,6 +376,7 @@
       try {
         const els = document.elementsFromPoint(e.clientX, e.clientY);
         const v = els.find((el) => el.tagName === "VIDEO");
+        for (const other of document.querySelectorAll("video")) sample(other, other === v);
         if (v) {
           place(v);
           schedHide();
