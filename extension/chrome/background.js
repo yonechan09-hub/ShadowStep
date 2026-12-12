@@ -368,8 +368,10 @@ async function pickAndSend(c, { url, page, vq }) {
     if (MEDIA_SITE_RE.test(url)) return post("/media", { url, vq });
     return post("/add", { url, referer: page || "", cookie: await cookieHeader(url) });
   }
-  // no link given (the button over a video, the page-video menu item): only a YouTube page is taken
-  if (YT_RE.test(page || "")) return post("/media", { url: page, vq });
+  // Nothing fetchable was given: the button over a video, a blob: stream inside the player, or the page-video
+  // menu item. The page is then the only thing worth sending, and the app decides what is on it. YouTube used to
+  // be the only page allowed here because every other site had no way to read one; the app reads pages now.
+  if (/^https?:/i.test(page || "")) return post("/media", { url: page, vq });
   return false;
 }
 

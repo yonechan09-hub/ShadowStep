@@ -877,7 +877,15 @@ fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64) {
     w.set_url(it.link().into());
     w.set_pct(pct as f32);
     w.set_pct_text(pct_txt.into());
-    let state_txt = if st == FAILED { format!("{}: {}", state, it.error()) } else { state.clone() };
+    let state_txt = if st == FAILED {
+        format!("{}: {}", state, it.error())
+    } else if st == COMPLETED && it.page_media.load(Relaxed) == 2 {
+        // the link was a page with no video on it: the page itself was saved, and this must not read as a plain
+        // success, or the user would wonder where the video went
+        format!("{}: no video on that page, the page itself was saved", state)
+    } else {
+        state.clone()
+    };
     w.set_state(state_txt.into());
     w.set_is_torrent(it.torrent);
     if it.torrent {
@@ -2529,7 +2537,8 @@ fn main() -> anyhow::Result<()> {
                     DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (("Finding peers").to_string(), 5) } else if it.torrent && it.stalled.load(Relaxed) { (("Stalled").to_string(), 7) } else { (("Downloading").to_string(), 0) },
                     PAUSED => (("Paused").to_string(), 1),
                     ASSEMBLING => (("Finishing…").to_string(), 6),
-                    COMPLETED => (("Completed").to_string(), 2),
+                    // a page with no video on it was saved as a file: the row says so instead of "Completed"
+                    COMPLETED => ((if it.page_media.load(Relaxed) == 2 { "Page saved" } else { "Completed" }).to_string(), 2),
                     _ => (("Failed").to_string(), 3),
                 };
                 let size_txt = if size > 0.0 { fmt_size(size) } else { "?".to_string() };

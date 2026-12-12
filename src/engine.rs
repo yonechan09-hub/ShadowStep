@@ -91,6 +91,8 @@ pub struct Item {
     slot: AtomicBool,    // holds a running slot right now
     waiting: AtomicBool, // waiting for a slot
     pub size_checked: AtomicBool, // the size of a finished item was looked up on disk already
+    pub page_media: AtomicU8, // a link with no file extension that answered with a page: 0 not tried yet,
+                              // 1 the video tool is having a go at it, 2 no video there, the page itself was saved
 }
 
 #[derive(Clone)]
@@ -149,6 +151,7 @@ impl Item {
             slot: AtomicBool::new(false),
             waiting: AtomicBool::new(false),
             size_checked: AtomicBool::new(false),
+            page_media: AtomicU8::new(0),
         })
     }
     pub fn name(&self) -> String {
@@ -1524,6 +1527,13 @@ impl Manager {
                 m.run_media(&it).await
             } else {
                 let mut r = m.run(&it).await;
+                // the address turned out to be a page, not a file: the video tool tries it first, and if there is
+                // nothing to play there the page itself is saved, which is exactly what happened before
+                if let Err(e) = &r {
+                    if is_page_err(e) && it.ctl.load(Relaxed) == RUN {
+                        r = m.video_then_page(&it).await;
+                    }
+                }
                 // the server refused the link (expired token): look for a fresh one on the page it came from, then try again
                 if let Err(e) = &r {
                     if is_expired_err(e) && it.ctl.load(Relaxed) == RUN {
@@ -1710,9 +1720,11 @@ impl Manager {
         }
     }
 
-    async fn probe(&self, it: &Item) -> Result<(u64, bool, Option<String>, Option<u64>)> {
+    async fn probe(&self, it: &Item) -> Result<(u64, bool, Option<String>, Option<u64>, String)> {
         let r = ctx(self.client.get(it.link()), it).header(header::RANGE, "bytes=0-0").send().await?;
         let st = r.status();
+        // what the server says it is sending: a page here means the address is not a file (see run)
+        let ctype = r.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
         let fname = r
             .headers()
             .get(header::CONTENT_DISPOSITION)
@@ -1728,12 +1740,12 @@ impl Manager {
                 .and_then(|s| s.rsplit('/').next())
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .unwrap_or(0);
-            return Ok((total, total > 0, fname, mtime));
+            return Ok((total, total > 0, fname, mtime, ctype));
         }
         if !st.is_success() {
             bail!("HTTP {}", st.as_u16());
         }
-        Ok((r.content_length().unwrap_or(0), false, fname, mtime))
+        Ok((r.content_length().unwrap_or(0), false, fname, mtime, ctype))
     }
 
     async fn run(&self, it: &Arc<Item>) -> Result<()> {
@@ -1746,10 +1758,25 @@ impl Manager {
         *it.done_at.lock().unwrap() = 0;
         it.error.lock().unwrap().clear();
 
-        let (total, ranged, fname, mtime) = match tokio::time::timeout(Duration::from_secs(30), self.probe(it)).await {
+        let (total, ranged, fname, mtime, ctype) = match tokio::time::timeout(Duration::from_secs(30), self.probe(it)).await {
             Ok(r) => r?,
             Err(_) => bail!("the server did not answer"),
         };
+        // The address has no file extension and the server answered with a page: that is a video page, not a file.
+        // The video tool gets one go at it (see video_then_page); a link that returns a real file type never
+        // reaches this point, so ordinary downloads are untouched.
+        if it.page_media.load(Relaxed) == 0 && it.done.load(Relaxed) == 0 {
+            let page = {
+                let link = it.link.lock().unwrap();
+                looks_like_page(&link, &ctype, fname.is_some())
+            };
+            if page {
+                it.page_media.store(1, Relaxed);
+                *it.name.lock().unwrap() = ("Looking for a video").to_string();
+                it.size.store(0, Relaxed);
+                return Err(anyhow::anyhow!("{}", PAGE_ERR));
+            }
+        }
         if it.ctl.load(Relaxed) != RUN {
             it.status.store(PAUSED, Relaxed);
             return Ok(());
@@ -1908,6 +1935,39 @@ fn parse_http_date(s: &str) -> Option<u64> {
 }
 
 /// The server refused the link itself (not a network problem): it probably expired.
+/// Not a failure: the address answered with a page, so the video tool gets a turn before the page is saved.
+const PAGE_ERR: &str = "shadowstep: the link answered with a page, not a file";
+
+fn is_page_err(e: &anyhow::Error) -> bool {
+    e.to_string() == PAGE_ERR
+}
+
+/// A link that is not a file at all: no file extension in the address, and the server answered with a page.
+fn looks_like_page(url: &str, ctype: &str, server_named: bool) -> bool {
+    if server_named || looks_like_file(url) {
+        return false; // the server named a file, or the address ends in one: it is a download, not a page
+    }
+    let ct = ctype.trim().to_ascii_lowercase();
+    ct.starts_with("text/html") || ct.starts_with("application/xhtml")
+}
+
+/// The name the page is saved under when there is no video on it: the address's own name, marked .html so the
+/// disk says what the file is.
+fn page_file_name(url: &str) -> String {
+    let n = name_from_url(url);
+    let has_ext = n
+        .rsplit_once('.')
+        .map(|(_, e)| !e.is_empty() && e.chars().count() <= 4 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or(false);
+    if n.is_empty() {
+        "page.html".to_string()
+    } else if has_ext {
+        n
+    } else {
+        format!("{n}.html")
+    }
+}
+
 fn is_expired_err(e: &anyhow::Error) -> bool {
     matches!(e.to_string().as_str(), "HTTP 401" | "HTTP 403" | "HTTP 404" | "HTTP 410")
 }
@@ -2725,6 +2785,26 @@ impl Manager {
     /// Image galleries (Flickr, DeviantArt, Pixiv, Imgur albums ...) through gallery-dl. The tool is fetched once into the
     /// tools folder, like yt-dlp. Every picture goes into one folder; files that are already there are skipped, so
     /// Pause / Resume (and a restart) continue where it stopped.
+    /// A link that answered with a page instead of a file. The video tool tries it first; when there is nothing to
+    /// play there, the page itself is fetched as a plain file (what happened before any of this existed) and the
+    /// item is marked so the row says what it is instead of looking like a plain success.
+    async fn video_then_page(&self, it: &Arc<Item>) -> Result<()> {
+        match self.run_media(it).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                if it.ctl.load(Relaxed) != RUN {
+                    return Err(e); // paused or removed while the tool was running, not a "no video here"
+                }
+                let _ = tokio::fs::remove_dir_all(self.item_tdir(it)).await;
+                it.page_media.store(2, Relaxed);
+                *it.name.lock().unwrap() = page_file_name(&it.url);
+                it.size.store(0, Relaxed);
+                it.done.store(0, Relaxed);
+                self.run(it).await
+            }
+        }
+    }
+
     async fn run_gallery(&self, it: &Arc<Item>) -> Result<()> {
         it.status.store(DOWNLOADING, Relaxed);
         it.size.store(0, Relaxed);
@@ -2893,7 +2973,7 @@ impl Manager {
         let status = child.wait().await?;
         let err_text = eh.await.unwrap_or_default();
         if !status.success() {
-            let msg = err_text
+            let raw = err_text
                 .lines()
                 .rev()
                 .find(|l| !l.trim().is_empty())
@@ -2901,6 +2981,8 @@ impl Manager {
                 .trim()
                 .trim_start_matches("ERROR: ")
                 .to_string();
+            // "Unsupported URL" is the tool saying there is nothing to play on that page: say that, not its jargon
+            let msg = if raw.contains("Unsupported URL") { ("No video on that page").to_string() } else { raw };
             bail!("{}", msg);
         }
         let Some(mut p) = final_path else { bail!("the video tool produced no file") };
