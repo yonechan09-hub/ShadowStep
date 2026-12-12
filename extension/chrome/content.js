@@ -115,8 +115,22 @@
   } catch (e) {}
 
   const LABEL = "\u2193 ShadowStep";
+  // what the pill says when this video offers no size to choose: it belongs where the list would have opened, so it is
+  // read at the moment the choice was going to be made
+  const STREAM_ONLY = "Only the streaming quality is available. Change it in the player and it will change.";
   const OPEN_FIRST = "Open the video first";
-  const QUALITIES = [["Best", 0], ["1080p", 1], ["720p", 2], ["480p", 3], ["Audio only", 4]];
+
+  const press = (el, fn) =>
+    el.addEventListener(
+      "click",
+      (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (justDragged) return;
+        fn();
+      },
+      true
+    );
 
   function closeMenu() {
     if (menu) menu.style.display = "none";
@@ -156,35 +170,70 @@
     return "";
   }
 
-  // Pressing the pill offers the sizes for this video. The app is the one that decides whether a size can be picked
-  // for this page (the same classifier it uses to download), so the pill never promises a choice it cannot honour.
+  // Pressing the pill offers the sizes THIS video really offers. The app runs the same probe a download runs, on this
+  // page, at the moment of the press, and answers with the heights it found: the list is that video's own, never a
+  // fixed ladder and never another video's. The probe takes seconds, so the pill says it is reading instead of sitting
+  // there looking frozen. Nothing is kept between presses.
+  let asking = false;
+  function noteMenu(text) {
+    while (menu.firstChild) menu.removeChild(menu.firstChild);
+    const n = document.createElement("div");
+    n.textContent = text;
+    n.className = "ss-note";
+    menu.appendChild(n);
+    menu.style.display = "block";
+  }
+
+  function fillMenu(sizes) {
+    while (menu.firstChild) menu.removeChild(menu.firstChild);
+    for (const sz of sizes) {
+      const it = document.createElement("div");
+      it.textContent = sz.label;
+      it.className = "ss-item";
+      press(it, () => sendVideo(0, sz.fmt));
+      menu.appendChild(it);
+    }
+  }
+
   function openSizes() {
-    if (!cur) return;
+    if (!cur || asking) return;
     const page = permalink(cur) || location.href;
-    let answered = false;
-    const ask = (ok) => {
-      if (answered) return;
-      answered = true;
-      if (ok) {
+    asking = true;
+    lab.textContent = "Reading the sizes\u2026";
+    const answer = (r) => {
+      if (!asking) return;
+      asking = false;
+      lab.textContent = LABEL;
+      const sizes = r && Array.isArray(r.sizes) ? r.sizes.filter((x) => x && x.fmt && x.label) : [];
+      if (sizes.length) {
+        fillMenu(sizes);
         menu.style.display = "block";
+        return;
+      }
+      if (r) {
+        // the app read the page and found nothing to choose: say it in the list's own place, then send the file as the
+        // page plays it. The note stays long enough to read and then goes.
+        sendVideo(undefined);
+        noteMenu(STREAM_ONLY);
+        setTimeout(closeMenu, 7000);
       } else {
-        const reset = (txt) => {
-          lab.textContent = txt;
-          setTimeout(() => { lab.textContent = LABEL; }, 2200);
-        };
-        reset("The size cannot be chosen here");
+        // no answer at all: send it, and the send itself reports why nothing came back
         sendVideo(undefined);
       }
     };
     try {
-      api.runtime.sendMessage({ type: "pickable", page }).then((r) => ask(!!(r && r.pick))).catch(() => ask(false));
-      setTimeout(() => ask(false), 1200); // no answer: offer nothing rather than a list that cannot act
+      api.runtime
+        .sendMessage({ type: "pickable", page })
+        .then((r) => answer(r || null))
+        .catch(() => answer(null));
+      // the probe stops itself in the app; this only covers an app that never answers at all
+      setTimeout(() => answer(null), 26000);
     } catch (e) {
-      ask(false);
+      answer(null);
     }
   }
 
-  function sendVideo(vq) {
+  function sendVideo(vq, fmt) {
     if (!cur) return;
     const v = cur;
     closeMenu();
@@ -196,6 +245,7 @@
     // the page names one video when the post has a permalink; otherwise it is the address we are on, as before
     const msg = { type: "video", src: v.currentSrc || v.src || "", page: permalink(v) || location.href };
     if (vq !== undefined) msg.vq = vq; // nothing picked: the saved setting decides
+    if (fmt) msg.fmt = fmt; // the size picked on the pill, as the probe named it for this video
     try {
       api.runtime
         .sendMessage(msg)
@@ -269,6 +319,8 @@
       "background:#FFFFFF;border:1px solid #DCD9D2;box-shadow:0 14px 34px rgba(17,17,19,.18)}" +
       ".ss-item{padding:7px 11px;border-radius:8px;cursor:pointer;color:#141416;font:600 12px Manrope,system-ui,sans-serif}" +
       ".ss-item:hover{background:rgba(79,70,229,.10);color:#4F46E5}" +
+      ".ss-note{padding:9px 12px;max-width:240px;color:#141416;line-height:1.4;white-space:normal;" +
+      "font:600 12px Manrope,system-ui,sans-serif}" +
       ".ss-toast{position:fixed;z-index:2147483647;right:16px;bottom:16px;max-width:300px;padding:9px 13px;border-radius:12px;" +
       "background:#4F46E5;color:#FFFFFF;box-shadow:0 8px 22px rgba(79,70,229,.32),0 2px 6px rgba(17,17,19,.18);" +
       "font:700 12.5px Manrope,system-ui,sans-serif;display:none}" +
@@ -277,23 +329,13 @@
       ".ss-menu{background:#222227;border-color:#2E2E35;box-shadow:0 14px 34px rgba(0,0,0,.5)}" +
       ".ss-item{color:#F3F3F5}" +
       ".ss-item:hover{background:rgba(93,95,240,.22);color:#FFFFFF}" +
+      ".ss-note{color:#F3F3F5}" +
       ".ss-toast{background:#5D5FF0;box-shadow:0 8px 22px rgba(93,95,240,.35),0 2px 6px rgba(0,0,0,.4)}}";
     (document.head || document.documentElement).appendChild(st);
   }
 
   function ensureBtn() {
     if (btn) return btn;
-    const press = (el, fn) =>
-      el.addEventListener(
-        "click",
-        (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (justDragged) return;
-          fn();
-        },
-        true
-      );
     ensureStyle();
     btn = document.createElement("div");
     btn.className = "ss-btn";
@@ -305,16 +347,9 @@
     arrow.textContent = "\u25BE";
     arrow.title = "Choose the quality for this download";
     arrow.className = "ss-arrow";
-    press(arrow, () => { menu.style.display = menu.style.display === "block" ? "none" : "block"; });
+    press(arrow, () => openSizes());
     menu = document.createElement("div");
     menu.className = "ss-menu";
-    for (const [name, vq] of QUALITIES) {
-      const it = document.createElement("div");
-      it.textContent = name;
-      it.className = "ss-item";
-      press(it, () => sendVideo(vq));
-      menu.appendChild(it);
-    }
     btn.appendChild(lab);
     btn.appendChild(arrow);
     btn.appendChild(menu);

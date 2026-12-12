@@ -23,6 +23,32 @@ struct AddReq {
     vq: Option<u8>, // video quality for this one download: 0 best, 1 = 1080p, 2 = 720p, 3 = 480p, 4 = audio only; missing = the saved setting
     #[serde(default)]
     src: String, // video: the media element's own address, tried as a plain download when the video tool cannot read the page
+    #[serde(default)]
+    fmt: String, // video: the format the person picked on the button, exactly as the probe named it for this video
+}
+
+// The format the extension picked, only as a yt-dlp selector is written: anything else is dropped instead of reaching
+// the tool. The probe that produced it is this app's own, so a malformed one can only come from a broken extension.
+fn clean_fmt(s: &str) -> String {
+    if s.is_empty() || s.len() > 160 || !s.chars().all(|c| c.is_ascii_alphanumeric() || "+[]=:._-/".contains(c)) {
+        return String::new();
+    }
+    s.to_string()
+}
+
+fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
 }
 
 #[derive(Deserialize)]
@@ -96,22 +122,49 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
     let method = req.method().clone();
     match (method, path.as_str()) {
         (Method::Get, "/ping") => respond(req, 200, r#"{"ok":true,"app":"shadowstep"}"#, cors),
-        // whether a size can be picked for a page: answered by the same function the download itself asks, so the
-        // extension can never promise something the app will not do
+        // The sizes this video really offers, for the list on the button over it. The probe is the same one a download
+        // runs, on this page, now: nothing is cached, so the list always belongs to the video it was asked about. It
+        // takes seconds, so it answers from a thread of its own and the rest of the API keeps working while it waits.
         (Method::Post, "/pickable") => {
             let mut body = String::new();
             let _ = req.as_reader().take(1 << 16).read_to_string(&mut body);
-            let url = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("url").and_then(|x| x.as_str()).map(|s| s.to_string())).unwrap_or_default();
-            let pick = crate::engine::is_single_video_page(&url);
-            let out = format!("{{\"ok\":true,\"pick\":{}}}", pick);
-            respond(req, 200, &out, cors)
+            let v = serde_json::from_str::<serde_json::Value>(&body).ok();
+            let field = |k: &str| v.as_ref().and_then(|v| v.get(k)).and_then(|x| x.as_str()).map(|s| s.to_string()).unwrap_or_default();
+            let url = field("url");
+            let cookie = field("cookie");
+            let own_cors: Option<String> = cors.map(|c| c.to_string());
+            let m = mgr.clone();
+            thread::spawn(move || {
+                let cors = own_cors.as_deref();
+                if !crate::engine::is_single_video_page(&url) {
+                    // a page that is not one video: the button sends the stream it was pressed on, so there is no
+                    // list to offer here and saying otherwise would promise a size the app will not honour
+                    return respond(req, 200, r#"{"ok":true,"pick":false,"sizes":[]}"#, cors);
+                }
+                let (tx, rx) = std::sync::mpsc::channel();
+                m.formats(url.clone(), url.clone(), cookie, move |r| {
+                    let _ = tx.send(r);
+                });
+                // the probe stops itself at 20 s; this is only the backstop for a probe that never answers at all
+                let list = rx
+                    .recv_timeout(std::time::Duration::from_secs(22))
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .unwrap_or_default();
+                let mut sizes: Vec<String> = Vec::new();
+                for c in list.iter().filter(|c| c.height > 0) {
+                    sizes.push(format!("{{\"label\":{},\"fmt\":{}}}", json_str(&format!("{}p", c.height)), json_str(&c.id)));
+                }
+                let out = format!("{{\"ok\":true,\"pick\":{},\"sizes\":[{}]}}", !sizes.is_empty(), sizes.join(","));
+                respond(req, 200, &out, cors)
+            });
         }
         (Method::Post, "/add") => {
             let mut body = String::new();
             let _ = req.as_reader().take(1 << 20).read_to_string(&mut body);
             match serde_json::from_str::<AddReq>(&body) {
                 Ok(a) if a.url.starts_with("http://") || a.url.starts_with("https://") || a.url.starts_with("magnet:") => {
-                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: a.filename, force_media: false, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: String::new(), audio: String::new(), alt: String::new(), sniff: false });
+                    let r = mgr.add_ext(a.url, AddOpts { referer: a.referer, cookie: a.cookie, filename: a.filename, force_media: false, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: clean_fmt(&a.fmt), src: String::new(), audio: String::new(), alt: String::new(), sniff: false });
                     let out = match r {
                         Some(id) => format!("{{\"ok\":true,\"id\":{}}}", id),
                         None => r#"{"ok":true,"queued":true}"#.to_string(),
@@ -148,7 +201,7 @@ fn handle(mgr: &Arc<Manager>, token: &str, mut req: Request) {
                 Ok(a) if a.url.starts_with("http://") || a.url.starts_with("https://") => {
                     // the cookies travel with this one request: they live in the item's memory only, are never
                     // written to disk, never shown and never logged, and are cleared once the attempt is over
-                    let opts = AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: !a.gallery, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: String::new(), src: a.src, audio: String::new(), alt: String::new(), sniff: false };
+                    let opts = AddOpts { referer: a.referer, cookie: a.cookie, filename: String::new(), force_media: !a.gallery, gallery: a.gallery, src_file: String::new(), vq: a.vq.filter(|q| *q <= 4), fmt: clean_fmt(&a.fmt), src: a.src, audio: String::new(), alt: String::new(), sniff: false };
                     // a video page the tool has to read opens the window, exactly as a typed link does: the quality row
                     // needs the site's real formats, and that is the only place they are shown
                     if !a.gallery {

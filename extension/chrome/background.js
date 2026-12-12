@@ -370,10 +370,12 @@ async function cfg() {
 // true when the last call to the app never got an answer (no app, or the 2.5 s abort): the pill needs to tell that
 // apart from the app answering and refusing
 let lastNoAnswer = false;
-async function call(c, path, body) {
+async function call(c, path, body, waitMs) {
   lastNoAnswer = false;
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 2500);
+  // the app answers a request at once, except the size probe: that one reads the page and takes seconds, so the
+  // caller that knows it is waiting on a probe says how long it is willing to wait
+  const timer = setTimeout(() => ctl.abort(), waitMs || 2500);
   try {
     const r = await fetch(`http://127.0.0.1:${c.port}${path}`, {
       method: body ? "POST" : "GET",
@@ -560,7 +562,7 @@ api.runtime.onInstalled.addListener(async () => {
 });
 
 // One place decides what to send: a direct file, a magnet link, a video site page, or the best video the page loaded.
-async function pickAndSend(c, { url, page, vq, video, src }) {
+async function pickAndSend(c, { url, page, vq, video, src, fmt }) {
   const post = async (path, body) => {
     const r = await call(c, path, Object.assign({ url: "", referer: "", cookie: "", filename: "" }, body));
     return !!(r && r.ok);
@@ -570,17 +572,17 @@ async function pickAndSend(c, { url, page, vq, video, src }) {
   if (/^https?:/i.test(url)) {
     // `video` = the address is a video the tool should read itself (a manifest, or a page we decided to send)
     if (video || MEDIA_SITE_RE.test(url)) {
-      return post("/media", { url, vq, src: src || "", referer: page || "", cookie: await cookieHeader(url) });
+      return post("/media", { url, vq, fmt: fmt || "", src: src || "", referer: page || "", cookie: await cookieHeader(url) });
     }
     // the quality and the element's own address travel here too: a direct address is exactly the case where the
     // window used to open on "From Settings" because the field never left the extension
-    return post("/add", { url, referer: page || "", cookie: await cookieHeader(url), vq, src: src || "" });
+    return post("/add", { url, referer: page || "", cookie: await cookieHeader(url), vq, fmt: fmt || "", src: src || "" });
   }
   // Nothing fetchable was given: the button over a video, a blob: stream inside the player, or the page-video
   // menu item. The page is then the only thing worth sending, and the app decides what is on it. YouTube used to
   // be the only page allowed here because every other site had no way to read one; the app reads pages now.
   if (/^https?:/i.test(page || "")) {
-    return post("/media", { url: page, vq, src: src || "", referer: page, cookie: await cookieHeader(page) });
+    return post("/media", { url: page, vq, fmt: fmt || "", src: src || "", referer: page, cookie: await cookieHeader(page) });
   }
   return false;
 }
@@ -735,9 +737,11 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === "pickable") {
     (async () => {
       const c = await cfg();
-      if (!c.token) return sendResponse({ pick: false });
-      const r = await call(c, "/pickable", { url: msg.page || "" });
-      sendResponse({ pick: !!(r && r.pick) });
+      if (!c.token) return sendResponse({ pick: false, sizes: [] });
+      const page = msg.page || "";
+      // the app reads the page itself; the page's own session cookies go with it, the same as a download
+      const r = await call(c, "/pickable", { url: page, cookie: await cookieHeader(page) }, 25000);
+      sendResponse({ pick: !!(r && r.pick), sizes: (r && Array.isArray(r.sizes) ? r.sizes : []) });
     })();
     return true;
   }
@@ -748,6 +752,8 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // the choice made in the popup travels with every grab the page itself does not speak for; the app honours it
     // through the page and says so when it cannot
     const pick = msg.vq === undefined || msg.vq === null ? Number(c.vq) || 0 : cleanVq(msg.vq);
+    // the size picked on the button over the video, exactly as the app named it when it was pressed
+    const fmt = typeof msg.fmt === "string" ? msg.fmt : "";
     if (msg.type === "magnet") {
       const r = await call(c, "/add", { url: msg.url, referer: "", cookie: "", filename: "" });
       return sendResponse({ ok: !!(r && r.ok) });
@@ -765,18 +771,18 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // http(s) address, then ask the person to open the video first. Never the bare page as the link.
         if (await offerSniffed(c, sender.tab, page, pick)) return sendResponse({ ok: true });
         if (/^https?:/i.test(msg.src || "")) {
-          const ok = await pickAndSend(c, { url: msg.src, page, vq: pick });
+          const ok = await pickAndSend(c, { url: msg.src, page, vq: pick, fmt });
           return sendResponse({ ok });
         }
         return sendResponse({ ok: false, why: "open-first" });
       }
       // the page decides, not the video's own address (YouTube plays from blob: streams)
-      const ok = await pickAndSend(c, { url: "", page, vq: pick });
+      const ok = await pickAndSend(c, { url: "", page, vq: pick, fmt });
       return sendResponse({ ok });
     }
     if (msg.type === "media") {
       if (!/^https?:/i.test(msg.url || "")) return sendResponse({ ok: false });
-      const r = await call(c, "/media", { url: msg.url, referer: "", cookie: "", filename: "", vq: cleanVq(msg.vq) });
+      const r = await call(c, "/media", { url: msg.url, referer: "", cookie: "", filename: "", vq: cleanVq(msg.vq), fmt: typeof msg.fmt === "string" ? msg.fmt : "" });
       return sendResponse({ ok: !!(r && r.ok) });
     }
     sendResponse({ ok: false });

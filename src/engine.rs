@@ -57,6 +57,7 @@ pub struct AddOpts {
 pub struct FmtChoice {
     pub id: String,
     pub label: String,
+    pub height: u32, // the picture height this entry downloads at; 0 for the two entries that are not a height
 }
 
 pub struct Item {
@@ -2140,7 +2141,7 @@ fn size_text(n: f64) -> String {
 /// resolution it can actually give, then "Audio only", which is always there. The first entry is the saved
 /// quality setting, so a user who never opens the list gets exactly what they get today.
 fn fmt_choices(j: &serde_json::Value) -> Vec<FmtChoice> {
-    let mut out = vec![FmtChoice { id: String::new(), label: ("From Settings").to_string() }];
+    let mut out = vec![FmtChoice { id: String::new(), label: ("From Settings").to_string(), height: 0 }];
     let mut best: std::collections::BTreeMap<u32, (f64, String, String, u64)> = std::collections::BTreeMap::new();
     if let Some(list) = j.get("formats").and_then(|f| f.as_array()) {
         for f in list {
@@ -2176,10 +2177,10 @@ fn fmt_choices(j: &serde_json::Value) -> Vec<FmtChoice> {
         if *size > 0 {
             label.push_str(&format!(" \u{00b7} {}", size_text(*size as f64)));
         }
-        out.push(FmtChoice { id: sel.clone(), label });
+        out.push(FmtChoice { id: sel.clone(), label, height: *h });
     }
     // audio only always has a place, even when the site offers nothing else worth showing
-    out.push(FmtChoice { id: ("audio").to_string(), label: ("Audio only (m4a)").to_string() });
+    out.push(FmtChoice { id: ("audio").to_string(), label: ("Audio only (m4a)").to_string(), height: 0 });
     out
 }
 

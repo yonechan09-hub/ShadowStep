@@ -720,7 +720,7 @@ type Batch = Arc<Mutex<GrabBatch>>;
 type FmtIds = Arc<Mutex<Vec<String>>>; // Arc<Mutex<..>>: the list is filled from the event loop callback
 
 /// Show the "new download" window for one link (file name and size are checked in the background).
-fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, more: usize, cur: &Cur, fmts: &FmtIds, size0: &Rc<RefCell<String>>) {
+fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, more: usize, cur: &Cur, size0: &Rc<RefCell<String>>) {
     let torrent = is_torrent(&url);
     let gallery = !torrent && (opts.gallery || is_gallery_site(&url));
     let media = !torrent && !gallery && (opts.force_media || is_media_site(&url));
@@ -738,12 +738,17 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     } else if gallery {
         ("Image gallery (all the pictures)").to_string()
     } else if media {
+        // a size picked on the button over the video: the window says so instead of naming a rung of the old ladder
+        if !opts.fmt.is_empty() {
+            ("Video, the size you picked").to_string()
+        } else {
         match opts.vq {
             Some(1) => ("Video, up to 1080p").to_string(),
             Some(2) => ("Video, up to 720p").to_string(),
             Some(3) => ("Video, up to 480p").to_string(),
             Some(4) => ("Audio only").to_string(),
             _ => ("Video, best quality available").to_string(),
+        }
         }
     } else {
         ("Checking...").to_string()
@@ -762,34 +767,6 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
     // setting when it sent none
     u.set_dlg_open(true);
     bring_front(&u);
-    if media {
-        // the real formats the site offers, in the background: the window is usable and Start is never blocked
-        let w = u.as_weak();
-        let target = url.clone();
-        let ids = fmts.clone();
-        m.formats(url.clone(), opts.referer.clone(), opts.cookie.clone(), move |res| {
-            let _ = w.upgrade_in_event_loop(move |u| {
-                if u.get_dlg_url().as_str() != target.as_str() {
-                    return;
-                }
-                match res {
-                    Ok(list) => {
-                        let mut labels = Vec::new();
-                        let mut sel = Vec::new();
-                        for c in &list {
-                            labels.push(SharedString::from(c.label.clone()));
-                            sel.push(c.id.clone());
-                        }
-                        *ids.lock().unwrap() = sel;
-
-                    }
-                    Err(e) => {
-                        let _ = e; // the window shows no format list any more: nothing to say here
-                    }
-                }
-            });
-        });
-    }
     if !locked {
         let w = u.as_weak();
         let target = url.clone();
@@ -1393,7 +1370,6 @@ struct Ctx {
     confirm_q: Rc<RefCell<VecDeque<(String, AddOpts)>>>,
     cur: Cur,
     batch: Batch, // a Grab links batch waiting in the same window
-    dlg_fmts: FmtIds, // the formats behind the quality list in that window
     dlg_size0: Rc<RefCell<String>>, // what the Size row said when the window opened, so From Settings can put it back
     cm_fmts: FmtIds,  // the same for the row menu
     wins: Wins,
@@ -1455,7 +1431,6 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     let confirm_q = ctx.confirm_q.clone();
     let cur = ctx.cur.clone();
     let batch = ctx.batch.clone();
-    let dlg_fmts = ctx.dlg_fmts.clone();
     let cm_fmts = ctx.cm_fmts.clone();
     let wins = ctx.wins.clone();
     let qsel = ctx.qsel.clone();
@@ -2523,7 +2498,6 @@ fn main() -> anyhow::Result<()> {
         confirm_q: Rc::new(RefCell::new(VecDeque::new())),
         cur: Rc::new(RefCell::new(None)),
         batch: Arc::new(Mutex::new(GrabBatch::default())),
-        dlg_fmts: Arc::new(Mutex::new(Vec::new())),
         dlg_size0: Rc::new(RefCell::new(String::new())),
         cm_fmts: Arc::new(Mutex::new(Vec::new())),
         wins: Rc::new(RefCell::new(HashMap::new())),
@@ -2768,7 +2742,7 @@ fn main() -> anyhow::Result<()> {
                     let next = q.borrow_mut().pop_front();
                     if let Some((url, o)) = next {
                         let more = q.borrow().len();
-                        show_confirm(u, &m, url, o, more, &cur, &ctx.dlg_fmts, &ctx.dlg_size0);
+                        show_confirm(u, &m, url, o, more, &cur, &ctx.dlg_size0);
                     }
                 }
             }

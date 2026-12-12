@@ -38,7 +38,7 @@ Magnet links and `.torrent` files through aria2. Choose the files before the dow
 <img src="docs/screenshots/extension-overlay.png" width="820" alt="The ↓ ShadowStep button on the player of a video page">
 
 ### Video sites
-YouTube and other yt-dlp sites, at the quality in Settings (Best available, 1080p, 720p, 480p or Audio only), or picked for one download from the sizes that site really offers for that video.
+YouTube and other yt-dlp sites. The size is chosen on the button over the video, from the sizes that video really offers, so nothing is guessed and nothing is picked for you. The right-click menu sends the best available and offers no choice, and the download window has no quality choice either. The quality in Settings (Best available, 1080p, 720p, 480p or Audio only) is the default used when no size was picked.
 
 ### Galleries
 Flickr, DeviantArt, Pixiv, ArtStation, Imgur albums and Wikimedia Commons categories, through gallery-dl. All pictures of a gallery land in one folder.
@@ -60,6 +60,8 @@ Light and dark, Manrope for text, JetBrains Mono for the numbers, hairline borde
 Right-click any download for pause, speed limit, schedule and "delete with files". A progress window per download and a completed window when a file finishes. Lives in the tray and keeps downloading with no window open. Portable mode, start with Windows, and `shadowstep.exe <url or magnet>` from the command line.
 
 ## Browser extension
+
+**The size of a video.** Press the **↓ ShadowStep** button over a video and it reads the sizes that video offers, then lists them; picking one sends that size. The list is that video's own, read again on every press, so a video whose best is 480 shows 480 and nothing else. Where no size can be chosen - a page that is not one video, or a site the app cannot read - the button says "Only the streaming quality is available. Change it in the player and it will change." in the place the list would have opened, and sends the file as the page plays it. The right-click menu sends the best available and never offers a choice.
 
 **Videos in a feed.** On a feed or home page (an address that is only the site, such as `facebook.com`) the page itself does not name the video, so the **↓ ShadowStep** button and the right-click menu send the video request the page made while it played. If none has been seen yet, they say "Open the video first": play the video for a moment, or open it on its own page, and press the button again. This works the same in Firefox and Chrome.
 
