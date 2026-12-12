@@ -154,11 +154,44 @@ async function sendTaken(info) {
 // watches. The addresses are signed and short-lived, so an old one is never offered.
 const MEDIA_TTL = 10 * 60 * 1000; // an entry older than this is not worth offering
 const MEDIA_FRESH = 20 * 1000; // "the one he is looking at": fetched within this window of the click
-const MEDIA_PAIR = 3000; // an audio track has to be this close to its video track to belong to it
 const MEDIA_MAX = 40; // per tab
 const mediaByTab = new Map(); // tabId -> [{ url, ct, kind, len, page, at }]
 
+// Facebook says which track a stream address is for inside its efg parameter, and the content type does not say it: the
+// audio track is served as video/mp4 exactly like the video. It also carries the video's own id, which is how a track is
+// matched to the video he is looking at instead of to whichever request happened to arrive last.
+function efgInfo(u) {
+  try {
+    const p = new URL(u).searchParams.get("efg");
+    if (!p) return null;
+    const b = p.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = b + "=".repeat((4 - (b.length % 4)) % 4);
+    const o = JSON.parse(atob(pad));
+    const tag = String(o.vencode_tag || "");
+    const audio = /audio|heaac|aac/i.test(tag) && !/video|avc|h264|h265|vp9|av1/i.test(tag);
+    return { vid: o.video_id ? String(o.video_id) : "", audio, tag, bitrate: Number(o.bitrate || 0) };
+  } catch (e) {
+    return null;
+  }
+}
+
+// The player asks for byte ranges of one address, so a captured request is a few kilobytes out of the middle of a
+// stream. The address without the range is the track itself, and that is what has to be handed on.
+function trackAddress(u) {
+  try {
+    const x = new URL(u);
+    if (!x.searchParams.has("bytestart") && !x.searchParams.has("byteend")) return u;
+    x.searchParams.delete("bytestart");
+    x.searchParams.delete("byteend");
+    return x.toString();
+  } catch (e) {
+    return u;
+  }
+}
+
 function mediaKind(url, ct) {
+  const e = efgInfo(url);
+  if (e && e.vid) return e.audio ? "audio" : "video"; // the site's own word beats the content type
   if (/^audio\//i.test(ct)) return "audio";
   if (/mpegurl|dash\+xml/i.test(ct) || /\.(m3u8|mpd)(\?|#|$)/i.test(url)) return "manifest";
   if (/\.(m4a|mp4a|aac|mp3|ogg|flac|wav)(\?|#|$)/i.test(url)) return "audio";
@@ -173,16 +206,24 @@ function rememberMedia(details) {
     const ct = (headerVal(details.responseHeaders, "content-type") || "").toLowerCase();
     const isMedia = /^(video|audio)\//i.test(ct) || /mpegurl|dash\+xml/i.test(ct);
     if (!isMedia) return; // a page, a script, an image: not this
-    const len = Number(headerVal(details.responseHeaders, "content-length") || 0) || 0;
+    const url = trackAddress(details.url);
     const at = Date.now();
+    // a fragment says how far into the track it is, which is the only size hint there is for a track still buffering
+    let len = Number(headerVal(details.responseHeaders, "content-length") || 0) || 0;
+    try {
+      const be = Number(new URL(details.url).searchParams.get("byteend") || 0);
+      if (be > 0) len = Math.max(len, be + 1);
+    } catch (e) {}
+    const efg = efgInfo(details.url);
     const list = mediaByTab.get(details.tabId) || [];
-    const i = list.findIndex((r) => r.url === details.url);
+    const i = list.findIndex((r) => r.url === url);
     if (i >= 0) {
       list[i].at = at;
-      if (len) list[i].len = len;
+      list[i].len = Math.max(list[i].len || 0, len);
       if (ct) list[i].ct = ct;
+      if (efg && efg.vid) list[i].vid = efg.vid;
     } else {
-      list.push({ url: details.url, ct, kind: mediaKind(details.url, ct), len, page: details.documentUrl || details.originUrl || "", at });
+      list.push({ url, ct, kind: mediaKind(details.url, ct), len, vid: (efg && efg.vid) || "", page: details.documentUrl || details.originUrl || "", at });
     }
     list.sort((a, b) => a.at - b.at);
     mediaByTab.set(details.tabId, list.filter((r) => at - r.at <= MEDIA_TTL).slice(-MEDIA_MAX));
@@ -193,13 +234,19 @@ function rememberMedia(details) {
 // post in the feed was fetched earlier. Size only breaks a tie inside the same couple of seconds.
 function sniffedCandidates(tabId) {
   const now = Date.now();
-  const fresh = (mediaByTab.get(tabId) || []).filter((r) => now - r.at <= MEDIA_FRESH);
-  fresh.sort((a, b) => (b.at - a.at) || (b.len - a.len));
-  const v = fresh.find((r) => r.kind === "video");
-  const m = fresh.find((r) => r.kind === "manifest");
-  const alt = fresh.filter((r) => r.kind === "video").find((r) => r !== v);
-  const a = fresh.find((r) => r.kind === "audio" && v && Math.abs(r.at - v.at) <= MEDIA_PAIR);
-  return { v, m, alt, a };
+  const live = (mediaByTab.get(tabId) || []).filter((r) => now - r.at <= MEDIA_TTL);
+  if (!live.length) return {};
+  // the newest request names the video: a preview buffers in one burst, so the track that just asked for bytes is the
+  // one on screen, and every other track of that same video belongs with it whatever its content type said
+  live.sort((a, b) => b.at - a.at || (b.len || 0) - (a.len || 0));
+  const newest = live[0];
+  const sameVideo = newest.vid ? (r) => r.vid === newest.vid : (r) => now - r.at <= MEDIA_FRESH;
+  const group = live.filter(sameVideo);
+  const big = (list) => list.slice().sort((a, b) => (b.len || 0) - (a.len || 0));
+  const vids = big(group.filter((r) => r.kind === "video"));
+  const auds = big(group.filter((r) => r.kind === "audio"));
+  const mans = big(group.filter((r) => r.kind === "manifest"));
+  return { v: vids[0], alt: vids[1], a: auds[0], m: mans[0], vid: newest.vid };
 }
 
 // Nothing the page exposes can be downloaded here, so the request the page made is the only route. Returns true when
@@ -212,12 +259,12 @@ async function offerSniffed(c, tab, page) {
     if (!cand) return false;
     const r = await call(c, "/sniff", {
       url: cand.url,
-      audio: cand.kind === "video" && b.a ? b.a.url : "",
+      audio: cand.kind === "video" && b.a && b.a.url !== cand.url ? b.a.url : "",
       alt: b.alt ? b.alt.url : "",
       referer: page || "",
       cookie: await cookieHeader(cand.url),
     });
-    dbg("sniffed offer: " + cand.kind + " " + (r && r.ok ? "taken" : "refused"));
+    dbg("sniffed offer: " + cand.kind + " vid=" + (b.vid || "?") + " audio=" + (b.a ? "yes" : "no") + " " + (r && r.ok ? "taken" : "refused"));
     return !!(r && r.ok);
   } catch (e) {
     return false;
