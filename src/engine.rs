@@ -453,6 +453,8 @@ impl Manager {
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN srcfile TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN bttrack TEXT NOT NULL DEFAULT ''", []); // torrent: extra trackers the user added
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN vq INTEGER NOT NULL DEFAULT 255", []); // per-download video quality
+        // why the last run failed, so the Failed view still says it after a restart
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN error TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN limkb INTEGER NOT NULL DEFAULT 0", []); // per-download speed limit
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN tmpdir TEXT NOT NULL DEFAULT ''", []); // temp folder it was started with
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN startat INTEGER NOT NULL DEFAULT 0", []); // per-download schedule
@@ -473,7 +475,7 @@ impl Manager {
         }
         let mut items = Vec::new();
         {
-            let mut st = conn.prepare("SELECT id,url,dir,name,size,done,status,referer,media,queue,prio,trashed,btname,btsel,srcfile,vq,limkb,tmpdir,startat,stopat,bttrack,doneat,fmt FROM downloads ORDER BY id")?;
+            let mut st = conn.prepare("SELECT id,url,dir,name,size,done,status,referer,media,queue,prio,trashed,btname,btsel,srcfile,vq,limkb,tmpdir,startat,stopat,bttrack,doneat,fmt,error FROM downloads ORDER BY id")?;
             let rows = st.query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -499,10 +501,11 @@ impl Manager {
                     r.get::<_, String>(20)?,
                     r.get::<_, i64>(21)?,
                     r.get::<_, String>(22)?,
+                    r.get::<_, String>(23)?,
                 ))
             })?;
             for row in rows {
-                let (id, url, dir, name, size, done, status, referer, media, queue, prio, trashed, btname, btsel, srcfile, vq, limkb, tmpdir, startat, stopat, bttrack, doneat, fmt) = row?;
+                let (id, url, dir, name, size, done, status, referer, media, queue, prio, trashed, btname, btsel, srcfile, vq, limkb, tmpdir, startat, stopat, bttrack, doneat, fmt, why) = row?;
                 let status = status as u8;
                 // anything that was running when the app closed comes back paused
                 let status = if status == COMPLETED || status == FAILED { status } else { PAUSED };
@@ -512,6 +515,7 @@ impl Manager {
                 it.trashed.store(trashed != 0, Relaxed);
                 it.bt_known.store(btname != 0, Relaxed);
                 *it.fmt.lock().unwrap() = split_fmt(&fmt);
+                *it.error.lock().unwrap() = why; // the reason the last run failed, kept across restarts
                 *it.bt_sel.lock().unwrap() = btsel;
                 *it.src_file.lock().unwrap() = srcfile;
                 *it.bt_trackers.lock().unwrap() = bttrack;
@@ -1844,8 +1848,8 @@ impl Manager {
         };
         if let Ok(db) = self.db.lock() {
             let _ = db.execute(
-                "UPDATE downloads SET name=?1,size=?2,done=?3,status=?4,queue=?5,prio=?6,trashed=?7,btname=?8,btsel=?9,limkb=?10,tmpdir=?11,startat=?12,stopat=?13,bttrack=?14,doneat=?16,fmt=?17 WHERE id=?15",
-                params![it.name(), it.size.load(Relaxed) as i64, it.done.load(Relaxed) as i64, it.status() as i64, it.queue.load(Relaxed), it.prio.load(Relaxed) as i64, it.trashed.load(Relaxed) as i64, it.bt_known.load(Relaxed) as i64, it.bt_sel.lock().unwrap().clone(), it.limit_kb.load(Relaxed) as i64, it.tmp_root.lock().unwrap().to_string_lossy().to_string(), *it.start_at.lock().unwrap(), *it.stop_at.lock().unwrap(), it.bt_trackers.lock().unwrap().clone(), it.id, *it.done_at.lock().unwrap(), fmt],
+                "UPDATE downloads SET name=?1,size=?2,done=?3,status=?4,queue=?5,prio=?6,trashed=?7,btname=?8,btsel=?9,limkb=?10,tmpdir=?11,startat=?12,stopat=?13,bttrack=?14,doneat=?16,fmt=?17,error=?18 WHERE id=?15",
+                params![it.name(), it.size.load(Relaxed) as i64, it.done.load(Relaxed) as i64, it.status() as i64, it.queue.load(Relaxed), it.prio.load(Relaxed) as i64, it.trashed.load(Relaxed) as i64, it.bt_known.load(Relaxed) as i64, it.bt_sel.lock().unwrap().clone(), it.limit_kb.load(Relaxed) as i64, it.tmp_root.lock().unwrap().to_string_lossy().to_string(), *it.start_at.lock().unwrap(), *it.stop_at.lock().unwrap(), it.bt_trackers.lock().unwrap().clone(), it.id, *it.done_at.lock().unwrap(), fmt, it.error()],
             );
         }
     }

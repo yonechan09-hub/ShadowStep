@@ -1180,7 +1180,8 @@ component TRow inherits Rectangle {
             if root.stalled : Text { text: ("Stalled (") + root.r.pct-text + ")"; color: Tokens.am-text; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             if root.live : Text { text: root.r.pct-text; color: Tokens.ind-text; font-family: "JetBrains Mono"; font-size: 12px; font-weight: 600; vertical-alignment: center; }
             if root.r.kind == 1 : Text { text: ("Paused (") + root.r.pct-text + ")"; color: Tokens.txt2; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
-            if root.r.kind == 3 : Text { text: "Failed"; color: Tokens.rs; font-size: 13px; font-weight: 500; vertical-alignment: center; }
+            // the reason, not just the word: the row is where a failure is noticed, so it is where it must say why
+            if root.r.kind == 3 : Text { text: root.r.state; color: Tokens.rs; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
         }
 

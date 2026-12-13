@@ -879,6 +879,45 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &
     u.set_dlg_open(false);
 }
 
+/// A failure reason short enough for the Status cell: one line, no request wrapper, and never empty.
+fn why_short(raw: &str) -> String {
+    let mut t = raw.trim().to_string();
+    // reqwest wraps everything in "error sending request for url (…): the part that matters", and the wrapper is noise
+    if let Some(rest) = t.strip_prefix("error sending request for url (") {
+        if let Some(i) = rest.find("): ") {
+            t = rest[i + 3..].trim().to_string();
+        }
+    }
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.is_empty() {
+        return "no reason was recorded".to_string();
+    }
+    // the status cell is about twenty characters wide, so the common network failures get a word that fits instead of
+    // being cut off; the full text stays in the progress window
+    let low = t.to_ascii_lowercase();
+    let has = |n: &str| low.contains(n);
+    if has("dns error") || has("lookup address") || has("name or service not known") || has("failed to lookup") {
+        return "no DNS".to_string();
+    }
+    if has("connection refused") {
+        return "refused".to_string();
+    }
+    if has("timed out") || has("timeout") {
+        return "timed out".to_string();
+    }
+    if has("certificate") || has("tls") || has("ssl") {
+        return "bad cert".to_string();
+    }
+    if has("connection reset") || has("broken pipe") || has("unexpected eof") {
+        return "dropped".to_string();
+    }
+    let mut out: String = t.chars().take(60).collect();
+    if t.chars().count() > 60 {
+        out.push('\u{2026}');
+    }
+    out
+}
+
 fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64) {
     let st = it.status();
     let size = it.size.load(Relaxed) as f64;
@@ -2913,7 +2952,8 @@ fn main() -> anyhow::Result<()> {
                     ASSEMBLING => (("Finishing…").to_string(), 6),
                     // a page with no video on it was saved as a file: the row says so instead of "Completed"
                     COMPLETED => ((if it.page_media.load(Relaxed) == 2 { "Page saved" } else { "Completed" }).to_string(), 2),
-                    _ => (("Failed").to_string(), 3),
+                    // why it failed belongs on the row: "Failed" alone is the one thing that cannot be acted on
+                    _ => (format!("Failed: {}", why_short(&it.error())), 3),
                 };
                 let size_txt = if size > 0.0 { fmt_size(size) } else { "?".to_string() };
                 // Peers / Quality is torrent telemetry and nothing else: seeds, peers and what the
