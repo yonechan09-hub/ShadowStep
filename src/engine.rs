@@ -32,6 +32,31 @@ const MAX_PARALLEL_DOWNLOADS: usize = 6; // hard cap over all queues together
 // A refusal that usually passes gets another go: the waits before each attempt after the first, in seconds. Four
 // attempts in all, about seven minutes of trying, and then it is Failed for real.
 const RETRY_WAITS: [i64; 3] = [30, 120, 300];
+// tries for the size/metadata request, in place: half a second, then a second
+const PROBE_TRIES: u32 = 3;
+
+/// The sentence a person needs from a failure. reqwest's own sentence is only "error sending request for url (…)",
+/// which tells nobody anything, so the cause behind it is kept instead; a plain "HTTP 403" is already the whole story.
+fn err_text(e: &anyhow::Error) -> String {
+    let mut best = String::new();
+    for c in e.chain() {
+        let t = c.to_string();
+        let t = t.trim();
+        if t.is_empty()
+            || t.starts_with("error sending request")
+            || t.starts_with("error decoding response body")
+            || t.starts_with("request or response body error")
+        {
+            continue;
+        }
+        best = t.to_string();
+    }
+    if best.is_empty() {
+        e.to_string()
+    } else {
+        best
+    }
+}
 
 /// "Retrying in 2m (2/4)": how long is left, and which attempt is coming. Rounding is up, so a wait never reads as
 /// finished while it is still running.
@@ -54,6 +79,14 @@ fn retry_wait_text(left: i64, n: usize) -> String {
 /// gone (401, 403, 404, 410) is not retried here - the run loop already looked for a fresh link on the page it came
 /// from, once, and after that it should fail.
 fn is_transient_err(e: &anyhow::Error) -> bool {
+    // reqwest knows what happened, so ask it rather than reading the sentence it prints: its Display is only
+    // "error sending request for url (…)", and the cause (reset, refused, DNS, TLS, connect timeout, body cut short)
+    // lives in the source, out of reach of a word list
+    if let Some(r) = e.downcast_ref::<reqwest::Error>() {
+        if r.is_timeout() || r.is_connect() || r.is_body() || r.is_request() {
+            return true;
+        }
+    }
     let t = e.to_string();
     if let Some(code) = t.strip_prefix("HTTP ") {
         return matches!(code.parse::<u16>(), Ok(429) | Ok(500..=599));
@@ -69,6 +102,8 @@ fn is_transient_err(e: &anyhow::Error) -> bool {
         "connection closed",
         "incomplete",
         "error decoding response body",
+        "request or response body error",
+        "the server did not answer",
         "temporarily unavailable",
     ]
     .iter()
@@ -1762,7 +1797,7 @@ impl Manager {
             m.wake.notify_waiters();
             if let Err(e) = r {
                 if it.ctl.load(Relaxed) == RUN {
-                    *it.error.lock().unwrap() = e.to_string();
+                    *it.error.lock().unwrap() = err_text(&e);
                     let n = it.retry_n.load(Relaxed) as usize;
                     if is_transient_err(&e) && n < RETRY_WAITS.len() {
                         // a refusal that usually passes: wait, then try again by itself. It stays queued, so it is
@@ -1999,9 +2034,30 @@ impl Manager {
         it.error.lock().unwrap().clear();
         it.note.lock().unwrap().clear();
 
-        let (total, ranged, fname, mtime, ctype) = match tokio::time::timeout(Duration::from_secs(30), self.probe(it)).await {
-            Ok(r) => r?,
-            Err(_) => bail!("the server did not answer"),
+        // the size request is the first thing to touch the host, and it used to have no second chance at all: a blip
+        // there lost the download before it started. It now gets the same few tries as a block, then says why.
+        let mut probe_try = 0u32;
+        let (total, ranged, fname, mtime, ctype) = loop {
+            probe_try += 1;
+            match tokio::time::timeout(Duration::from_secs(30), self.probe(it)).await {
+                Ok(Ok(v)) => break v,
+                Ok(Err(e)) => {
+                    if !is_transient_err(&e) || probe_try >= PROBE_TRIES {
+                        return Err(e);
+                    }
+                }
+                Err(_) => {
+                    if probe_try >= PROBE_TRIES {
+                        return Err(anyhow::anyhow!("the server did not answer"));
+                    }
+                }
+            }
+            // a pause or a stop during the wait ends it here, without a retry
+            if it.ctl.load(Relaxed) != RUN {
+                it.status.store(PAUSED, Relaxed);
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(500 * (1 << (probe_try - 1)))).await;
         };
         // The address has no file extension and the server answered with a page: that is a video page, not a file.
         // The video tool gets one go at it (see video_then_page); a link that returns a real file type never
