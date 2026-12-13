@@ -29,6 +29,51 @@ const CANCEL: u8 = 2;
 
 const CONNECTIONS: usize = 16;
 const MAX_PARALLEL_DOWNLOADS: usize = 6; // hard cap over all queues together
+// A refusal that usually passes gets another go: the waits before each attempt after the first, in seconds. Four
+// attempts in all, about seven minutes of trying, and then it is Failed for real.
+const RETRY_WAITS: [i64; 3] = [30, 120, 300];
+
+/// "Retrying in 2m (2/4)": how long is left, and which attempt is coming. Rounding is up, so a wait never reads as
+/// finished while it is still running.
+fn retry_wait_text(left: i64, n: usize) -> String {
+    let when = if left >= 60 {
+        let m = (left + 59) / 60;
+        if m >= 60 {
+            format!("{}h", (m + 59) / 60)
+        } else {
+            format!("{}m", m)
+        }
+    } else {
+        format!("{}s", left.max(1))
+    };
+    let total = RETRY_WAITS.len() + 1;
+    format!("Retrying in {} ({}/{})", when, (n + 1).min(total), total)
+}
+
+/// Whether a failed transfer is worth trying again: the host said "not now" rather than "not ever". A link that is
+/// gone (401, 403, 404, 410) is not retried here - the run loop already looked for a fresh link on the page it came
+/// from, once, and after that it should fail.
+fn is_transient_err(e: &anyhow::Error) -> bool {
+    let t = e.to_string();
+    if let Some(code) = t.strip_prefix("HTTP ") {
+        return matches!(code.parse::<u16>(), Ok(429) | Ok(500..=599));
+    }
+    let low = t.to_ascii_lowercase();
+    [
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection refused",
+        "unexpected eof",
+        "broken pipe",
+        "connection closed",
+        "incomplete",
+        "error decoding response body",
+        "temporarily unavailable",
+    ]
+    .iter()
+    .any(|n| low.contains(n))
+}
 const MIN_BLOCK: u64 = 1 << 20; // 1 MiB: a 20 MB file splits into all 16 parts instead of 5, so the connections are actually used
 const MAX_BLOCK: u64 = 64 << 20;
 const NAME_BATCH_CAP_SECS: u64 = 15; // a Grab links batch is never held up longer than this by a slow host
@@ -69,6 +114,10 @@ pub struct Item {
     pub done: AtomicU64,
     pub status: AtomicU8,
     pub error: Mutex<String>,
+    // how many times this transfer has failed since it was last started by hand, and when the next automatic attempt
+    // is due (unix seconds, 0 = none). A waiting item stays QUEUED: it is going to try again, so it is not Failed.
+    pub retry_n: AtomicU8,
+    pub retry_at: Mutex<i64>,
     pub referer: String,
     pub media: bool, // true = handled by the video tool (YouTube and friends); galleries are marked too
     pub gallery: bool, // true = an image gallery, handled by the gallery tool (gallery-dl)
@@ -177,6 +226,8 @@ impl Item {
             page_media: AtomicU8::new(0),
             fmt: Mutex::new((String::new(), String::new())),
             note: Mutex::new(String::new()),
+            retry_n: AtomicU8::new(0),
+            retry_at: Mutex::new(0),
             src_fallback: Mutex::new(String::new()),
             audio: Mutex::new(String::new()),
             alt: Mutex::new(String::new()),
@@ -210,6 +261,18 @@ impl Item {
     pub fn done_at(&self) -> i64 {
         *self.done_at.lock().unwrap()
     }
+    /// "Retrying in 2m (2/4)" while this download waits for its next automatic attempt, or nothing.
+    pub fn retry_text(&self) -> Option<String> {
+        if self.status() != QUEUED {
+            return None;
+        }
+        let at = *self.retry_at.lock().unwrap();
+        if at <= 0 {
+            return None;
+        }
+        Some(retry_wait_text((at - now_secs() as i64).max(0), self.retry_n.load(Relaxed) as usize))
+    }
+
     pub fn error(&self) -> String {
         self.error.lock().unwrap().clone()
     }
@@ -624,6 +687,7 @@ impl Manager {
                 }
                 m2.schedule_tick();
                 m2.item_schedule_tick();
+                m2.retry_tick();
                 m2.close_idle_aria().await;
             }
         });
@@ -677,6 +741,19 @@ impl Manager {
                     self.pause(&it);
                 }
                 self.save(&it);
+            }
+        }
+    }
+
+    /// Start the downloads whose automatic retry has come due. They were left queued, so they take their place in the
+    /// queue and a free slot like anything else - a retry never jumps ahead of other work.
+    fn retry_tick(self: &Arc<Self>) {
+        let now = now_secs() as i64;
+        for it in self.snapshot() {
+            let at = *it.retry_at.lock().unwrap();
+            if at > 0 && now >= at && it.status() == QUEUED && !it.trashed.load(Relaxed) {
+                *it.retry_at.lock().unwrap() = 0;
+                self.start_retry(&it);
             }
         }
     }
@@ -1585,6 +1662,18 @@ impl Manager {
     }
 
     pub fn start(self: &Arc<Self>, it: &Arc<Item>) {
+        // started by hand (or by a schedule): the attempts start again from the first one
+        it.retry_n.store(0, Relaxed);
+        *it.retry_at.lock().unwrap() = 0;
+        self.start_inner(it);
+    }
+
+    /// The retry tick's own start: the count of attempts so far has to survive it.
+    fn start_retry(self: &Arc<Self>, it: &Arc<Item>) {
+        self.start_inner(it);
+    }
+
+    fn start_inner(self: &Arc<Self>, it: &Arc<Item>) {
         if it.torrent {
             dbg_log(&format!(
                 "start: torrent id={} selection={:?} status_before={} previews_open={}",
@@ -1674,11 +1763,24 @@ impl Manager {
             if let Err(e) = r {
                 if it.ctl.load(Relaxed) == RUN {
                     *it.error.lock().unwrap() = e.to_string();
-                    it.status.store(FAILED, Relaxed);
+                    let n = it.retry_n.load(Relaxed) as usize;
+                    if is_transient_err(&e) && n < RETRY_WAITS.len() {
+                        // a refusal that usually passes: wait, then try again by itself. It stays queued, so it is
+                        // not in the Failed view and the row can say what is happening.
+                        it.retry_n.store(n as u8 + 1, Relaxed);
+                        *it.retry_at.lock().unwrap() = now_secs() as i64 + RETRY_WAITS[n];
+                        it.status.store(QUEUED, Relaxed);
+                    } else {
+                        *it.retry_at.lock().unwrap() = 0;
+                        it.status.store(FAILED, Relaxed);
+                    }
                 } else {
+                    *it.retry_at.lock().unwrap() = 0;
                     it.status.store(PAUSED, Relaxed);
                 }
             } else if it.status() == COMPLETED {
+                it.retry_n.store(0, Relaxed);
+                *it.retry_at.lock().unwrap() = 0;
                 // finished: nothing is left to resume, so its temp folder goes (the parts were moved or deleted already)
                 let _ = tokio::fs::remove_dir_all(m.item_tdir(&it)).await;
             }
@@ -1730,6 +1832,9 @@ impl Manager {
 
     pub fn pause(&self, it: &Arc<Item>) {
         it.ctl.store(PAUSE, Relaxed);
+        // a pause cancels a pending automatic attempt: the user asked for it to stop
+        *it.retry_at.lock().unwrap() = 0;
+        it.retry_n.store(0, Relaxed);
         if matches!(it.status(), QUEUED | DOWNLOADING) {
             it.status.store(PAUSED, Relaxed);
         }

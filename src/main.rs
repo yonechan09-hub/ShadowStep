@@ -961,7 +961,7 @@ fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64) {
     let pct = if size > 0.0 { (done / size).min(1.0) } else if st == COMPLETED { 1.0 } else { 0.0 };
     // the same state numbers the table rows use
     let (state, kind) = match st {
-        QUEUED => (("Queued").to_string(), 4),
+        QUEUED => (it.retry_text().unwrap_or_else(|| ("Queued").to_string()), 4),
         DOWNLOADING => if it.torrent && it.gathering.load(Relaxed) { (("Finding peers").to_string(), 5) } else if it.torrent && it.stalled.load(Relaxed) { (("Stalled").to_string(), 7) } else { (("Downloading").to_string(), 0) },
         PAUSED => (("Paused").to_string(), 1),
         ASSEMBLING => (("Finishing").to_string(), 6),
@@ -3063,7 +3063,7 @@ fn main() -> anyhow::Result<()> {
                 // name: the name stays something the user recognises
                 let note = it.note();
                 let (state, kind) = match st {
-                    QUEUED => (("Queued").to_string(), 4),
+                    QUEUED => (it.retry_text().unwrap_or_else(|| ("Queued").to_string()), 4),
                     DOWNLOADING => if !note.is_empty() { (note, 0) } else if it.torrent && it.gathering.load(Relaxed) { (("Finding peers").to_string(), 5) } else if it.torrent && it.stalled.load(Relaxed) { (("Stalled").to_string(), 7) } else { (("Downloading").to_string(), 0) },
                     PAUSED => (("Paused").to_string(), 1),
                     ASSEMBLING => (("Finishing…").to_string(), 6),

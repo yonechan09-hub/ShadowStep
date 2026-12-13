@@ -1150,7 +1150,8 @@ component TRow inherits Rectangle {
             padding-left: 12px;
             spacing: 8px;
             if root.done : Text { text: "Completed"; color: Tokens.em-text; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
-            if root.r.kind == 4 : Text { text: "Queued"; color: Tokens.txt2; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            // the state text, not the bare word: a download waiting for its next automatic attempt says so here
+            if root.r.kind == 4 : Text { text: root.r.state; color: Tokens.txt2; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             if root.r.kind == 5 : Text { text: "Finding peers…"; color: Tokens.txt2; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             if root.r.kind == 6 : Text { text: "Finishing…"; color: Tokens.txt2; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; }
             // the bar fills whatever the column has left after the percentage, so a wider
