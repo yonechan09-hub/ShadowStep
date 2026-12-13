@@ -944,12 +944,13 @@ impl Manager {
 
     /// Add links that already have their names, in one go, into `dir` (None = the normal folder, with the usual
     /// per-type sorting). An empty name keeps the URL's own name, which the download still fixes when it starts.
-    pub fn add_named(self: &Arc<Self>, items: Vec<(String, String)>, dir: Option<PathBuf>, start: bool) -> usize {
+    pub fn add_named(self: &Arc<Self>, items: Vec<(String, String)>, dir: Option<PathBuf>, start: bool, referer: Option<String>) -> usize {
         // the names were found before the window opened, so each link is added straight away; the count is
         // how many the engine actually took, not how many were handed over
         let mut added = 0;
         for (u, name) in items {
-            let opts = AddOpts { filename: name, ..Default::default() };
+            // the page a Grab links batch was scanned from, so a link that expired can be refreshed from it
+            let opts = AddOpts { filename: name, referer: referer.clone().unwrap_or_default(), ..Default::default() };
             if self.add_checked(u, dir.clone(), start, opts).is_some() {
                 added += 1;
             }

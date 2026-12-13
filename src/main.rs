@@ -546,6 +546,18 @@ fn extract_urls(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The page a Grab links batch may carry as its referer: the page of the last successful scan, and only when every
+/// link in the batch was one that scan found. Anything else gives nothing, so a page from an earlier scan never
+/// attaches itself to links pasted later.
+fn scan_referer(scan: &Option<(String, Vec<String>)>, links: &[String]) -> Option<String> {
+    let (page, found) = scan.as_ref()?;
+    let web = page.starts_with("http://") || page.starts_with("https://");
+    if !web || links.is_empty() || !links.iter().all(|l| found.contains(l)) {
+        return None;
+    }
+    Some(page.clone())
+}
+
 fn load_token(dir: &Path) -> String {
     let p = dir.join("token.txt");
     if let Ok(t) = std::fs::read_to_string(&p) {
@@ -710,6 +722,7 @@ type Cur = Rc<RefCell<Option<(String, AddOpts)>>>;
 struct GrabBatch {
     items: Vec<(String, String)>,
     last_dir: String,
+    referer: Option<String>, // the page this batch was scanned from, if it came from a scan
 }
 // Arc<Mutex<..>> rather than Rc<RefCell<..>>: the batch is filled from the event loop callback that runs when
 // the naming pass finishes, and that closure has to be Send
@@ -792,7 +805,7 @@ fn show_confirm(u: &MainWindow, m: &Arc<Manager>, url: String, opts: AddOpts, mo
 
 /// Open the "new download" window once for a whole Grab links batch: the count instead of a file name, and the
 /// folder the batch should go to. The links are held until the user answers.
-fn show_batch_confirm(u: &MainWindow, items: Vec<(String, String)>, folder: String, last: String, batch: &Batch) {
+fn show_batch_confirm(u: &MainWindow, items: Vec<(String, String)>, folder: String, last: String, batch: &Batch, referer: Option<String>) {
     let n = items.len();
     u.set_dlg_batch(true);
     u.set_dlg_url("".into());
@@ -805,7 +818,11 @@ fn show_batch_confirm(u: &MainWindow, items: Vec<(String, String)>, folder: Stri
     u.set_dlg_size(format!("{} {}", n, if n == 1 { ("file").to_string() } else { ("files").to_string() }).into());
     u.set_dlg_folder(if last.is_empty() { folder } else { last }.into());
     u.set_dlg_open(true);
-    batch.lock().unwrap().items = items;
+    {
+        let mut b = batch.lock().unwrap();
+        b.items = items;
+        b.referer = referer;
+    }
     bring_front(u);
 }
 
@@ -814,7 +831,10 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &
     let Some(u) = w.upgrade() else { return };
     // a Grab links batch: the window was opened once for the whole thing, so the folder is the only question
     if u.get_dlg_batch() {
-        let items = std::mem::take(&mut batch.lock().unwrap().items);
+        let (items, referer) = {
+            let mut b = batch.lock().unwrap();
+            (std::mem::take(&mut b.items), b.referer.take())
+        };
         let f = u.get_dlg_folder().trim().to_string();
         let dir = if f.is_empty() || f == u.get_folder_text().trim() {
             None
@@ -828,7 +848,7 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &
         u.set_dlg_batch(false);
         u.set_dlg_open(false);
         if !items.is_empty() {
-            m.add_named(items, dir, start);
+            m.add_named(items, dir, start, referer);
         }
         return;
     }
@@ -1411,6 +1431,9 @@ struct Ctx {
     confirm_q: Rc<RefCell<VecDeque<(String, AddOpts)>>>,
     cur: Cur,
     batch: Batch, // a Grab links batch waiting in the same window
+    // the page the last successful Scan page came from, with the links that scan found: a batch is given it as its
+    // referer only when every link in it was one of those
+    grab_scan: Arc<Mutex<Option<(String, Vec<String>)>>>,
     dlg_size0: Rc<RefCell<String>>, // what the Size row said when the window opened, so From Settings can put it back
     cm_fmts: FmtIds,  // the same for the row menu
     wins: Wins,
@@ -1472,6 +1495,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     let confirm_q = ctx.confirm_q.clone();
     let cur = ctx.cur.clone();
     let batch = ctx.batch.clone();
+    let grab_scan = ctx.grab_scan.clone();
     let cm_fmts = ctx.cm_fmts.clone();
     let wins = ctx.wins.clone();
     let qsel = ctx.qsel.clone();
@@ -1931,6 +1955,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let w = ui.as_weak();
+        let gs_scan = grab_scan.clone();
         ui.on_grab_scan(move |text: SharedString| {
             let Some(page) = extract_urls(&text).into_iter().next() else {
                 if let Some(u) = w.upgrade() {
@@ -1942,7 +1967,16 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 u.set_grab_status(("Scanning the page...").to_string().into());
             }
             let w2 = w.clone();
+            let gs = gs_scan.clone();
+            let from = page.clone();
             m.scan_page(page, move |res| {
+                // what a batch may claim as its referer: only a scan that worked, on a real http(s) page
+                *gs.lock().unwrap() = match &res {
+                    Ok(v) if !v.is_empty() && (from.starts_with("http://") || from.starts_with("https://")) => {
+                        Some((from.clone(), v.clone()))
+                    }
+                    _ => None,
+                };
                 let _ = w2.upgrade_in_event_loop(move |u| match res {
                     Ok(v) if !v.is_empty() => {
                         u.set_grab_status(format!("{} {}", v.len(), ("links found. Remove the ones you don't want, then press Queue all").to_string()).into());
@@ -1957,8 +1991,12 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     {
         let m = mgr.clone();
         let w = ui.as_weak();
+        let gs_dl = grab_scan.clone();
         ui.on_grab_download(move |text: SharedString| {
             let links = extract_urls(&text);
+            // the page is claimed only when every link here was found by the last scan, so a page from an earlier
+            // scan never attaches itself to links that were pasted later; no scan, no referer, as before
+            let referer = scan_referer(&gs_dl.lock().unwrap(), &links);
             if links.is_empty() {
                 if let Some(u) = w.upgrade() {
                     u.set_grab_status(("No links found in the box").to_string().into());
@@ -1974,6 +2012,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
             let w1 = w.clone();
             let w2 = w.clone();
             let b = batch.clone();
+            let rf = referer.clone();
             m.name_batch(
                 links,
                 move |named, total| {
@@ -1987,7 +2026,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                         u.set_grab_status("".into());
                         u.set_grab_open(false);
                         let last = b.lock().unwrap().last_dir.clone();
-                        show_batch_confirm(&u, items, u.get_folder_text().to_string(), last, &b);
+                        show_batch_confirm(&u, items, u.get_folder_text().to_string(), last, &b, rf);
                     });
                 },
             );
@@ -2539,6 +2578,7 @@ fn main() -> anyhow::Result<()> {
         confirm_q: Rc::new(RefCell::new(VecDeque::new())),
         cur: Rc::new(RefCell::new(None)),
         batch: Arc::new(Mutex::new(GrabBatch::default())),
+        grab_scan: Arc::new(Mutex::new(None)),
         dlg_size0: Rc::new(RefCell::new(String::new())),
         cm_fmts: Arc::new(Mutex::new(Vec::new())),
         wins: Rc::new(RefCell::new(HashMap::new())),
