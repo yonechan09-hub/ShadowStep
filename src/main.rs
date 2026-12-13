@@ -938,6 +938,22 @@ fn why_short(raw: &str) -> String {
     out
 }
 
+/// Where a state sits when the list is sorted by Status: what is moving, then what is waiting, then what stopped,
+/// and what is finished last. Rows in the same state keep the order the list already had.
+fn state_rank(kind: i32) -> i32 {
+    match kind {
+        0 => 0, // downloading
+        5 => 1, // finding peers
+        6 => 2, // finishing
+        7 => 3, // stalled
+        4 => 4, // queued
+        1 => 5, // paused
+        3 => 6, // failed
+        2 => 7, // completed
+        _ => 8,
+    }
+}
+
 fn fill_progress(w: &ProgressWindow, it: &Arc<Item>, spd: f64) {
     let st = it.status();
     let size = it.size.load(Relaxed) as f64;
@@ -1431,6 +1447,9 @@ struct Ctx {
     confirm_q: Rc<RefCell<VecDeque<(String, AddOpts)>>>,
     cur: Cur,
     batch: Batch, // a Grab links batch waiting in the same window
+    // which column the list is sorted by and which way, -1 until a header is clicked; shared by the header
+    // callback and the refresh timer, which rebuilds the rows every half second
+    sort: Arc<Mutex<(i32, bool)>>,
     // the page the last successful Scan page came from, with the links that scan found: a batch is given it as its
     // referer only when every link in it was one of those
     grab_scan: Arc<Mutex<Option<(String, Vec<String>)>>>,
@@ -1496,6 +1515,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
     let cur = ctx.cur.clone();
     let batch = ctx.batch.clone();
     let grab_scan = ctx.grab_scan.clone();
+    let sort = ctx.sort.clone();
     let cm_fmts = ctx.cm_fmts.clone();
     let wins = ctx.wins.clone();
     let qsel = ctx.qsel.clone();
@@ -1919,6 +1939,59 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 u.set_limit_kb(k as i32);
                 u.set_limit_num("".into());
             }
+        });
+    }
+
+    {
+        // which header column was clicked, from the row width and the pointer: 0 Name, 1 Status, 2 Speed, 3 Size,
+        // 4 Peers / Quality, 5 Completed, 6 ETA. The widths are the ones this window was given, and the narrow
+        // layout's own (the header hides the last three there), so no binding in the header has to read the layout
+        // back and the stack stays intact.
+        let w = ui.as_weak();
+        let sort = sort.clone();
+        ui.on_sort_at(move |x: f32, row_w: f32| {
+            let Some(u) = w.upgrade() else { return };
+            let logical = u.window().size().width as f32 / u.window().scale_factor();
+            let narrow = logical < 1370.0;
+            let (st, sp, sz, pe, dn, et) = if narrow {
+                (150.0, 100.0, 96.0, 0.0, 0.0, 0.0)
+            } else {
+                (
+                    u.get_cw_status() as f32,
+                    u.get_cw_speed() as f32,
+                    u.get_cw_size() as f32,
+                    u.get_cw_peers() as f32,
+                    u.get_cw_done() as f32,
+                    u.get_cw_eta() as f32,
+                )
+            };
+            // the name column takes what is left of the row, after the 12px of padding on each side
+            let name_w = (row_w - 24.0 - (st + sp + sz + pe + dn + et)).max(110.0);
+            let widths = [name_w, st, sp, sz, pe, dn, et];
+            let mut col = 6i32;
+            let mut edge = 12.0f32;
+            for (i, wd) in widths.iter().enumerate() {
+                if x < edge + wd {
+                    col = i as i32;
+                    break;
+                }
+                edge += wd;
+            }
+            // the live columns never sort, and a column that is not on screen cannot be clicked either
+            if !matches!(col, 0 | 1 | 3 | 5) {
+                return;
+            }
+            let mut s = sort.lock().unwrap();
+            // the same header again turns the list around; a different one starts at its beginning
+            if s.0 == col {
+                s.1 = !s.1;
+            } else {
+                s.0 = col;
+                s.1 = false;
+            }
+            let (c, desc) = *s;
+            u.set_sort_col(c);
+            u.set_sort_desc(desc);
         });
     }
 
@@ -2578,6 +2651,7 @@ fn main() -> anyhow::Result<()> {
         confirm_q: Rc::new(RefCell::new(VecDeque::new())),
         cur: Rc::new(RefCell::new(None)),
         batch: Arc::new(Mutex::new(GrabBatch::default())),
+        sort: Arc::new(Mutex::new((-1, false))),
         grab_scan: Arc::new(Mutex::new(None)),
         dlg_size0: Rc::new(RefCell::new(String::new())),
         cm_fmts: Arc::new(Mutex::new(Vec::new())),
@@ -2623,6 +2697,7 @@ fn main() -> anyhow::Result<()> {
         let accent = ctx.accent.clone();
         let dark = ctx.dark.clone();
         let q = ctx.confirm_q.clone();
+        let sort = ctx.sort.clone();
         let cur = ctx.cur.clone();
         let wins = ctx.wins.clone();
         let qsel = ctx.qsel.clone();
@@ -2907,6 +2982,8 @@ fn main() -> anyhow::Result<()> {
             let mut new_done_ids: Vec<i64> = Vec::new();
             let mut new_done_names: Vec<String> = Vec::new();
             let mut rows: Vec<Row> = Vec::new();
+            // when each row finished, for a sort by the Completed column: the row itself carries that date as words
+            let mut finished_at: HashMap<i32, i64> = HashMap::new();
             let mut entries: Vec<(i64, String)> = Vec::new();
             for it in m.snapshot() {
                 let st = it.status();
@@ -3104,6 +3181,7 @@ fn main() -> anyhow::Result<()> {
                     eta: c_eta.into(),
                     remaining: c_rem.into(),
                     sizes: size_txt.clone().into(),
+                    size_bytes: size as f32,
                     limit_kb: it.limit_kb.load(Relaxed) as i32,
                     limit_text: limit_label(it.limit_kb.load(Relaxed)).into(),
                     sched: sched_text(&it).into(),
@@ -3117,6 +3195,7 @@ fn main() -> anyhow::Result<()> {
                     }
                     .into(),
                 });
+                finished_at.insert(it.id as i32, if st == COMPLETED { it.done_at() } else { 0 });
             }
             // separate progress windows
             {
@@ -3219,8 +3298,20 @@ fn main() -> anyhow::Result<()> {
                 w.set_more(done_q.len() as i32);
             }
 
-            // active downloads go first (they are drawn as cards, at most four); the order of the others is kept
-            rows.sort_by_key(|r| if r.kind == 0 && !r.trashed { 0u8 } else { 1u8 });
+            // a clicked header decides the order of everything shown; until one is clicked, the active downloads go
+            // first and the rest keep the order they were added in. Either way this is the view only: the queue,
+            // the priorities and what runs next are untouched.
+            let (sort_col, sort_desc) = *sort.lock().unwrap();
+            match sort_col {
+                0 => rows.sort_by_cached_key(|r| r.name.to_lowercase()),
+                1 => rows.sort_by_key(|r| state_rank(r.kind)),
+                3 => rows.sort_by(|a, b| a.size_bytes.partial_cmp(&b.size_bytes).unwrap_or(std::cmp::Ordering::Equal)),
+                5 => rows.sort_by_key(|r| finished_at.get(&r.id).copied().unwrap_or(0)),
+                _ => rows.sort_by_key(|r| if r.kind == 0 && !r.trashed { 0u8 } else { 1u8 }),
+            }
+            if sort_col >= 0 && sort_desc {
+                rows.reverse();
+            }
             let card_n = rows.iter().filter(|r| r.kind == 0 && !r.trashed).count().min(4) as i32;
 
             // update in place when the list didn't change shape, and only the rows that really changed

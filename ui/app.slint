@@ -32,6 +32,7 @@ export struct Row {
     eta: string,        // "00:00:41" or "-"
     remaining: string,  // "1.93 GB"
     sizes: string,      // "3.81 GB of 5.74 GB"
+    size-bytes: float,  // the same size as a number, for sorting by Size
     limit-kb: int,      // this download's own speed cap, 0 = use the global limit
     limit-text: string, // that cap as words: "Global", "2 MB/s", "350 KB/s"
     sched: string,      // per-download schedule as words: "starts 21:30", "stops 23:00", both, or empty
@@ -174,6 +175,9 @@ global Icons {
     out property <image> search: @image-url("../assets/icons/lucide/search.svg");
     out property <image> gear: @image-url("../assets/icons/lucide/gear.svg");
     out property <image> down: @image-url("../assets/icons/chevron-down.svg");
+    // the same chevron the other way up: the software renderer cannot rotate an image, so a sorted column's arrow
+    // is drawn from two files rather than one turned on its side
+    out property <image> up: @image-url("../assets/icons/chevron-up.svg");
     out property <image> right: @image-url("../assets/icons/chevron-right.svg");
     out property <image> menu: @image-url("../assets/icons/lucide/menu.svg");
     out property <image> limit: @image-url("../assets/icons/lucide/limit.svg");
@@ -1953,6 +1957,11 @@ export component MainWindow inherits Window {
     // so anything under that must use the narrow layout instead of a wide one with clipped columns
     property <bool> narrow: root.width < 1370px;
     // the download table's columns: the user drags the line between two headers to resize them.
+    // the column the list is sorted by, -1 until a header is clicked: then the list keeps the order it has always
+    // had, and nothing about the queue changes either way - this only decides how the rows are drawn
+    in-out property <int> sort-col: -1;
+    in-out property <bool> sort-desc: false;
+    callback sort-at(length, length);
     // cw-name is the floor of the Name column, which takes whatever width is left over.
     in-out property <length> cw-name: 170px;
     in-out property <length> cw-status: 200px;
@@ -2724,12 +2733,14 @@ export component MainWindow inherits Window {
                                         horizontal-stretch: 1;
                                         min-width: root.narrow ? 110px : root.cw-name;
                                         Text { text: "Name"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
+                                        if root.sort-col == 0 : Image { width: 9px; height: 9px; vertical-alignment: center; source: root.sort-desc ? Icons.down : Icons.up; image-fit: contain; colorize: Tokens.txt2; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     hstatus := HorizontalLayout {
                                         width: root.narrow ? 150px : root.cw-status;
                                         padding-left: 12px;
                                         Text { text: "Status / Progress"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
+                                        if root.sort-col == 1 : Image { width: 9px; height: 9px; vertical-alignment: center; source: root.sort-desc ? Icons.down : Icons.up; image-fit: contain; colorize: Tokens.txt2; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     hspeed := HorizontalLayout {
@@ -2742,6 +2753,7 @@ export component MainWindow inherits Window {
                                         width: root.narrow ? 96px : root.cw-size;
                                         padding-left: 12px;
                                         Text { text: "Size"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
+                                        if root.sort-col == 3 : Image { width: 9px; height: 9px; vertical-alignment: center; source: root.sort-desc ? Icons.down : Icons.up; image-fit: contain; colorize: Tokens.txt2; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     hpeers := HorizontalLayout {
@@ -2756,6 +2768,7 @@ export component MainWindow inherits Window {
                                         visible: !root.narrow;
                                         padding-left: 12px;
                                         Text { text: "Completed"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
+                                        if root.sort-col == 5 : Image { width: 9px; height: 9px; vertical-alignment: center; source: root.sort-desc ? Icons.down : Icons.up; image-fit: contain; colorize: Tokens.txt2; }
                                         Rectangle { width: 1px; height: parent.height; background: Tokens.line; }
                                     }
                                     heta := HorizontalLayout {
@@ -2764,6 +2777,14 @@ export component MainWindow inherits Window {
                                         padding-left: 12px;
                                         Text { text: "ETA"; color: Tokens.txt2; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; }
                                     }
+                                }
+
+                                // the header row as one clickable area. The column is worked out in Rust from the row
+                                // width and the pointer, because every attempt to read the header's own positions back
+                                // in a binding (or a function) made the layout recurse until the stack ran out: this
+                                // header sits at the limit already.
+                                ht := TouchArea {
+                                    clicked => { root.sort-at(self.mouse-x, self.width); }
                                 }
 
                                 // the dividers themselves: 11px of grab strip on each column line.
