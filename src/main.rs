@@ -269,18 +269,17 @@ fn cols_spec(u: &MainWindow) -> String {
 }
 
 /// A drag writes the column widths and nothing else: the Settings window may be open with fields
-/// the user has not saved yet, and those must not be committed by dragging a divider.
+/// the user has not saved yet, and those must not be committed by dragging a divider. The write is
+/// the shared atomic one (engine::update_settings_json): it keeps every other key, never leaves a
+/// torn file, and refuses to touch a settings.json it cannot parse instead of replacing it with
+/// only the column widths.
 fn save_cols(dir: &Path, u: &MainWindow) {
-    let p = dir.join("settings.json");
-    let mut j: serde_json::Value = std::fs::read_to_string(&p)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if !j.is_object() {
-        j = serde_json::json!({});
+    let cols = cols_spec(u);
+    if let Err(e) = update_settings_json(&dir.join("settings.json"), |j| {
+        j.insert("cols".to_string(), serde_json::Value::String(cols));
+    }) {
+        u.set_toast(format!("Could not save the column widths: {}", e).into());
     }
-    j["cols"] = serde_json::Value::String(cols_spec(u));
-    let _ = std::fs::write(p, j.to_string());
 }
 
 fn apply_settings(m: &Arc<Manager>, u: &MainWindow) {
@@ -321,7 +320,9 @@ fn ttype_of(torrent: bool, gallery: bool, media: bool) -> i32 {
     }
 }
 
-fn save_settings(dir: &Path, u: &MainWindow) {
+/// True when the settings reached the disk. A failure is shown, and the caller must not mark the
+/// window's choices as saved: they only live in this run until the file accepts them.
+fn save_settings(dir: &Path, u: &MainWindow) -> bool {
     let j = serde_json::json!({
         "dir": u.get_folder_text().to_string(),
         "tmp_dir": u.get_temp_text().trim().to_string(),
@@ -350,16 +351,22 @@ fn save_settings(dir: &Path, u: &MainWindow) {
         "sched_stop": u.get_sched_stop().trim().to_string(),
         "cols": cols_spec(u),
     });
-    // the update-check switch is written by the update bar, not by this window: keep whatever it says
-    let p = dir.join("settings.json");
-    let prev: serde_json::Value = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
-    let mut j = j;
-    for k in ["upd", "updwin"] {
-        if let Some(v) = prev.get(k) {
-            j[k] = v.clone();
+    // Merged into whatever is already in the file and written atomically (see save_cols): keys this
+    // window does not own — the update-check switches the update bar writes, anything a newer build
+    // added — keep their values, and a file that does not parse is left alone and reported, never
+    // replaced by only what this window knows.
+    let serde_json::Value::Object(new) = j else { return false };
+    match update_settings_json(&dir.join("settings.json"), |root| {
+        for (k, v) in new {
+            root.insert(k, v);
+        }
+    }) {
+        Ok(()) => true,
+        Err(e) => {
+            u.set_toast(format!("Could not save settings: {}", e).into());
+            false
         }
     }
-    let _ = std::fs::write(p, j.to_string());
 }
 
 fn set_startup(on: bool) {
@@ -697,13 +704,20 @@ fn handle_dropped(
         if u.get_opt_ask() {
             q.borrow_mut().push_back((link, AddOpts::default()));
         } else {
-            let created = m.add_checked(link.clone(), None, true, AddOpts::default());
-            // a torrent asks for its files first; if no chooser came up, add it directly so a drop never vanishes
-            if created.is_none() && !m.bt_previews().iter().any(|p| p.url == link) {
-                dbg_log("drop: no torrent preview was created, adding directly");
-                m.add(link.clone(), None, true, AddOpts::default());
+            match m.add_checked(link.clone(), None, true, AddOpts::default()) {
+                Ok(created) => {
+                    // a torrent asks for its files first; if no chooser came up, add it directly so a drop never vanishes
+                    if created.is_none() && !m.bt_previews().iter().any(|p| p.url == link) {
+                        dbg_log("drop: no torrent preview was created, adding directly");
+                        if let Err(e) = m.add(link.clone(), None, true, AddOpts::default()) {
+                            u.set_toast(format!("Could not save the download: {}", e).into());
+                            return;
+                        }
+                    }
+                    u.set_toast(("Link added").to_string().into());
+                }
+                Err(e) => u.set_toast(format!("Could not save the download: {}", e).into()),
             }
-            u.set_toast(("Link added").to_string().into());
         }
     } else {
         dbg_log(&format!("drop: {} links, opening the list", links.len()));
@@ -887,10 +901,17 @@ fn finish_dlg(m: &Arc<Manager>, w: &slint::Weak<MainWindow>, cur: &Cur, batch: &
             let p = PathBuf::from(&f);
             if std::fs::create_dir_all(&p).is_ok() { Some(p) } else { None }
         };
-        let it = m.add_checked(url, dir, start && sched_min < 0, opts);
-        if let Some(it) = it {
-            if sched_min >= 0 {
-                m.set_item_schedule(&it, engine::epoch_at(sched_min), 0);
+        match m.add_checked(url, dir, start && sched_min < 0, opts) {
+            Ok(Some(it)) => {
+                if sched_min >= 0 {
+                    m.set_item_schedule(&it, engine::epoch_at(sched_min), 0);
+                }
+            }
+            Ok(None) => {} // a torrent: its file window decides what is added
+            Err(e) => {
+                // nothing was saved: say so and keep the window open with the link still in it
+                u.set_toast(format!("Could not save the download: {}", e).into());
+                return;
             }
         }
     }
@@ -1573,7 +1594,7 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 // back, and the file is written by Save. Elsewhere the theme change is the
                 // whole edit, so it still goes to disk straight away.
                 if !u.get_settings_open() {
-                    save_settings(&d, &u);
+                    let _ = save_settings(&d, &u); // a failure already toasted inside
                 }
             }
         });
@@ -1581,10 +1602,13 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         let d = ctx.appdata.clone();
         let w = ui.as_weak();
         ui.on_upd_never(move || {
-            update::set_enabled(&d, false);
+            let saved = update::set_enabled(&d, false);
             st.dismissed.store(true, Relaxed);
             if let Some(u) = w.upgrade() {
                 u.set_upd_show(false);
+                if let Err(e) = saved {
+                    u.set_toast(format!("Could not save that choice: {}", e).into());
+                }
             }
         });
         // How to install: the window with a section per browser
@@ -1661,8 +1685,10 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 if t.starts_with("http://") || t.starts_with("https://") || t.starts_with("magnet:") {
                     if ask {
                         q.borrow_mut().push_back((t.to_string(), AddOpts::default()));
-                    } else {
-                        m.add_checked(t.to_string(), None, true, AddOpts::default());
+                    } else if let Err(e) = m.add_checked(t.to_string(), None, true, AddOpts::default()) {
+                        if let Some(u) = w.upgrade() {
+                            u.set_toast(format!("Could not save the download: {}", e).into());
+                        }
                     }
                 }
             }
@@ -1773,9 +1799,10 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         ui.on_save_settings(move || {
             if let Some(u) = w.upgrade() {
                 apply_settings(&m, &u);
-                save_settings(&data, &u);
-                u.set_accent_saved(u.get_accent_kind());
-                u.set_theme_saved(u.get_theme_pref());
+                if save_settings(&data, &u) {
+                    u.set_accent_saved(u.get_accent_kind());
+                    u.set_theme_saved(u.get_theme_pref());
+                }
                 accent_save.set(u.get_accent_kind());
                 set_startup(u.get_opt_startup());
                 set_magnet_handler(u.get_opt_magnet());
@@ -2427,13 +2454,18 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
                 let name = u.get_qs_name().to_string();
                 let par = u.get_qs_parallel().max(1) as usize;
                 if u.get_qs_new() {
-                    let id = m.add_queue(&name, par);
-                    sel.set(id);
-                    u.set_qs_new(false);
-                    u.set_qs_id(id as i32);
-                    u.set_qs_can_delete(id != 1);
-                } else {
-                    m.update_queue(u.get_qs_id() as i64, &name, par);
+                    match m.add_queue(&name, par) {
+                        Ok(id) => {
+                            sel.set(id);
+                            u.set_qs_new(false);
+                            u.set_qs_id(id as i32);
+                            u.set_qs_can_delete(id != 1);
+                        }
+                        // no queue was saved, so there is no id to select: the window stays as it is
+                        Err(e) => u.set_toast(format!("Could not save the queue: {}", e).into()),
+                    }
+                } else if let Err(e) = m.update_queue(u.get_qs_id() as i64, &name, par) {
+                    u.set_toast(format!("Could not save the queue: {}", e).into());
                 }
                 refresh_queues(&u, &m, sel.get());
             }
@@ -2446,7 +2478,9 @@ fn create_window(ctx: &Ctx) -> anyhow::Result<(MainWindow, Rc<VecModel<Row>>)> {
         ui.on_queue_delete(move || {
             if let Some(u) = w.upgrade() {
                 let id = u.get_qs_id() as i64;
-                m.delete_queue(id);
+                if let Err(e) = m.delete_queue(id) {
+                    u.set_toast(format!("Could not delete the queue: {}", e).into());
+                }
                 if sel.get() == id {
                     sel.set(0);
                 }
@@ -2670,7 +2704,7 @@ fn main() -> anyhow::Result<()> {
         mgr.add_ext(l, AddOpts::default());
     }
     if first_run {
-        let _ = std::fs::write(appdata.join("settings.json"), "{}");
+        let _ = update_settings_json(&appdata.join("settings.json"), |_| {});
         if !portable {
             set_startup(true); // a portable copy leaves nothing in the registry unless the user switches it on
         }
@@ -2996,7 +3030,7 @@ fn main() -> anyhow::Result<()> {
                             it.size.store(sz, Relaxed);
                             it.done.store(sz, Relaxed);
                             size = sz as f64;
-                            m.save(&it);
+                            let _ = m.save(&it); // a failure toasts inside, throttled
                         }
                     }
                 }
