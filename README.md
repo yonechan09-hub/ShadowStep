@@ -59,7 +59,7 @@ Most download managers are either a browser tab that forgets, or a bloated suite
 - Optional YouTube HD support fetches ffmpeg once, when you ask for it.
 
 <div align="center">
-<img src="docs/screenshots/video-button.png" width="300" alt="The ↓ ShadowStep button above the video, outside the picture, with the size list open: 1440p down to 144p, Audio only at the end">
+<img src="docs/screenshots/video-button.png" width="880" alt="The ↓ ShadowStep button above the video, outside the picture, with the size list open: 1440p down to 144p, Audio only at the end">
 
 *The button sits above the video, outside the picture, and the size list is read fresh from that video on every press.*
 </div>
