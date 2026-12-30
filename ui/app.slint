@@ -2219,8 +2219,8 @@ export component MainWindow inherits Window {
                     lim := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.limit-edit-num = root.limit-kb >= 1024 ? (root.limit-kb / 1024) + "" : root.limit-kb + "";
-                            root.limit-edit-mb = root.limit-kb == 0 || root.limit-kb >= 1024;
+                            root.limit-edit-num = root.limit-kb >= 1000 ? (root.limit-kb / 1000) + "" : root.limit-kb + "";
+                            root.limit-edit-mb = root.limit-kb == 0 || root.limit-kb >= 1000;
                             root.limit-pop-open = !root.limit-pop-open;
                         }
                     }
@@ -2230,7 +2230,7 @@ export component MainWindow inherits Window {
                         spacing: 6px;
                         VerticalLayout { alignment: center; Ico { d: Icons.limit; sz: 14px; tint: root.limit-on ? Tokens.ind : Tokens.txt2; } }
                         Text {
-                            text: root.limit-on && root.limit-kb > 0 ? (("Limit · ") + (root.limit-kb >= 1024 ? (root.limit-kb / 1024) + " MB/s" : root.limit-kb + " KB/s")) : ("Limit");
+                            text: root.limit-on && root.limit-kb > 0 ? (("Limit · ") + (root.limit-kb >= 1000 ? (root.limit-kb / 1000) + " MB/s" : root.limit-kb + " KB/s")) : ("Limit");
                             color: Tokens.txt;
                             font-size: 13px;
                             font-weight: 600;
@@ -2256,8 +2256,8 @@ export component MainWindow inherits Window {
                                     clicked => {
                                         root.limit-on = !root.limit-on;
                                         if (root.limit-on) {
-                                            root.limit-edit-num = root.limit-kb >= 1024 ? (root.limit-kb / 1024) + "" : root.limit-kb + "";
-                                            root.limit-edit-mb = root.limit-kb == 0 || root.limit-kb >= 1024;
+                                            root.limit-edit-num = root.limit-kb >= 1000 ? (root.limit-kb / 1000) + "" : root.limit-kb + "";
+                                            root.limit-edit-mb = root.limit-kb == 0 || root.limit-kb >= 1000;
                                             root.limit-pop-open = true;
                                         } else {
                                             root.limit-kb = 0;
@@ -3504,7 +3504,7 @@ export component MainWindow inherits Window {
                         label: "Set";
                         h: 28px;
                         clicked => {
-                            root.limit-kb = Math.round(root.limit-edit-num.to-float() * (root.limit-edit-mb ? 1024 : 1));
+                            root.limit-kb = Math.round(root.limit-edit-num.to-float() * (root.limit-edit-mb ? 1000 : 1));
                             root.limit-on = root.limit-kb > 0;
                             root.limit-pop-open = false;
                             root.save-settings();

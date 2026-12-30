@@ -175,7 +175,7 @@ fn load_settings(dir: &Path) -> Settings {
         tmp_dir: v.get("tmp_dir").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).map(PathBuf::from),
         proxy: v.get("proxy").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         conns: n("conns", 16).clamp(1, 24) as i32,
-        // KB/s. Older files only have limit_mb: read it as MB and keep working
+        // KB/s, decimal (1 MB/s = 1000 KB/s). Older files only have limit_mb: read it the same way
         limit_kb: v
             .get("limit_kb")
             .and_then(|x| x.as_i64())
@@ -1041,13 +1041,14 @@ fn limit_label(kb: u64) -> String {
     if kb == 0 {
         return ("Global").to_string();
     }
-    // 1024, the same divisor the pill and the limit editor use, so the two never disagree
-    if kb % 1024 == 0 {
-        format!("{} MB/s", kb / 1024)
-    } else if kb < 1024 {
+    // decimal, like every other speed limit: 1 MB/s = 1000 KB/s, so the label,
+    // the preset pills, the editor and the engine can never disagree
+    if kb % 1000 == 0 {
+        format!("{} MB/s", kb / 1000)
+    } else if kb < 1000 {
         format!("{} KB/s", kb)
     } else {
-        format!("{:.1} MB/s", kb as f64 / 1024.0)
+        format!("{:.1} MB/s", kb as f64 / 1000.0)
     }
 }
 
@@ -3747,4 +3748,20 @@ mod notify {
 #[cfg(not(windows))]
 mod notify {
     pub fn show(_title: &str, _body: &str) {}
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::{limit_label, resolve_limit_kb};
+
+    #[test]
+    fn limit_units_are_decimal_everywhere() {
+        assert_eq!(resolve_limit_kb("1", true, 0), 1000);
+        assert_eq!(resolve_limit_kb("1.5", true, 0), 1500);
+        assert_eq!(resolve_limit_kb("350", false, 0), 350);
+        assert_eq!(limit_label(1000), "1 MB/s");
+        assert_eq!(limit_label(1500), "1.5 MB/s");
+        assert_eq!(limit_label(350), "350 KB/s");
+        assert_eq!(limit_label(0), "Global");
+    }
 }
