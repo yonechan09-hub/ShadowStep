@@ -282,7 +282,10 @@ impl Item {
         self.name.lock().unwrap().clone()
     }
     pub fn path(&self) -> PathBuf {
-        self.dir.join(self.name())
+        // the name can come from a torrent (or an old database row), so it is joined the safe way: a name that
+        // would escape the download folder falls back to its sanitized form inside it, which simply won't exist
+        let name = self.name();
+        safe_join(&self.dir, &name).unwrap_or_else(|| self.dir.join(sanitize(&name)))
     }
     pub fn status(&self) -> u8 {
         self.status.load(Relaxed)
@@ -466,13 +469,92 @@ pub fn torrent_files(bytes: &[u8]) -> Option<(String, Vec<BtFile>)> {
     Some((name, out))
 }
 
-/// Paths (inside `dir`) of the torrent's files that are not in the chosen list `sel` ("1,3,4").
+/// Join an untrusted relative path (a torrent's name / file path, which whoever made the torrent chose) onto
+/// `base`, or refuse it. A plain `base.join(rel)` is not safe here: an absolute `rel` replaces `base` outright and
+/// a `..` component walks out of it, so a crafted torrent could make the sparse-file creation, the move out of the
+/// work folder or the cleanup of unchosen files touch files anywhere the user can write. Both separators are
+/// treated as separators on every platform (a torrent made for Windows must not smuggle a `..\` past a check that
+/// only knows `/`), and a component is refused when it is empty, `.` or `..`, carries a `:` (a drive letter or an
+/// NTFS alternate stream, `file.txt:hidden`), or ends in a dot or space (Windows strips those, so `.. ` and `...`
+/// would not mean what they read as). What survives is rebuilt component by component under `base`, so the result
+/// is inside `base` by construction rather than by comparing strings afterwards.
+fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.is_empty() || rel.contains('\0') {
+        return None;
+    }
+    // second layer, in the platform's own terms: a root or a prefix (C:, \\server\share) is never a file inside base
+    if Path::new(rel).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let mut out = base.to_path_buf();
+    let mut any = false;
+    for part in rel.split(['/', '\\']) {
+        if part.is_empty() || part == "." || part == ".." || part.contains(':') || part.ends_with(['.', ' ']) {
+            return None;
+        }
+        out.push(part);
+        any = true;
+    }
+    if any {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Paths (inside `dir`) of the torrent's files that are not in the chosen list `sel` ("1,3,4"). These paths are
+/// deleted later, so a file whose path escapes `dir` is left out entirely: not deleting a crafted path is the
+/// safe failure, deleting whatever it points at is not.
 fn unselected_paths(dir: &Path, torrent: &[u8], sel: &str) -> Vec<PathBuf> {
     let chosen: std::collections::HashSet<u32> = sel.split(',').filter_map(|x| x.trim().parse::<u32>().ok()).collect();
     match torrent_files(torrent) {
-        Some((_, files)) => files.into_iter().filter(|f| !chosen.contains(&f.idx)).map(|f| dir.join(f.path)).collect(),
+        Some((_, files)) => files.into_iter().filter(|f| !chosen.contains(&f.idx)).filter_map(|f| safe_join(dir, &f.path)).collect(),
         None => Vec::new(),
     }
+}
+
+/// The one folder inside the user's chosen Temp folder that is ShadowStep's own. Everything unfinished (a
+/// download's parts, a torrent preview, a cookie jar) is kept under `<temp>/.shadowstep/`, never directly in
+/// `<temp>`: the Temp folder is the user's to point anywhere (a drive root, Downloads), so a bare numeric folder
+/// or a `cookies-*.txt` file sitting in it cannot be told apart from the user's own, and the startup sweep must
+/// never delete on a guess. Inside `.shadowstep` the name alone is proof enough.
+const TMP_OWNED_DIR: &str = ".shadowstep";
+
+fn owned_tmp(root: &Path) -> PathBuf {
+    root.join(TMP_OWNED_DIR)
+}
+
+/// Proof that a folder left directly in the Temp root by an older version (before the owned subfolder existed) is
+/// really a download's parts folder: it holds something and everything in it is a part file, the block-size
+/// `meta` file, or one of the video tool's `.part` / `.ytdl` files. Anything else in there means it may be the
+/// user's, and it is left exactly as it is.
+fn legacy_parts_dir(p: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(p) else { return false };
+    let mut any = false;
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let ours = n == "meta" || n.ends_with(".part") || n.ends_with(".ytdl") || n.contains(".part-Frag");
+        if !ours || !e.path().is_file() {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// The same proof for a torrent preview folder from an older version: only the torrent info the tool saved
+/// (`*.torrent`) and its control file (`*.aria2`) may be in it.
+fn legacy_preview_dir(p: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(p) else { return false };
+    let mut any = false;
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if !(n.ends_with(".torrent") || n.ends_with(".aria2")) || !e.path().is_file() {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 /// Where the video tool is, when something asks for it before it is on disk: being fetched, or the reason it could
@@ -646,19 +728,39 @@ impl Manager {
             roots.sort();
             roots.dedup();
             for root in roots {
-                let Ok(rd) = fs::read_dir(&root) else { continue };
-                for e in rd.flatten() {
-                    let n = e.file_name().to_string_lossy().into_owned();
-                    let is_id = !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
-                    // a per-download folder is a leftover only when no download with that id lives in this temp folder
-                    let used = is_id
-                        && items.iter().any(|i| {
-                            let r = i.tmp_root.lock().unwrap().clone();
-                            let r = if r.as_os_str().is_empty() { tmp.clone() } else { r };
-                            r == root && i.id.to_string() == n
-                        });
-                    if (is_id && !used) || n.starts_with("bt-preview-") {
-                        let _ = fs::remove_dir_all(e.path());
+                // a per-download folder is a leftover only when no download with that id lives in this temp folder
+                let used = |n: &str| {
+                    items.iter().any(|i| {
+                        let r = i.tmp_root.lock().unwrap().clone();
+                        let r = if r.as_os_str().is_empty() { tmp.clone() } else { r };
+                        r == root && i.id.to_string() == n
+                    })
+                };
+                // inside ShadowStep's own subfolder the name is proof enough: a numeric folder no download owns
+                // and any torrent preview (previews never survive a restart) are leftovers
+                if let Ok(rd) = fs::read_dir(owned_tmp(&root)) {
+                    for e in rd.flatten() {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        let is_id = !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+                        if e.path().is_dir() && ((is_id && !used(&n)) || n.starts_with("bt-preview-")) {
+                            let _ = fs::remove_dir_all(e.path());
+                        }
+                    }
+                }
+                // directly in the Temp root, only what an older version left there and only when its contents
+                // prove it is ShadowStep's (see legacy_parts_dir / legacy_preview_dir): the root is the user's
+                // folder, and a numeric name there (a year, a photo folder) is not ours to delete
+                if let Ok(rd) = fs::read_dir(&root) {
+                    for e in rd.flatten() {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        let is_id = !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+                        let p = e.path();
+                        if !p.is_dir() {
+                            continue;
+                        }
+                        if (is_id && !used(&n) && legacy_parts_dir(&p)) || (n.starts_with("bt-preview-") && legacy_preview_dir(&p)) {
+                            let _ = fs::remove_dir_all(&p);
+                        }
                     }
                 }
             }
@@ -1304,9 +1406,26 @@ impl Manager {
         }
     }
 
-    /// The folder holding this download's parts (.part / .ytdl / the video tool's temp files).
+    /// The folder holding this download's parts (.part / .ytdl / the video tool's temp files): inside
+    /// ShadowStep's own subfolder of the Temp folder. A parts folder an older version left directly in the Temp
+    /// root is still used when it is provably this download's (so a paused download resumes where it stopped
+    /// instead of starting over after an update), but a numeric folder that is merely there is never adopted.
     fn item_tdir(&self, it: &Item) -> PathBuf {
-        self.item_tmp(it).join(it.id.to_string())
+        let root = self.item_tmp(it);
+        let owned = owned_tmp(&root).join(it.id.to_string());
+        if owned.exists() {
+            return owned;
+        }
+        let legacy = root.join(it.id.to_string());
+        if legacy_parts_dir(&legacy) {
+            return legacy;
+        }
+        owned
+    }
+
+    /// The folder a torrent preview reads its info into, inside ShadowStep's own subfolder of the Temp folder.
+    fn bt_preview_dir(&self, id: u64) -> PathBuf {
+        owned_tmp(&self.tmp_dir()).join(format!("bt-preview-{id}"))
     }
 
     /// Like `add`, but a torrent first shows its file list, so the files are chosen BEFORE anything is added or
@@ -1381,7 +1500,7 @@ impl Manager {
             dbg_log(&format!("chooser cancelled pv={} (nothing was added)", id));
             pv.cancel.store(true, Relaxed);
             // the cleanup runs on the engine's threads: this function is called from the UI thread and must not wait for the disk
-            let pdir = self.tmp_dir().join(format!("bt-preview-{}", id));
+            let pdir = self.bt_preview_dir(id);
             let own = self.tools.parent().map(|p| p.join("torrents"));
             self.rt.spawn(async move {
                 let _ = tokio::fs::remove_dir_all(&pdir).await;
@@ -1459,7 +1578,7 @@ impl Manager {
             let _ = fs::create_dir_all(&d);
             let _ = fs::copy(&src, d.join(format!("{}.torrent", it.id)));
         }
-        let _ = fs::remove_dir_all(self.tmp_dir().join(format!("bt-preview-{}", pv.id)));
+        let _ = fs::remove_dir_all(self.bt_preview_dir(pv.id));
         self.save(&it);
         if pv.start {
             self.start(&it);
@@ -1481,7 +1600,7 @@ impl Manager {
                     dbg_log(&format!("preview ready: {} files, window opens next", n));
                     m.dbg_aria("preview-ready").await;
                     if pv.cancel.load(Relaxed) {
-                        let _ = tokio::fs::remove_dir_all(m.tmp_dir().join(format!("bt-preview-{}", pv.id))).await;
+                        let _ = tokio::fs::remove_dir_all(m.bt_preview_dir(pv.id)).await;
                     } else if n <= 1 {
                         m.bt_preview_finish(pv.id, None, None); // one file: nothing to choose
                     } else {
@@ -1495,7 +1614,7 @@ impl Manager {
                         *pv.error.lock().unwrap() = e.to_string();
                         pv.state.store(2, Relaxed);
                     }
-                    let _ = tokio::fs::remove_dir_all(m.tmp_dir().join(format!("bt-preview-{}", pv.id))).await;
+                    let _ = tokio::fs::remove_dir_all(m.bt_preview_dir(pv.id)).await;
                 }
             }
         });
@@ -1504,7 +1623,7 @@ impl Manager {
     /// Get the torrent's info (file list) without downloading any file.
     async fn bt_preview_inner(&self, pv: &Arc<BtPreview>) -> Result<()> {
         let url = pv.url.clone();
-        let pdir = self.tmp_dir().join(format!("bt-preview-{}", pv.id));
+        let pdir = self.bt_preview_dir(pv.id);
         let _ = tokio::fs::remove_dir_all(&pdir).await;
         tokio::fs::create_dir_all(&pdir).await?;
         let bytes: Vec<u8>;
@@ -1915,8 +2034,10 @@ impl Manager {
             rm_any(&tdir).await;
             // a half-merged output (the app was closed while the parts were being joined) is never a finished file
             let nm = it.name();
-            if !nm.is_empty() && nm != "." && nm != ".." && !nm.contains(['/', '\\']) {
-                rm_any(&it.dir.join(&nm).with_extension("shadowstep-tmp")).await;
+            if !nm.contains(['/', '\\']) {
+                if let Some(p) = safe_join(&it.dir, &nm) {
+                    rm_any(&p.with_extension("shadowstep-tmp")).await;
+                }
             }
             if it.torrent {
                 rm_any(&bt_stage(&it)).await;
@@ -2364,8 +2485,9 @@ fn fmt_choices(j: &serde_json::Value) -> Vec<FmtChoice> {
 const PAGE_ERR: &str = "shadowstep: the link answered with a page, not a file";
 
 /// yt-dlp reads cookies from a jar, not from a header, and the site's own cookies came with the request. They are
-/// written to a file in the app's temp folder for the length of one run and removed the moment the tool exits; they are
-/// never written anywhere the user keeps files, never shown and never logged.
+/// written to a file in ShadowStep's own subfolder of the temp folder (`dir` is the temp root) for the length of
+/// one run and removed the moment the tool exits; they are never written anywhere the user keeps files, never
+/// shown and never logged. The subfolder is what lets sweep_jars tell a leftover jar from the user's own file.
 fn cookie_file(dir: &Path, url: &str, header: &str) -> Option<PathBuf> {
     if header.trim().is_empty() {
         return None;
@@ -2388,7 +2510,8 @@ fn cookie_file(dir: &Path, url: &str, header: &str) -> Option<PathBuf> {
     if n == 0 {
         return None;
     }
-    std::fs::create_dir_all(dir).ok()?;
+    let dir = owned_tmp(dir);
+    std::fs::create_dir_all(&dir).ok()?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let p = dir.join(format!("cookies-{stamp}.txt"));
     std::fs::write(&p, body).ok()?;
@@ -2410,13 +2533,16 @@ async fn drop_jar(p: &Option<PathBuf>) {
 }
 
 /// Remove every cookie jar a previous run left behind (a crash or a kill cannot delete its own): called once at start
-/// and again before each new jar is written.
+/// and again before each new jar is written. Only ShadowStep's own subfolder of the temp root is swept, and only
+/// the exact `cookies-<digits>.txt` shape cookie_file writes: a jar an older version left directly in the temp
+/// root is indistinguishable from the user's own file of that name, so it is left alone rather than guessed at.
 fn sweep_jars(root: &Path) {
-    let Ok(rd) = fs::read_dir(root) else { return };
+    let Ok(rd) = fs::read_dir(owned_tmp(root)) else { return };
     for e in rd.flatten() {
         let p = e.path();
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if name.starts_with("cookies-") && name.ends_with(".txt") {
+        let stamp = name.strip_prefix("cookies-").and_then(|n| n.strip_suffix(".txt"));
+        if p.is_file() && stamp.map(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).unwrap_or(false) {
             let _ = fs::remove_file(&p);
         }
     }
@@ -2831,10 +2957,12 @@ async fn rm_saved_torrent(it: &Item, meta: &Path, dl_dir: &Path) {
 /// torrent's own: a guessed name could hit an unrelated file).
 async fn delete_partial_torrent(it: &Item) {
     let name = it.name();
-    if !it.bt_known.load(Relaxed) || name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+    // the name is the torrent's own, chosen by whoever made it: it must be one plain component inside the
+    // download folder, never a path out of it, or "delete" would delete whatever the torrent pointed at
+    if !it.bt_known.load(Relaxed) || name.contains(['/', '\\']) {
         return;
     }
-    let p = it.dir.join(&name);
+    let Some(p) = safe_join(&it.dir, &name) else { return };
     rm_any(&p).await;
     let mut ctl = p.into_os_string();
     ctl.push(".aria2");
@@ -2844,12 +2972,14 @@ async fn delete_partial_torrent(it: &Item) {
 /// "Delete with files": everything the download put in its folder (the temp parts are removed by the caller).
 async fn delete_outputs(it: &Item) {
     let name = it.name();
-    let safe = |n: &str| !n.is_empty() && n != "." && n != ".." && !n.contains(['/', '\\']);
+    // every name here came from outside (the torrent, the link, the server): one plain component inside the
+    // download folder or nothing is deleted at all
+    let inside = |n: &str| if n.contains(['/', '\\']) { None } else { safe_join(&it.dir, n) };
     if it.gallery {
         // the gallery's own folder (named from the link, so it is found even while the list shows "(12 files)")
         let f = gallery_folder(&it.url);
-        if safe(&f) {
-            rm_any(&it.dir.join(&f)).await;
+        if let Some(p) = inside(&f) {
+            rm_any(&p).await;
         }
         return;
     }
@@ -2859,12 +2989,16 @@ async fn delete_outputs(it: &Item) {
         // a .torrent link that aria2 saved next to the data
         if it.url.starts_with("http") {
             let n = name_from_url(&it.url);
-            if n.to_ascii_lowercase().ends_with(".torrent") && safe(&n) {
-                rm_any(&it.dir.join(&n)).await;
+            if n.to_ascii_lowercase().ends_with(".torrent") {
+                if let Some(p) = inside(&n) {
+                    rm_any(&p).await;
+                }
             }
         }
-    } else if it.status() == COMPLETED && safe(&name) {
-        rm_any(&it.dir.join(&name)).await;
+    } else if it.status() == COMPLETED {
+        if let Some(p) = inside(&name) {
+            rm_any(&p).await;
+        }
     }
 }
 
@@ -3268,62 +3402,158 @@ fn extract_links(base: &reqwest::Url, html: &str) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Video tool (yt-dlp), downloaded on first use. Handles YouTube and many other sites.
+// Helper tools (yt-dlp, gallery-dl, ffmpeg, aria2), downloaded on first use into the tools folder and then run.
+// A tool is code from the network, so what is fetched is pinned: one exact release, and the SHA-256 the project
+// publishes for that file, checked before the file is put in place (fetch_file fails closed on a mismatch).
+// "latest" is never fetched: it would make the pinned hash meaningless and hand the choice of what runs to
+// whoever controls the release that day. Re-pinning is a deliberate edit of the four constants below (new
+// version, new hash from the project's own checksum file), the same way a dependency is bumped.
 // ---------------------------------------------------------------------------
+
+/// yt-dlp 2026.12.12, yt-dlp.exe. Hash from the release's SHA2-256SUMS
+/// (https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12). The pin only governs the first fetch: after
+/// that yt-dlp updates itself with -U (see update_ytdlp), which replaces the file with a newer release whose
+/// hash this build cannot know, so an existing copy is never re-checked against the pin - only a missing or
+/// plainly broken one (tool_ok) is fetched again, and that fetch is verified.
+const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe";
+const YTDLP_SHA256: &str = "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6";
+/// gallery-dl 1.32.23, gallery-dl.exe. The project moved to Codeberg; the GitHub releases are announcements
+/// only now, so the old github.com/.../latest link is gone for good. The release publishes SHA256SUMS
+/// (https://codeberg.org/mikf/gallery-dl/releases/tag/v1.32.23); the hash below is the one the winget
+/// manifest for this exact asset carries, matching that file - re-check it there when bumping the pin.
+const GALLERY_URL: &str = "https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.23/gallery-dl.exe";
+const GALLERY_SHA256: &str = "558efa58ac58504c2a2612f91598f6d60cd55d7a07bf7b075007c89ad2c68397";
+/// ffmpeg (master, GPL, static), BtbN FFmpeg-Builds autobuild-2026-11-30-12-45. Hash from that release's
+/// checksums.sha256. A month-end autobuild is pinned on purpose: the project keeps only the last 14 daily
+/// builds but the last build of each month for two years, so a daily pin would start 404ing within a fortnight
+/// while this one stays fetchable. There is no unverified "latest" fallback: if the pinned build ever goes
+/// away, ffmpeg is simply reported missing (the merge it would have done is skipped) until the pin is bumped.
+const FFMPEG_URL: &str =
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-N-129410-g7deb6639f9-win64-gpl.zip";
+const FFMPEG_SHA256: &str = "18fbb8bf7aea6afd9defd850778e71f5944131b7cab49f5e32931fe8826a3822";
+/// aria2 1.37.0, aria2-1.37.0-win-64bit-build1.zip (the version was already pinned). The project publishes no
+/// checksum file for the Windows zip, so the hash is the one the package manifests that fetch this exact asset
+/// from the official release carry (Scoop's main bucket, winget), cross-checked between them:
+/// https://github.com/aria2/aria2/releases/tag/release-1.37.0
+const ARIA2_URL: &str = "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip";
+const ARIA2_SHA256: &str = "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288";
+
+// One fetch at a time per tool: two downloads that both need yt-dlp (or ffmpeg) must not download it twice into
+// the same place, and a self-update (-U) must not run while another job is fetching or updating the same file.
+static YTDLP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::new(());
+static GALLERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::new(());
+static FFMPEG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::new(());
+
+/// Whether a tool already on disk is plausibly the real thing: a regular file, at least `min` bytes, starting
+/// with the MZ header every Windows executable has. Existence alone is not enough - a fetch that was killed, a
+/// disk that filled up or an error page saved under the tool's name all "exist", and every later run then fails
+/// with a cryptic spawn error instead of fetching the tool again. This is deliberately not a hash check: an
+/// existing copy may be an older release or a yt-dlp that updated itself, and re-downloading a working tool
+/// (ffmpeg is ~190 MB) just to match today's pin would punish exactly the users the pin is meant to protect.
+/// The hash guards what is fetched; this only spots what is plainly broken.
+fn tool_ok(p: &Path, min: u64) -> bool {
+    let Ok(m) = fs::metadata(p) else { return false };
+    if !m.is_file() || m.len() < min {
+        return false;
+    }
+    let mut head = [0u8; 2];
+    fs::File::open(p).and_then(|mut f| f.read_exact(&mut head)).map(|_| head == *b"MZ").unwrap_or(false)
+}
+
 impl Manager {
-    async fn fetch_file(&self, url: &str, dest: &Path, it: &Item) -> Result<()> {
-        let r = self.client.get(url).send().await?;
+    /// Fetch one pinned helper tool to `dest`, verifying it against `sha256` (the hash the project publishes
+    /// for exactly this file) before it is put in place. The bytes land in a temp file unique to this fetch -
+    /// two jobs fetching tools at once, or a leftover from a killed run, can never share or truncate each
+    /// other's file - and only a complete, hash-matching file is renamed over `dest` (same folder, so the
+    /// rename is atomic and nobody ever sees a half-written tool). A mismatch, a stall or a stop deletes the
+    /// temp file and fails: a tool that is not byte-for-byte the pinned release is never run.
+    async fn fetch_file(&self, url: &str, dest: &Path, sha256: &str, it: &Item) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        // a server that never answers must not hold the job (and the tool's lock) forever
+        let r = tokio::time::timeout(Duration::from_secs(60), self.client.get(url).send()).await
+            .map_err(|_| anyhow::anyhow!("the tool download did not answer"))??;
         if !r.status().is_success() {
             bail!("HTTP {} while getting a tool", r.status().as_u16());
         }
         it.size.store(r.content_length().unwrap_or(0), Relaxed);
         it.done.store(0, Relaxed);
-        let tmp = dest.with_extension("tmp");
-        let mut f = tokio::fs::File::create(&tmp).await?;
-        let mut stream = r.bytes_stream();
-        while let Some(c) = stream.next().await {
-            let c = c?;
-            f.write_all(&c).await?;
-            it.done.fetch_add(c.len() as u64, Relaxed);
-            if it.ctl.load(Relaxed) != RUN {
-                drop(f);
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let tmp = dest.with_file_name(format!(
+            ".{}.{}-{}-{}.tmp",
+            dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "tool".to_string()),
+            std::process::id(),
+            stamp,
+            SEQ.fetch_add(1, Relaxed)
+        ));
+        let got = async {
+            let mut f = tokio::fs::File::create(&tmp).await?;
+            let mut hasher = Sha256::new();
+            let mut stream = r.bytes_stream();
+            loop {
+                // idle timeout, not a total one: a slow connection that keeps delivering is fine (ffmpeg is
+                // ~190 MB), a minute with no byte at all means the connection is dead
+                let next = tokio::time::timeout(Duration::from_secs(60), stream.next()).await
+                    .map_err(|_| anyhow::anyhow!("the tool download stalled"))?;
+                let Some(c) = next else { break };
+                let c = c?;
+                hasher.update(&c);
+                f.write_all(&c).await?;
+                it.done.fetch_add(c.len() as u64, Relaxed);
+                if it.ctl.load(Relaxed) != RUN {
+                    bail!("stopped");
+                }
+            }
+            f.flush().await?;
+            drop(f);
+            if format!("{:x}", hasher.finalize()) != sha256 {
+                bail!("the downloaded tool did not match its published checksum, so it was not used");
+            }
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        if let Err(e) = got {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        // Windows will not rename over an existing file: that is the broken copy this fetch is replacing, and
+        // the per-tool lock means nobody is running it right now
+        if tokio::fs::rename(&tmp, dest).await.is_err() {
+            let _ = fs::remove_file(dest);
+            if let Err(e) = tokio::fs::rename(&tmp, dest).await {
                 let _ = fs::remove_file(&tmp);
-                bail!("stopped");
+                return Err(e.into());
             }
         }
-        f.flush().await?;
-        drop(f);
-        tokio::fs::rename(&tmp, dest).await?;
         Ok(())
     }
 
     /// ffmpeg.exe in the tools folder (downloaded once). Ok(false) = it could not be fetched.
     async fn ensure_ffmpeg(&self, it: &Arc<Item>) -> Result<bool> {
         let ff = self.tools.join("ffmpeg.exe");
-        if ff.exists() {
+        if tool_ok(&ff, 10 << 20) {
+            return Ok(true);
+        }
+        // one fetch at a time, and the check is repeated inside the lock: the job that waited here usually
+        // finds ffmpeg already fetched by the job it waited for
+        let _guard = FFMPEG_LOCK.lock().await;
+        if tool_ok(&ff, 10 << 20) {
             return Ok(true);
         }
         tokio::fs::create_dir_all(&self.tools).await?;
         *it.note.lock().unwrap() = "Getting ffmpeg".to_string();
-        let zip = self.tools.join("ffmpeg.zip");
-        let mut got = false;
-        for url in [
-            "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip",
-        ] {
-            match self.fetch_file(url, &zip, it).await {
-                Ok(_) => {
-                    got = true;
-                    break;
+        // a zip name of this fetch's own, so a leftover from a killed run is never mistaken for this download
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let zip = self.tools.join(format!(".ffmpeg-{}-{stamp}.zip", std::process::id()));
+        let got = match self.fetch_file(FFMPEG_URL, &zip, FFMPEG_SHA256, it).await {
+            Ok(_) => true,
+            Err(e) => {
+                if it.ctl.load(Relaxed) != RUN {
+                    return Err(e); // paused or removed, not a download problem
                 }
-                Err(e) => {
-                    if it.ctl.load(Relaxed) != RUN {
-                        return Err(e); // paused or removed, not a download problem
-                    }
-                }
+                false
             }
-        }
+        };
         if got {
             let mut tar = tokio::process::Command::new("tar"); // built into Windows 10/11
             tar.arg("-xf").arg(&zip).arg("-C").arg(&self.tools).arg("--strip-components=2").arg("*/bin/ffmpeg.exe");
@@ -3332,11 +3562,34 @@ impl Manager {
             let _ = tar.status().await;
         }
         let _ = fs::remove_file(&zip);
-        Ok(ff.exists())
+        Ok(tool_ok(&ff, 10 << 20))
     }
 
-    /// yt-dlp updates itself (YouTube changes often, an old copy stops working).
+    /// yt-dlp.exe in the tools folder, fetched (pinned + verified) when it is missing or plainly broken.
+    /// One fetch at a time; see YTDLP_URL for why an existing copy is not hash-checked.
+    async fn ensure_ytdlp(&self, it: &Item) -> Result<PathBuf> {
+        let yt = self.tools.join("yt-dlp.exe");
+        if tool_ok(&yt, 5 << 20) {
+            return Ok(yt);
+        }
+        let _guard = YTDLP_LOCK.lock().await;
+        if tool_ok(&yt, 5 << 20) {
+            return Ok(yt);
+        }
+        tokio::fs::create_dir_all(&self.tools).await?;
+        *it.note.lock().unwrap() = "Getting the video tool".to_string();
+        self.fetch_file(YTDLP_URL, &yt, YTDLP_SHA256, it).await?;
+        Ok(yt)
+    }
+
+    /// yt-dlp updates itself (YouTube changes often, an old copy stops working). This is the one place a tool
+    /// replaces itself with an unpinned release, and it is deliberate: yt-dlp's own updater fetches the newest
+    /// stable from the project's own GitHub releases, and a copy pinned
+    /// forever would stop reading YouTube within weeks. The pin (YTDLP_URL) therefore only covers the first
+    /// fetch; from then on the file is whatever -U last put there, which is why ensure_ytdlp never compares an
+    /// existing copy against the pinned hash. The lock keeps two jobs from updating (or fetching) it at once.
     async fn update_ytdlp(&self, it: &Arc<Item>, yt: &Path) {
+        let _guard = YTDLP_LOCK.lock().await;
         *it.note.lock().unwrap() = "Updating the video tool".to_string();
         let mut up = tokio::process::Command::new(yt);
         up.arg("--ignore-config").arg("-U").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -3350,11 +3603,9 @@ impl Manager {
         it.size.store(0, Relaxed);
         it.done.store(0, Relaxed);
         tokio::fs::create_dir_all(&self.tools).await?;
-        let yt = self.tools.join("yt-dlp.exe");
-        if !yt.exists() {
-            *it.note.lock().unwrap() = "Getting the video tool".to_string();
-            self.fetch_file("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe", &yt, it).await?;
-        } else {
+        let fresh = !tool_ok(&self.tools.join("yt-dlp.exe"), 5 << 20);
+        let yt = self.ensure_ytdlp(it).await?;
+        if !fresh {
             let stale = fs::metadata(&yt)
                 .and_then(|m| m.modified())
                 .ok()
@@ -3369,7 +3620,7 @@ impl Manager {
         let q = if own <= 4 { own } else { self.vq.load(Relaxed) };
         let chosen = it.fmt.lock().unwrap().0.clone();
         let audio_only = q == 4 || chosen == "audio";
-        let mut use_ff = self.tools.join("ffmpeg.exe").exists();
+        let mut use_ff = tool_ok(&self.tools.join("ffmpeg.exe"), 10 << 20);
         // a picked format that pairs a picture with the sound needs the merge, so ffmpeg has to be there for it
         let needs_merge = chosen.contains('+');
         if !use_ff && !audio_only && (self.hd.load(Relaxed) || needs_merge) {
@@ -3405,7 +3656,7 @@ impl Manager {
         let m = self.clone();
         self.rt.spawn(async move {
             let yt = m.tools.join("yt-dlp.exe");
-            if !yt.exists() {
+            if !tool_ok(&yt, 5 << 20) {
                 done(Err(("The video tool is not downloaded yet").to_string()));
                 return;
             }
@@ -3504,7 +3755,7 @@ impl Manager {
     /// while it is being fetched (ask again in a moment), Err(reason) when it could not be had.
     pub fn ensure_tool(self: &Arc<Self>) -> Result<(), String> {
         let yt = self.tools.join("yt-dlp.exe");
-        if yt.exists() {
+        if tool_ok(&yt, 5 << 20) {
             return Ok(());
         }
         let mut g = self.tool_get.lock().unwrap();
@@ -3527,12 +3778,11 @@ impl Manager {
         Err(String::new())
     }
 
-    async fn get_tool(&self, yt: &Path) -> Result<()> {
-        tokio::fs::create_dir_all(&self.tools).await?;
+    async fn get_tool(&self, _yt: &Path) -> Result<()> {
         // a throwaway item carries the progress of the fetch: nobody is watching this one, the probe is what is waiting
         let it = Item::new(-1, String::new(), self.tools.clone(), "yt-dlp.exe".to_string(), 0, 0, DOWNLOADING, String::new(), String::new(), true, 0);
         *it.tmp_root.lock().unwrap() = self.tmp_dir();
-        self.fetch_file("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe", yt, &it).await
+        self.ensure_ytdlp(&it).await.map(|_| ())
     }
 
     /// The video tool could not read this. The address itself gets one more try as a plain download, so a link that
@@ -3600,10 +3850,13 @@ impl Manager {
                         // otherwise the row says 31340.html while the disk still has 31340, and "Open file" finds
                         // nothing. If the rename does not go through, the row keeps the name the file really has.
                         let new = page_file_name(&it.url);
-                        let from = it.dir.join(&n);
+                        // only a file inside the download folder is ever renamed: the row's name is not a path
+                        let from = if n.contains(['/', '\\']) { None } else { safe_join(&it.dir, &n) };
                         let to = it.dir.join(&new);
-                        if from != to && tokio::fs::rename(&from, &to).await.is_ok() {
-                            *it.name.lock().unwrap() = new;
+                        if let Some(from) = from.filter(|f| *f != to) {
+                            if tokio::fs::rename(&from, &to).await.is_ok() {
+                                *it.name.lock().unwrap() = new;
+                            }
                         }
                     }
                 }
@@ -3857,9 +4110,13 @@ impl Manager {
         it.done.store(0, Relaxed);
         tokio::fs::create_dir_all(&self.tools).await?;
         let gd = self.tools.join("gallery-dl.exe");
-        if !gd.exists() {
-            *it.note.lock().unwrap() = "Getting the gallery tool".to_string();
-            self.fetch_file("https://github.com/mikf/gallery-dl/releases/latest/download/gallery-dl.exe", &gd, it).await?;
+        if !tool_ok(&gd, 5 << 20) {
+            // one fetch at a time, re-checked inside the lock (see ensure_ffmpeg)
+            let _guard = GALLERY_LOCK.lock().await;
+            if !tool_ok(&gd, 5 << 20) {
+                *it.note.lock().unwrap() = "Getting the gallery tool".to_string();
+                self.fetch_file(GALLERY_URL, &gd, GALLERY_SHA256, it).await?;
+            }
         }
         let folder = gallery_folder(&it.url);
         let dest = it.dir.join(&folder);
@@ -4199,22 +4456,23 @@ impl Manager {
         }
         tokio::fs::create_dir_all(&self.tools).await?;
         let exe = self.tools.join("aria2c.exe");
-        if !exe.exists() {
+        // aria_cfg's lock is held across this, so the fetch itself is already once-only; a missing or plainly
+        // broken copy (tool_ok) is fetched again, verified against the pinned hash before anything is unpacked
+        if !tool_ok(&exe, 1 << 20) {
             *it.note.lock().unwrap() = "Getting the torrent tool".to_string();
-            let zip = self.tools.join("aria2.zip");
-            self.fetch_file(
-                "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",
-                &zip,
-                it,
-            )
-            .await?;
-            let mut tar = tokio::process::Command::new("tar"); // built into Windows 10/11
-            tar.arg("-xf").arg(&zip).arg("-C").arg(&self.tools).arg("--strip-components=1").arg("*/aria2c.exe");
-            #[cfg(windows)]
-            tar.creation_flags(0x0800_0000);
-            let _ = tar.status().await;
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let zip = self.tools.join(format!(".aria2-{}-{stamp}.zip", std::process::id()));
+            let fetched = self.fetch_file(ARIA2_URL, &zip, ARIA2_SHA256, it).await;
+            if fetched.is_ok() {
+                let mut tar = tokio::process::Command::new("tar"); // built into Windows 10/11
+                tar.arg("-xf").arg(&zip).arg("-C").arg(&self.tools).arg("--strip-components=1").arg("*/aria2c.exe");
+                #[cfg(windows)]
+                tar.creation_flags(0x0800_0000);
+                let _ = tar.status().await;
+            }
             let _ = fs::remove_file(&zip);
-            if !exe.exists() {
+            fetched?;
+            if !tool_ok(&exe, 1 << 20) {
                 bail!("could not unpack the torrent tool");
             }
         }
@@ -4424,7 +4682,14 @@ impl Manager {
         // data is on disk but the tool's control file (.aria2) is gone (after a crash), never on a normal resume.
         {
             let wd = stage.clone().unwrap_or_else(|| it.dir.clone());
-            let recover = it.bt_known.load(Relaxed) && wd.join(it.name()).exists() && !wd.join(format!("{}.aria2", it.name())).exists();
+            // the name is the torrent's own: only a plain path inside the work folder counts as "data on disk"
+            let data_p = if it.name().contains(['/', '\\']) { None } else { safe_join(&wd, &it.name()) };
+            let recover = it.bt_known.load(Relaxed)
+                && data_p.as_ref().map(|p| {
+                    let mut ctl = p.clone().into_os_string();
+                    ctl.push(".aria2");
+                    p.exists() && !Path::new(&ctl).exists()
+                }).unwrap_or(false);
             opts.insert("check-integrity".to_string(), serde_json::json!(if recover { "true" } else { "false" }));
         }
         // more trackers = more peers (public torrents only: a private torrent must only use its own tracker)
@@ -4447,10 +4712,9 @@ impl Manager {
                     if chosen.as_ref().map(|c| !c.contains(&f.idx)).unwrap_or(false) {
                         continue;
                     }
-                    if f.path.split('/').any(|c| c == ".." || c.is_empty()) {
-                        continue;
-                    }
-                    let pth = wd.join(&f.path);
+                    // the path is the torrent's own: a file that would land outside the work folder is not
+                    // created at all (aria2 is left to refuse it on its own, nothing here writes there first)
+                    let Some(pth) = safe_join(&wd, &f.path) else { continue };
                     if pth.exists() {
                         continue;
                     }
@@ -4689,7 +4953,7 @@ impl Manager {
                             let pth = pth.replace('\\', "/");
                             let rel = pth.strip_prefix(base.as_str()).unwrap_or(pth.as_str()).trim_start_matches('/').to_string();
                             if let Some(top) = rel.split('/').next() {
-                                if !top.is_empty() && work_dir.join(top).exists() {
+                                if safe_join(&work_dir, top).map(|p| p.exists()).unwrap_or(false) {
                                     *it.name.lock().unwrap() = top.to_string();
                                     it.bt_known.store(true, Relaxed);
                                 }
@@ -4729,11 +4993,13 @@ impl Manager {
             let mut all_ok = true;
             if let Some((_, files)) = torrent_files(d) {
                 for f in files.iter().filter(|f| chosen.contains(&f.idx)) {
-                    if f.path.split('/').any(|c| c == ".." || c.is_empty()) {
+                    // both ends are built from the torrent's own path: a chosen file that would land outside
+                    // the download folder (or be read from outside the work folder) is not moved, and the
+                    // work folder is kept so the user can see what the torrent tried to do
+                    let (Some(src), Some(dst)) = (safe_join(st, &f.path), safe_join(&it.dir, &f.path)) else {
+                        all_ok = false;
                         continue;
-                    }
-                    let src = st.join(&f.path);
-                    let dst = it.dir.join(&f.path);
+                    };
                     if let Some(par) = dst.parent() {
                         let _ = tokio::fs::create_dir_all(par).await;
                     }
@@ -4975,6 +5241,15 @@ fn assemble(parts: Vec<(PathBuf, u64)>, out_path: &Path) -> std::io::Result<()> 
 }
 
 fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    // the name came from the server / the link: one plain component inside `dir`, or its sanitized form, so the
+    // finished file can never be written outside the folder the user picked
+    let owned;
+    let name = if name.contains(['/', '\\']) || safe_join(dir, name).is_none() {
+        owned = sanitize(name);
+        if owned.is_empty() { "download" } else { &owned }
+    } else {
+        name
+    };
     let p = dir.join(name);
     if !p.exists() {
         return p;
@@ -5096,4 +5371,98 @@ fn parse_cd(v: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_join_accepts_a_normal_nested_torrent_path() {
+        let base = Path::new("downloads");
+        assert_eq!(
+            safe_join(base, "Album/Disc 1/track.flac"),
+            Some(base.join("Album").join("Disc 1").join("track.flac"))
+        );
+        assert_eq!(safe_join(base, "movie.mkv"), Some(base.join("movie.mkv")));
+        // dots inside a component are a name, not a step up
+        assert_eq!(safe_join(base, ".hidden/a..b"), Some(base.join(".hidden").join("a..b")));
+    }
+
+    #[test]
+    fn safe_join_refuses_paths_that_escape_the_base() {
+        let base = Path::new("downloads");
+        for rel in [
+            "../secret.txt",
+            "..\\secret.txt",
+            "Album/../../secret.txt",
+            "Album\\..\\..\\secret.txt",
+            "/etc/passwd",
+            "\\Windows\\evil.exe",
+            "C:\\Windows\\evil.exe",
+            "C:/Windows/evil.exe",
+            "C:evil.exe",
+            "\\\\server\\share\\evil.exe",
+        ] {
+            assert_eq!(safe_join(base, rel), None, "{rel} must be refused");
+        }
+    }
+
+    #[test]
+    fn safe_join_refuses_empty_and_dot_components() {
+        let base = Path::new("downloads");
+        for rel in ["", ".", "..", "./movie.mkv", "Album/./track.flac", "Album//track.flac", "Album/", "/"] {
+            assert_eq!(safe_join(base, rel), None, "{rel:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn safe_join_refuses_windows_aliases() {
+        let base = Path::new("downloads");
+        // Windows strips a trailing dot or space, and a colon names a drive or an alternate stream:
+        // none of these may mean something other than what they read as
+        for rel in [".. /secret.txt", ".../secret.txt", "Album/.. ", "movie.mkv:hidden", "Album/track.flac."] {
+            assert_eq!(safe_join(base, rel), None, "{rel:?} must be refused");
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("shadowstep-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn legacy_dirs_are_only_ours_when_their_contents_prove_it() {
+        let parts = scratch("parts");
+        fs::write(parts.join("meta"), "1,2").unwrap();
+        fs::write(parts.join("0.part"), "x").unwrap();
+        assert!(legacy_parts_dir(&parts));
+        // one foreign file and it may be the user's folder: hands off
+        fs::write(parts.join("photo.jpg"), "x").unwrap();
+        assert!(!legacy_parts_dir(&parts));
+        let _ = fs::remove_dir_all(&parts);
+
+        let preview = scratch("preview");
+        assert!(!legacy_preview_dir(&preview)); // empty proves nothing
+        fs::write(preview.join("abc.torrent"), "x").unwrap();
+        assert!(legacy_preview_dir(&preview));
+        let _ = fs::remove_dir_all(&preview);
+    }
+
+    #[test]
+    fn tool_ok_spots_a_broken_tool() {
+        let dir = scratch("tool");
+        let exe = dir.join("yt-dlp.exe");
+        assert!(!tool_ok(&exe, 4)); // missing
+        fs::write(&exe, "").unwrap();
+        assert!(!tool_ok(&exe, 4)); // zero bytes
+        fs::write(&exe, "<html>not a tool</html>").unwrap();
+        assert!(!tool_ok(&exe, 4)); // an error page under the tool's name
+        fs::write(&exe, b"MZ....").unwrap();
+        assert!(tool_ok(&exe, 4));
+        assert!(!tool_ok(&exe, 1 << 20)); // truncated
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
