@@ -4,12 +4,34 @@ const $ = (id) => document.getElementById(id);
 async function check(port, token) {
   const dot = $("dot"), st = $("status");
   if (!token) { dot.className = "dot"; st.textContent = "Paste the token to connect"; return; }
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 2500);
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/ping`, { headers: { "X-ShadowStep-Token": token } });
+    const r = await fetch(`http://127.0.0.1:${port}/ping`, { headers: { "X-ShadowStep-Token": token }, signal: ctl.signal });
     if (r.ok) { dot.className = "dot ok"; st.textContent = "Connected to ShadowStep"; }
-    else { dot.className = "dot"; st.textContent = "Wrong token"; }
+    // 401/403: the app answered and the token is wrong. Anything else is the app answering with an error,
+    // and a timeout / refused connection below is the app not answering at all: three different fixes.
+    else if (r.status === 401 || r.status === 403) { dot.className = "dot"; st.textContent = "Wrong token"; }
+    else { dot.className = "dot"; st.textContent = "ShadowStep answered with an error (" + r.status + ")"; }
   } catch (e) {
     dot.className = "dot"; st.textContent = "ShadowStep isn't running";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Cookies for one address, from the tab's own cookie store when it has one (a Firefox container / private
+// tab). Chrome tab objects carry no cookieStoreId, so there the store is simply not passed.
+async function cookieHeader(url, storeId) {
+  try {
+    const q = { url };
+    let mv2 = false;
+    try { mv2 = api.runtime.getManifest().manifest_version === 2; } catch (e) {}
+    if (storeId && mv2) q.cookieStoreId = storeId;
+    const list = await api.cookies.getAll(q);
+    return list.map((c) => `${c.name}=${c.value}`).join("; ");
+  } catch (e) {
+    return "";
   }
 }
 
@@ -38,29 +60,57 @@ async function loadMedia() {
     vb.style.display = "block";
     $("vqcard").style.display = "flex";
     // the card is shown either way; the picker is live only where the app can honour it, and it is the app that says
-    // so, so the two can never disagree
+    // so, so the two can never disagree. A paused site is never even probed, and nothing is sent from it.
     (async () => {
       let pick = false;
+      let whyText = "";
       try {
-        const c = await api.storage.local.get({ port: 6819, token: "" });
-        const r = await fetch(`http://127.0.0.1:${c.port}/pickable`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-ShadowStep-Token": c.token },
-          body: JSON.stringify({ url: tab.url }),
+        const c = await api.storage.local.get({ port: 6819, token: "", pausedHosts: [] });
+        const host = new URL(tab.url).hostname.toLowerCase().replace(/^www\./, "");
+        const paused = (Array.isArray(c.pausedHosts) ? c.pausedHosts : []).some((k) => {
+          const s = String(k || "").toLowerCase().replace(/^www\./, "");
+          return !!s && (host === s || host.endsWith("." + s));
         });
-        if (r.ok) pick = !!(await r.json()).pick;
-      } catch (e) {}
+        if (paused) {
+          whyText = "Paused on this site — nothing is sent from here.";
+          vb.disabled = true;
+          vb.textContent = "Paused on this site";
+        } else if (!c.token) {
+          whyText = "Add the token above to choose a size.";
+        } else {
+          // Cookies stay in the size probe, deliberately (the background documents why): a login-only video
+          // can only be read with the page's session, from this tab's cookie store.
+          const r = await fetch(`http://127.0.0.1:${c.port}/pickable`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-ShadowStep-Token": c.token },
+            body: JSON.stringify({ url: tab.url, cookie: await cookieHeader(tab.url, tab.cookieStoreId) }),
+          });
+          if (r.ok) pick = !!(await r.json()).pick;
+          else if (r.status === 401 || r.status === 403) whyText = "Wrong token — check it above.";
+          else whyText = "ShadowStep answered with an error (" + r.status + ").";
+        }
+      } catch (e) {
+        whyText = "ShadowStep did not answer.";
+      }
       $("vq").disabled = !pick;
+      if (whyText) $("vqwhy").textContent = whyText;
       $("vqwhy").style.display = pick ? "none" : "block";
     })();
     vb.onclick = async () => {
       vb.disabled = true;
       let r = null;
       const pick = $("vq").value; // "" = nothing chosen: the saved setting decides
-      const msg = { type: "media", url: tab.url };
+      const msg = { type: "media", url: tab.url, page: tab.url, storeId: tab.cookieStoreId || "" };
       if (pick !== "") msg.vq = Number(pick);
       try { r = await api.runtime.sendMessage(msg); } catch (e) {}
-      vb.textContent = r && r.ok ? "Sent to ShadowStep" : "Failed: is ShadowStep running?";
+      vb.textContent =
+        r && r.ok ? "Sent to ShadowStep" :
+        r && r.why === "bad-token" ? "Wrong token — check it above" :
+        r && r.why === "no-token" ? "Add the token above first" :
+        r && r.why === "paused" ? "Paused on this site" :
+        r && r.why === "no-answer" ? "Failed: ShadowStep did not answer" :
+        "Failed";
+      vb.disabled = !!(r && r.ok); // a failure can be retried after fixing its cause, without reopening the popup
     };
   }
 }
