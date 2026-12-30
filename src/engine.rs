@@ -182,7 +182,10 @@ fn parse_part_meta(text: &str) -> Option<PartMeta> {
 /// ETags compare weakly here: `W/"x"` and `"x"` are the same file for resume purposes, and a server that
 /// flips the prefix between answers must not throw the parts away.
 fn etag_same(a: &str, b: &str) -> bool {
-    let strip = |e: &str| e.trim().strip_prefix("W/").unwrap_or(e.trim()).trim();
+    fn strip(e: &str) -> &str {
+        let e = e.trim();
+        e.strip_prefix("W/").unwrap_or(e).trim()
+    }
     strip(a) == strip(b)
 }
 
@@ -3795,9 +3798,12 @@ const ARIA2_SHA256: &str = "67d015301eef0b612191212d564c5bb0a14b5b9c4796b7645427
 
 // One fetch at a time per tool: two downloads that both need yt-dlp (or ffmpeg) must not download it twice into
 // the same place, and a self-update (-U) must not run while another job is fetching or updating the same file.
-static YTDLP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::new(());
-static GALLERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::new(());
-static FFMPEG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::new(());
+static YTDLP_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+static GALLERY_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+static FFMPEG_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 /// Whether a tool already on disk is plausibly the real thing: a regular file, at least `min` bytes, starting
 /// with the MZ header every Windows executable has. Existence alone is not enough - a fetch that was killed, a
