@@ -137,21 +137,16 @@ One shared source, two builds — **Firefox and Chrome both at version 1.0.21**,
 
 **Videos in a feed.** On a feed or home page the page itself doesn't name the video, so the button sends the video request the page made while it played. If none has been seen yet it says *"Open the video first"* — play it for a moment and press again. Same in Firefox and Chrome.
 
-### Install the extension
+### Install the extension — from inside the app
 
-The sidebar's **Extension installation** opens **How to install the extension**, with a section per browser — the easiest path. Manually:
+You don't need this page to install it: the app guides you. In ShadowStep's sidebar, **Extension installation** opens the **How to install the extension** window (pictured above), with a section and step-by-step explanation for each browser:
 
-**Firefox**
-1. Download [shadowstep-firefox.xpi](https://github.com/yonechan09-hub/ShadowStep/releases/latest/download/shadowstep-firefox.xpi) (Mozilla-signed) and open it, or drag it into a Firefox window.
-2. Firefox asks "Add ShadowStep?" — click **Add**. It stays installed across restarts.
-3. Click the ShadowStep button, paste the token from the tray menu (*"Copy browser-extension token"*) and press Save.
+- **Firefox:** press **Get the extension** in that window — it downloads the Mozilla-signed file from the release and opens it, so Firefox shows its own "Add ShadowStep?" prompt. Click **Add**; that prompt *is* the install, and nothing is added behind your back. It stays installed across restarts.
+- **Chrome / Brave / Edge:** the window's numbered steps sit next to **Copy the address**, which copies `chrome://extensions` for the address bar, and **Open the folder**, which opens the `extension\chrome` folder this install carries. Paste the address, turn on Developer mode, press "Load unpacked" and choose that folder — once.
 
-**Chrome / Brave / Edge**
+Then click the ShadowStep button in the browser, paste the token from the tray menu (*"Copy browser-extension token"*) and press Save.
 
-The Chrome build ships with ShadowStep, in the `extension\chrome` folder next to the program. Chrome takes it as an unpacked folder, once:
-1. Open `chrome://extensions` and turn on Developer mode.
-2. Press "Load unpacked" and choose that folder (**Extension installation** in the app opens it for you).
-3. Paste the token from the tray menu into the popup and press Save.
+Manually, without the app window: Firefox takes the signed [shadowstep-firefox.xpi](https://github.com/yonechan09-hub/ShadowStep/releases/latest/download/shadowstep-firefox.xpi) opened or dragged into a Firefox window; Chrome takes the shipped `extension\chrome` folder as an unpacked extension, as above.
 
 It is not in the Chrome Web Store, so Chrome shows a "Disable developer mode extensions" prompt when it starts; that is normal for an unpacked extension, and keeping developer mode on keeps it loaded.
 
