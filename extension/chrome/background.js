@@ -36,6 +36,14 @@ function isPaused(list, ...urls) {
   });
 }
 
+// What pause and enabled mean, everywhere (background, content script, popup):
+// - pausedHosts: that site is out completely. No automatic capture, no remembering its media, and no manual
+//   command either (context menu, video button, drop zone, popup video button, magnet link): ShadowStep is
+//   never contacted for anything from that site.
+// - enabled=false: only automatic capture stops (browser downloads, the Firefox network block, magnet-link
+//   hijacking, remembering media). An explicit manual command still works, because the user just asked for
+//   ShadowStep by name; the toggle's own label is "Send browser downloads to ShadowStep", the automatic path.
+
 // Is ShadowStep answering right now? Only then is it safe to cancel a request: if the app is not
 // running the browser must keep the download, so the user never loses a file.
 const alive = { until: 0 };
@@ -43,33 +51,43 @@ async function pingApp() {
   const c = await cfg();
   if (!c.enabled || !c.token) { alive.until = 0; return; }
   const r = await call(c, "/ping");
-  alive.until = r && r.ok !== false ? Date.now() + 15000 : 0;
+  alive.until = r.ok ? Date.now() + 15000 : 0; // a wrong token (bad-token) counts as not answering: never cancel
 }
 if (IS_MV2) { // Chrome MV3 must not keep a service worker awake just for this
   pingApp();
   setInterval(pingApp, 10000);
 }
 
-// URLs we cancelled at the network layer: a download entry for one of them is a leftover to erase
-const taken = new Map();
-function markTaken(url) {
+// One explicit state per URL, instead of two sets that could both claim it:
+// - "taken": we cancelled the request / are handing it to ShadowStep, so a browser download entry for it is a
+//   leftover to erase.
+// - "handed-back": ShadowStep refused it and we started a replacement browser download ourselves, so that
+//   entry is the user's file and must never be cancelled or erased. Handed-back replaces taken, and every
+//   check tests handed-back FIRST, so the replacement can never be mistaken for the leftover.
+// Remaining limit: the state is keyed by URL alone (a download item carries no request id to link it to the
+// request we cancelled), so a genuinely new download of the very same URL inside the 20 s window is treated
+// as the same one. After handed-back that only means the browser keeps it (the safe direction); a taken mark
+// is consumed when its leftover entry is erased, and cleared when the hand-over fails.
+const urlState = new Map(); // url -> { state: "taken" | "handed-back", at, owner }
+function setUrlState(url, state, owner) {
   if (!url) return;
-  taken.set(url, Date.now());
-  if (taken.size > 100) taken.delete(taken.keys().next().value);
+  urlState.set(url, { state, at: Date.now(), owner: owner || null });
+  if (urlState.size > 100) urlState.delete(urlState.keys().next().value);
 }
-function wasTaken(url) {
-  const t = taken.get(url);
-  if (!t) return false;
-  if (Date.now() - t > 20000) { taken.delete(url); return false; }
-  return true;
+function markTaken(url, owner) { setUrlState(url, "taken", owner); }
+function markHandedBack(url) { setUrlState(url, "handed-back", null); }
+function urlStateOf(url) {
+  const s = urlState.get(url);
+  if (!s) return "";
+  if (Date.now() - s.at > 20000) { urlState.delete(url); return ""; }
+  return s.state;
 }
-// URLs handed back to the browser because ShadowStep refused them: the browser keeps those
-const handedBack = new Map();
-function isHandedBack(url) {
-  const t = handedBack.get(url);
-  if (!t) return false;
-  if (Date.now() - t > 20000) { handedBack.delete(url); return false; }
-  return true;
+function wasTaken(url) { return urlStateOf(url) === "taken"; }
+function isHandedBack(url) { return urlStateOf(url) === "handed-back"; }
+// Only the attempt that marked it may unmark it, so a failed hand-over cannot clear another attempt's mark.
+function clearTaken(url, owner) {
+  const s = urlState.get(url);
+  if (s && s.state === "taken" && (owner === undefined || s.owner === owner)) urlState.delete(url);
 }
 
 // request types that can turn into a download; everything else (media, xhr, images, scripts) is a page load
@@ -135,22 +153,25 @@ function consumeBypass(url, tabId, referrer) {
 // the request is stopped here; the file is handed to ShadowStep in the background
 async function sendTaken(info) {
   const c = await cfg();
-  markTaken(info.url);
-  const res = await call(c, "/add", {
-    url: info.url,
-    referer: info.referer || "",
-    cookie: await cookieHeader(info.url),
-    filename: info.filename || "",
-  });
-  if (res && res.ok) {
+  markTaken(info.url, info.owner);
+  // the settings may have changed between stopping the request and now: hand it back rather than send it
+  const res = !c.enabled || !c.token || isPaused(c.pausedHosts, info.referer, info.url)
+    ? { ok: false, why: !c.token ? "no-token" : !c.enabled ? "disabled" : "paused" }
+    : await call(c, "/add", {
+        url: info.url,
+        referer: info.referer || "",
+        cookie: await cookieHeader(info.url, info.storeId),
+        filename: info.filename || "",
+      });
+  if (res.ok) {
     dbg("ShadowStep took (before Firefox): " + (info.filename || info.url).slice(0, 60));
     return;
   }
-  // ShadowStep did not take it: give the download back to the browser instead of losing it
-  handedBack.set(info.url, Date.now());
-  if (handedBack.size > 50) handedBack.delete(handedBack.keys().next().value);
+  // ShadowStep did not take it: give the download back to the browser instead of losing it. The handed-back
+  // mark replaces the taken one BEFORE the replacement download starts, and onCreated checks it first.
+  markHandedBack(info.url);
   try { api.downloads.download({ url: info.url, saveAs: false }); } catch (e) {}
-  dbg("ShadowStep refused, browser took it: " + (info.filename || info.url).slice(0, 60));
+  dbg("ShadowStep did not take it (" + res.why + "), browser took it: " + (info.filename || info.url).slice(0, 60));
 }
 
 // --- what the page itself fetched ---------------------------------------------------------------
@@ -206,6 +227,11 @@ function mediaKind(url, ct) {
 
 function rememberMedia(details) {
   try {
+    // remembering is automatic capture: it stops when the extension is disabled, when there is no token to
+    // ever send with, and on a paused site. (It still fills while the app itself is closed, so a manual
+    // command a moment later has something to offer.)
+    if (!cache.enabled || !cache.token) return;
+    if (isPaused(cache.pausedHosts, details.documentUrl, details.originUrl, details.url)) return;
     if (details.tabId == null || details.tabId < 0) return;
     const type = details.type || "";
     if (type === "main_frame" || type === "sub_frame") return; // a page is not a video
@@ -228,8 +254,9 @@ function rememberMedia(details) {
       list[i].len = Math.max(list[i].len || 0, len);
       if (ct) list[i].ct = ct;
       if (efg && efg.vid) list[i].vid = efg.vid;
+      if (details.cookieStoreId) list[i].store = details.cookieStoreId;
     } else {
-      list.push({ url, ct, kind: mediaKind(details.url, ct), len, vid: (efg && efg.vid) || "", page: details.documentUrl || details.originUrl || "", at });
+      list.push({ url, ct, kind: mediaKind(details.url, ct), len, vid: (efg && efg.vid) || "", page: details.documentUrl || details.originUrl || "", store: details.cookieStoreId || "", at });
     }
     list.sort((a, b) => a.at - b.at);
     mediaByTab.set(details.tabId, list.filter((r) => at - r.at <= MEDIA_TTL).slice(-MEDIA_MAX));
@@ -282,33 +309,33 @@ function sniffedCandidates(tabId) {
   return { v: vids[0], alt: vids[1], a: auds[0], m: mans[0], vid: newest.vid };
 }
 
-// Nothing the page exposes can be downloaded here, so the request the page made is the only route. Returns true when
-// the app took it.
+// Nothing the page exposes can be downloaded here, so the request the page made is the only route. Returns
+// { ok, why }: why is "no-candidate" when nothing was remembered, otherwise the call's own classification.
 async function offerSniffed(c, tab, page, vq) {
   try {
-    if (!tab || tab.id == null || tab.id < 0) return false;
+    if (!tab || tab.id == null || tab.id < 0) return { ok: false, why: "no-candidate" };
     await loadTab(tab.id); // Chrome may have woken from sleep with an empty map
     const b = sniffedCandidates(tab.id);
     const cand = b.v || b.m;
-    if (!cand) return false;
+    if (!cand) return { ok: false, why: "no-candidate" };
     const r = await call(c, "/sniff", {
       vq: typeof vq === "number" ? vq : undefined,
       url: cand.url,
       audio: cand.kind === "video" && b.a && b.a.url !== cand.url ? b.a.url : "",
       alt: b.alt ? b.alt.url : "",
       referer: page || "",
-      cookie: await cookieHeader(cand.url),
+      cookie: await cookieHeader(cand.url, cand.store || tab.cookieStoreId),
     });
-    dbg("sniffed offer: " + cand.kind + " vid=" + (b.vid || "?") + " audio=" + (b.a ? "yes" : "no") + " " + (r && r.ok ? "taken" : "refused"));
-    return !!(r && r.ok);
+    dbg("sniffed offer: " + cand.kind + " vid=" + (b.vid || "?") + " audio=" + (b.a ? "yes" : "no") + " " + (r.ok ? "taken" : "refused (" + r.why + ")"));
+    return { ok: !!r.ok, why: r.why || "" };
   } catch (e) {
-    return false;
+    return { ok: false, why: "no-answer" };
   }
 }
 
 function onHeadersReceived(details) {
   try {
-    rememberMedia(details); // before every early return: the list has to fill even with the app closed
+    rememberMedia(details); // before every early return; it gates itself on enabled / token / paused site
     // Chrome cannot cancel here, and a return value is ignored there: Chrome's own download goes ahead and
     // downloads.onCreated hands it over and cancels it. Recording the media above is all this listener does there.
     if (!CAN_BLOCK) return {};
@@ -328,8 +355,9 @@ function onHeadersReceived(details) {
     }
     if (Date.now() > alive.until) return {}; // ShadowStep is not answering: Firefox downloads it normally
     const filename = filenameFromDisposition(cd);
-    markTaken(details.url);
-    sendTaken({ url: details.url, referer, filename });
+    const owner = {}; // marks this attempt, so only it can clear its own taken mark
+    markTaken(details.url, owner);
+    sendTaken({ url: details.url, referer, filename, owner, storeId: details.cookieStoreId });
     return { cancel: true };
   } catch (e) {
     return {};
@@ -367,11 +395,13 @@ async function cfg() {
   return { ...DEFAULTS, ...s };
 }
 
-// true when the last call to the app never got an answer (no app, or the 2.5 s abort): the pill needs to tell that
-// apart from the app answering and refusing
-let lastNoAnswer = false;
+// Every call answers a structured result: the app's own fields, plus ok and why.
+//   why "bad-token": the app answered HTTP 401/403, so it is running and the token is wrong.
+//   why "no-answer": timeout, connection refused, or any network failure: the app is not answering.
+//   why "refused":   any other HTTP error, or the app answering ok:false (its own why is kept when it sent one).
+// Callers must not treat these alike: a wrong token is fixed in the popup, a silent app is started, and
+// neither is a reason to send the same thing again automatically.
 async function call(c, path, body, waitMs) {
-  lastNoAnswer = false;
   const ctl = new AbortController();
   // the app answers a request at once, except the size probe: that one reads the page and takes seconds, so the
   // caller that knows it is waiting on a probe says how long it is willing to wait
@@ -383,19 +413,43 @@ async function call(c, path, body, waitMs) {
       body: body ? JSON.stringify(body) : undefined,
       signal: ctl.signal,
     });
-    if (!r.ok) return null;
-    return await r.json();
+    if (r.status === 401 || r.status === 403) return { ok: false, why: "bad-token", status: r.status };
+    if (!r.ok) return { ok: false, why: "refused", status: r.status };
+    let data = null;
+    try { data = await r.json(); } catch (e) {}
+    if (!data || typeof data !== "object") return { ok: false, why: "refused", status: r.status };
+    const out = { ...data };
+    out.ok = data.ok !== false;
+    out.why = out.ok
+      ? (typeof data.why === "string" ? data.why : "")
+      : (typeof data.why === "string" && data.why ? data.why : "refused");
+    return out;
   } catch (e) {
-    return null; // ShadowStep isn't running
+    return { ok: false, why: "no-answer" }; // ShadowStep isn't running, or did not answer in time
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function cookieHeader(url) {
+// Cookies for one address, from the tab's own cookie store when it has one: a Firefox container / private
+// tab keeps its session in its own store, and the default store's cookies would be the wrong session (or
+// none). Chrome tab objects carry no cookieStoreId, so there the store is simply not passed. getAll({url})
+// only ever returns the cookies that would be sent to that address, nothing wider.
+async function cookieHeader(url, storeId) {
   try {
-    const list = await api.cookies.getAll({ url });
+    const q = { url };
+    if (storeId && IS_MV2) q.cookieStoreId = storeId;
+    const list = await api.cookies.getAll(q);
     return list.map((c) => `${c.name}=${c.value}`).join("; ");
+  } catch (e) {
+    return "";
+  }
+}
+async function storeIdOfTab(tabId) {
+  try {
+    if (tabId == null || tabId < 0 || !api.tabs.get) return "";
+    const t = await api.tabs.get(tabId);
+    return (t && t.cookieStoreId) || "";
   } catch (e) {
     return "";
   }
@@ -489,15 +543,15 @@ async function doIntercept(item) {
   if (item.state && item.state !== "in_progress") return false;
   const age = Date.now() - new Date(item.startTime).getTime();
   if (!(age >= 0 && age < 8000)) return false;
-  markTaken(url);
-  markTaken(item.url);
+  markTaken(url, item.id);
+  markTaken(item.url, item.id);
   const res = await call(c, "/add", {
     url,
     referer: item.referrer || "",
-    cookie: await cookieHeader(url),
+    cookie: await cookieHeader(url, await storeIdOfTab(item.tabId)),
     filename: baseName(item.filename),
   });
-  if (res && res.ok) {
+  if (res.ok) {
     // cancel, delete the file Firefox may already have written, then drop the entry from its list
     try { await api.downloads.cancel(item.id); } catch (e) {}
     try { await api.downloads.removeFile(item.id); } catch (e) {}
@@ -505,7 +559,12 @@ async function doIntercept(item) {
     dbg("ShadowStep took: " + (baseName(item.filename) || url).slice(0, 40) + " [" + (regDomain(hostOf(url)) || "?") + ", tab " + item.tabId + "]");
     return true;
   }
-  return false; // ShadowStep isn't running: the browser keeps downloading normally
+  // the hand-over failed: unmark, so this download (which the browser keeps) and a later one of the same
+  // address are never mistaken for a leftover of ours
+  clearTaken(url, item.id);
+  clearTaken(item.url, item.id);
+  if (res.why === "bad-token") dbg("wrong token, browser kept it: " + (baseName(item.filename) || url).slice(0, 60));
+  return false; // ShadowStep did not take it: the browser keeps downloading normally
 }
 
 function intercept(item) {
@@ -514,10 +573,14 @@ function intercept(item) {
 }
 
 api.downloads.onCreated.addListener((item) => {
+  // Handed back FIRST: this is the replacement download we started ourselves after ShadowStep refused the
+  // file, so it is the user's download and is never cancelled or erased. (onDeterminingFilename may still
+  // ask doIntercept about it; that checks handed-back too and leaves it alone.)
+  if (isHandedBack(item.url) || isHandedBack(item.finalUrl)) return;
   // Firefox still listed a download whose request we already cancelled: erase it, it is not ours
   if (wasTaken(item.url) || wasTaken(item.finalUrl)) {
-    taken.delete(item.url);
-    taken.delete(item.finalUrl);
+    clearTaken(item.url);
+    clearTaken(item.finalUrl);
     (async () => {
       try { await api.downloads.cancel(item.id); } catch (e) {}
       try { await api.downloads.removeFile(item.id); } catch (e) {}
@@ -562,29 +625,29 @@ api.runtime.onInstalled.addListener(async () => {
 });
 
 // One place decides what to send: a direct file, a magnet link, a video site page, or the best video the page loaded.
-async function pickAndSend(c, { url, page, vq, video, src, fmt }) {
+async function pickAndSend(c, { url, page, vq, video, src, fmt, storeId }) {
   const post = async (path, body) => {
     const r = await call(c, path, Object.assign({ url: "", referer: "", cookie: "", filename: "" }, body));
-    return !!(r && r.ok);
+    return { ok: !!r.ok, why: r.why || "" };
   };
   url = url || "";
   if (/^magnet:/i.test(url)) return post("/add", { url });
   if (/^https?:/i.test(url)) {
     // `video` = the address is a video the tool should read itself (a manifest, or a page we decided to send)
     if (video || MEDIA_SITE_RE.test(url)) {
-      return post("/media", { url, vq, fmt: fmt || "", src: src || "", referer: page || "", cookie: await cookieHeader(url) });
+      return post("/media", { url, vq, fmt: fmt || "", src: src || "", referer: page || "", cookie: await cookieHeader(url, storeId) });
     }
     // the quality and the element's own address travel here too: a direct address is exactly the case where the
     // window used to open on "From Settings" because the field never left the extension
-    return post("/add", { url, referer: page || "", cookie: await cookieHeader(url), vq, fmt: fmt || "", src: src || "" });
+    return post("/add", { url, referer: page || "", cookie: await cookieHeader(url, storeId), vq, fmt: fmt || "", src: src || "" });
   }
   // Nothing fetchable was given: the button over a video, a blob: stream inside the player, or the page-video
   // menu item. The page is then the only thing worth sending, and the app decides what is on it. YouTube used to
   // be the only page allowed here because every other site had no way to read one; the app reads pages now.
   if (/^https?:/i.test(page || "")) {
-    return post("/media", { url: page, vq, fmt: fmt || "", src: src || "", referer: page, cookie: await cookieHeader(page) });
+    return post("/media", { url: page, vq, fmt: fmt || "", src: src || "", referer: page, cookie: await cookieHeader(page, storeId) });
   }
-  return false;
+  return { ok: false, why: "refused" };
 }
 
 // A media file this address really is, so it can be downloaded as itself.
@@ -665,27 +728,57 @@ async function say(tab, text) {
   } catch (e) {}
   return false;
 }
+// The classified reason, said on the page; the badge is only the fallback when the page cannot take it.
+async function sayWhy(tab, why) {
+  const text =
+    why === "bad-token" ? "Wrong token — check it in the ShadowStep popup" :
+    why === "no-answer" ? "ShadowStep did not answer" :
+    why === "paused" ? "Paused on this site" :
+    why === "no-token" ? "Add the token in the ShadowStep popup" :
+    "ShadowStep could not take it";
+  const shown = await say(tab, text);
+  badge(shown ? "" : "!");
+}
 
 api.contextMenus.onClicked.addListener(async (info, tab) => {
   const c = await cfg();
   if (!c.token) return badge("?");
+  // a manual command: enabled=false does not block it, a paused site does (see the note at isPaused)
+  const storeId = (tab && tab.cookieStoreId) || "";
   // a page (or link) that holds many pictures: ShadowStep fetches them all with its gallery tool
   if (info.menuItemId === "shadowstep-gallery") {
     const gurl = info.linkUrl || info.pageUrl || (tab && tab.url) || "";
     if (!/^https?:/i.test(gurl)) return badge("!");
-    const r = await call(c, "/media", { url: gurl, referer: "", cookie: "", filename: "", gallery: true });
-    return badge(r && r.ok ? "OK" : "!");
+    if (isPaused(c.pausedHosts, pageHref(info, tab), gurl)) return sayWhy(tab, "paused");
+    const r = await call(c, "/media", {
+      url: gurl,
+      referer: pageHref(info, tab) || gurl,
+      cookie: await cookieHeader(gurl, storeId),
+      filename: "",
+      gallery: true,
+    });
+    if (r.ok) return badge("OK");
+    return sayWhy(tab, r.why);
   }
   const t = sendTarget(info, tab);
+  if (isPaused(c.pausedHosts, t.page, t.url, info.linkUrl)) return sayWhy(tab, "paused");
   const pick = 0; // the menu path asks nothing and sends the best the page offers
   if (t.sniff) {
-    if (await offerSniffed(c, tab, t.page, pick)) return badge("OK");
-    if (t.fallback) return badge((await pickAndSend(c, Object.assign({ vq: pick }, t.fallback))) ? "OK" : "!");
+    const off = await offerSniffed(c, tab, t.page, pick);
+    if (off.ok) return badge("OK");
+    // a wrong token or a silent app will refuse the fallback too: say which, do not send again
+    if (off.why === "bad-token" || off.why === "no-answer") return sayWhy(tab, off.why);
+    if (t.fallback) {
+      const fb = await pickAndSend(c, Object.assign({ vq: pick, storeId }, t.fallback));
+      if (fb.ok) return badge("OK");
+      return sayWhy(tab, fb.why);
+    }
     const shown = await say(tab, OPEN_FIRST); // nothing was recorded: say what to do instead of failing silently
     return badge(shown ? "" : "!");
   }
-  const ok = await pickAndSend(c, { url: t.url, page: t.page, video: t.video, src: t.src, vq: pick });
-  badge(ok ? "OK" : "!");
+  const res = await pickAndSend(c, { url: t.url, page: t.page, video: t.video, src: t.src, vq: pick, storeId });
+  if (res.ok) return badge("OK");
+  return sayWhy(tab, res.why);
 });
 
 // popup asks us to send one of the caught files to ShadowStep
@@ -741,16 +834,24 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // sizes. Nothing is sent either, because a send without a token cannot succeed
       if (!c.token) return sendResponse({ pick: false, sizes: [], audio: "", why: "no-token" });
       const page = msg.page || "";
-      // the app reads the page itself; the page's own session cookies go with it, the same as a download
-      const r = await call(c, "/pickable", { url: page, cookie: await cookieHeader(page) }, 25000);
+      // the pill is a manual command (enabled=false does not block it), but a paused site is never contacted
+      if (isPaused(c.pausedHosts, page, sender.tab && sender.tab.url)) {
+        return sendResponse({ pick: false, sizes: [], audio: "", why: "paused" });
+      }
+      // Cookies stay in the size probe, deliberately: a private, member-only or age-gated video can only be
+      // read with the page's session, and dropping them would make the probe fail on exactly the sites where
+      // the download itself (which carries them) would succeed. They are only the cookies that would be sent
+      // to this page's address, from this tab's store, and they go only to the local app, behind the token.
+      const r = await call(c, "/pickable", { url: page, cookie: await cookieHeader(page, sender.tab && sender.tab.cookieStoreId) }, 25000);
       sendResponse({
-        pick: !!(r && r.pick),
-        sizes: r && Array.isArray(r.sizes) ? r.sizes : [],
-        audio: r && typeof r.audio === "string" ? r.audio : "",
-        // the app did not answer at all: not running, the token refused, or the request blocked before it landed
-        why: r ? (typeof r.why === "string" ? r.why : "") : "no-answer",
+        pick: !!r.pick,
+        sizes: Array.isArray(r.sizes) ? r.sizes : [],
+        audio: typeof r.audio === "string" ? r.audio : "",
+        // classified: "bad-token" (app answered 401/403) is not "no-answer" (app silent), and neither is a
+        // probe the app ran and reported on in its own why
+        why: typeof r.why === "string" ? r.why : "",
         // the app's own words about a failure, so the pill can say the real reason instead of a stand-in sentence
-        detail: r && typeof r.detail === "string" ? r.detail : "",
+        detail: typeof r.detail === "string" ? r.detail : "",
       });
     })();
     return true;
@@ -764,36 +865,58 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const pick = msg.vq === undefined || msg.vq === null ? Number(c.vq) || 0 : cleanVq(msg.vq);
     // the size picked on the button over the video, exactly as the app named it when it was pressed
     const fmt = typeof msg.fmt === "string" ? msg.fmt : "";
+    const pageUrl = (sender.tab && sender.tab.url) || msg.page || "";
+    const storeId = (sender.tab && sender.tab.cookieStoreId) || msg.storeId || "";
     if (msg.type === "magnet") {
+      // clicking a magnet link is not a ShadowStep command, it is automatic capture: a paused site and
+      // enabled=false both leave it to the browser (the content script falls back when ok is false)
+      if (isPaused(c.pausedHosts, pageUrl)) return sendResponse({ ok: false, why: "paused" });
+      if (!c.enabled) return sendResponse({ ok: false, why: "disabled" });
       const r = await call(c, "/add", { url: msg.url, referer: "", cookie: "", filename: "" });
-      return sendResponse({ ok: !!(r && r.ok) });
+      return sendResponse({ ok: !!r.ok, why: r.why || "" });
     }
     if (msg.type === "link") {
-      const ok = await pickAndSend(c, { url: msg.url, page: (sender.tab && sender.tab.url) || msg.page });
-      return sendResponse({ ok });
+      // the drop zone is an explicit manual command: enabled=false does not block it, a paused site does
+      if (isPaused(c.pausedHosts, pageUrl, msg.url)) return sendResponse({ ok: false, why: "paused" });
+      const res = await pickAndSend(c, { url: msg.url, page: pageUrl, storeId });
+      return sendResponse(res);
     }
     if (msg.type === "video") {
-      const page = (sender.tab && sender.tab.url) || msg.page;
+      const page = pageUrl;
+      if (isPaused(c.pausedHosts, page)) return sendResponse({ ok: false, why: "paused" });
       // a feed preview: the page is only the site and the element plays from a blob:, so the request the page made is
       // the only thing that can be downloaded. Everything else keeps today's behaviour untouched.
       if (bareOrigin(page)) {
         // sniffer first (Chrome exposes a plain https CDN address where Firefox shows blob:), then the element's real
         // http(s) address, then ask the person to open the video first. Never the bare page as the link.
-        if (await offerSniffed(c, sender.tab, page, pick)) return sendResponse({ ok: true });
+        const off = await offerSniffed(c, sender.tab, page, pick);
+        if (off.ok) return sendResponse({ ok: true });
+        // a wrong token or a silent app will refuse the element's address too: report it, do not send again
+        if (off.why === "bad-token" || off.why === "no-answer") return sendResponse({ ok: false, why: off.why });
         if (/^https?:/i.test(msg.src || "")) {
-          const ok = await pickAndSend(c, { url: msg.src, page, vq: pick, fmt });
-          return sendResponse({ ok });
+          const res = await pickAndSend(c, { url: msg.src, page, vq: pick, fmt, storeId });
+          return sendResponse(res);
         }
         return sendResponse({ ok: false, why: "open-first" });
       }
       // the page decides, not the video's own address (YouTube plays from blob: streams)
-      const ok = await pickAndSend(c, { url: "", page, vq: pick, fmt });
-      return sendResponse({ ok });
+      const res = await pickAndSend(c, { url: "", page, vq: pick, fmt, storeId });
+      return sendResponse(res);
     }
     if (msg.type === "media") {
-      if (!/^https?:/i.test(msg.url || "")) return sendResponse({ ok: false });
-      const r = await call(c, "/media", { url: msg.url, referer: "", cookie: "", filename: "", vq: cleanVq(msg.vq), fmt: typeof msg.fmt === "string" ? msg.fmt : "" });
-      return sendResponse({ ok: !!(r && r.ok) });
+      if (!/^https?:/i.test(msg.url || "")) return sendResponse({ ok: false, why: "refused" });
+      // the popup's video button is a manual command: enabled=false does not block it, a paused site does.
+      // The page's own cookies and address go with it, the same as every other video send.
+      if (isPaused(c.pausedHosts, msg.url, pageUrl)) return sendResponse({ ok: false, why: "paused" });
+      const r = await call(c, "/media", {
+        url: msg.url,
+        referer: msg.page || pageUrl || msg.url,
+        cookie: await cookieHeader(msg.url, storeId),
+        filename: "",
+        vq: cleanVq(msg.vq),
+        fmt: typeof msg.fmt === "string" ? msg.fmt : "",
+      });
+      return sendResponse({ ok: !!r.ok, why: r.why || "" });
     }
     sendResponse({ ok: false });
   })();

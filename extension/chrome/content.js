@@ -3,15 +3,17 @@
   const api = typeof browser !== "undefined" ? browser : chrome;
 
   // popup options: the video button can be switched off everywhere, or only on some sites
-  const cfg = { videoButton: true, hiddenSites: [], btnPos: null, pausedHosts: [] }; // btnPos: where the user dragged the button, as fractions of the video (0..1)
+  const cfg = { videoButton: true, hiddenSites: [], btnPos: null, pausedHosts: [], enabled: true, hasToken: false }; // btnPos: where the user dragged the button, as fractions of the video (0..1)
   function loadCfg() {
     try {
       api.storage.local
-        .get({ videoButton: true, hiddenSites: [], btnPos: null, pausedHosts: [] })
+        .get({ videoButton: true, hiddenSites: [], btnPos: null, pausedHosts: [], enabled: true, token: "" })
         .then((r) => {
           cfg.videoButton = r.videoButton !== false;
           cfg.hiddenSites = Array.isArray(r.hiddenSites) ? r.hiddenSites : [];
           cfg.pausedHosts = Array.isArray(r.pausedHosts) ? r.pausedHosts : [];
+          cfg.enabled = r.enabled !== false;
+          cfg.hasToken = !!r.token; // only whether a token exists; the token itself never lives in the page
           const bp = r.btnPos;
           cfg.btnPos = bp && typeof bp.fx === "number" && typeof bp.fy === "number" ? bp : null;
         })
@@ -20,6 +22,9 @@
   }
   loadCfg();
   try { api.storage.onChanged.addListener(loadCfg); } catch (e) {}
+  // Pause vs enabled (the background documents the full rule): a paused site blocks everything here too,
+  // including manual commands; enabled=false only stops automatic capture (magnet hijacking), while the
+  // video button and the drop zone are explicit commands and still work.
   // the whole site is paused in the popup: no button here, whatever the other settings say
   function hostPaused() {
     const h = location.hostname.toLowerCase().replace(/^www\./, "");
@@ -44,14 +49,17 @@
     shiftDown = down;
     try { api.runtime.sendMessage({ type: "shiftstate", down }); } catch (err) {}
   };
-  window.addEventListener("keydown", (e) => { if (e.key === "Shift") sendShift(true); }, true);
-  window.addEventListener("keyup", (e) => { if (e.key === "Shift") sendShift(false); }, true);
-  window.addEventListener("blur", () => sendShift(false), true);
+  // Only real user events count anywhere below: a page must not be able to fake Shift, a magnet click, a
+  // press on the video button, or a drop, with synthetic (untrusted) events.
+  window.addEventListener("keydown", (e) => { if (e.isTrusted && e.key === "Shift") sendShift(true); }, true);
+  window.addEventListener("keyup", (e) => { if (e.isTrusted && e.key === "Shift") sendShift(false); }, true);
+  window.addEventListener("blur", (e) => { if (e.isTrusted) sendShift(false); }, true);
 
   // ANY Shift+click on the page (buttons that start downloads via JS have no link): tell the background.
   // A click WITHOUT Shift is reported too, so a bypass left over from an earlier Shift+click is cleared
   // instead of quietly sending the next download to the browser.
   const reportShift = (e) => {
+    if (!e.isTrusted) return;
     try {
       if (e.shiftKey) api.runtime.sendMessage({ type: "shiftclick", host: location.hostname });
       else api.runtime.sendMessage({ type: "plainclick", host: location.hostname });
@@ -62,7 +70,7 @@
 
   // Shift+click a link: the browser downloads it, ShadowStep stays out of this one
   const bypassClick = (e) => {
-    if (!e.shiftKey) return;
+    if (!e.isTrusted || !e.shiftKey) return;
     const t = e.target;
     const a = t && t.closest ? t.closest("a[href]") : null;
     if (!a || !/^https?:/i.test(a.href)) return;
@@ -75,7 +83,9 @@
   document.addEventListener(
     "click",
     (e) => {
+      if (!e.isTrusted) return; // a page cannot send itself a magnet link
       if (e.shiftKey) return; // Shift: the browser handles the magnet link itself
+      if (hostPaused() || !cfg.enabled) return; // paused site / automatic capture off: the browser handles it
       const t = e.target;
       const a = t && t.closest ? t.closest("a[href]") : null;
       if (!a || !/^magnet:/i.test(a.href)) return;
@@ -124,6 +134,7 @@
     el.addEventListener(
       "click",
       (e) => {
+        if (!e.isTrusted) return; // a page cannot press the button or pick a size for itself
         e.preventDefault();
         e.stopPropagation();
         if (justDragged) return;
@@ -233,6 +244,17 @@
           setTimeout(closeMenu, 7000);
           return;
         }
+        if (why === "bad-token") {
+          // the app answered and refused the token: sending the video anyway would only be refused again
+          noteMenu("Wrong token — check it in the popup");
+          setTimeout(closeMenu, 7000);
+          return;
+        }
+        if (why === "paused") {
+          noteMenu("Paused on this site");
+          setTimeout(closeMenu, 7000);
+          return;
+        }
         if (why === "no-answer") {
           // nothing came back from the app: say that, because "no sizes" and "no app" are not the same thing
           sendVideo(undefined);
@@ -308,6 +330,8 @@
           if (!r) return reset("No answer from ShadowStep");
           if (r.why === "open-first") return reset(OPEN_FIRST);
           if (r.why === "no-token") return reset("Add the token in the popup");
+          if (r.why === "bad-token") return reset("Wrong token in the popup");
+          if (r.why === "paused") return reset("Paused on this site");
           if (r.why === "no-answer") return reset("ShadowStep did not answer");
           return reset("Failed"); // the app answered and refused
         })
@@ -412,11 +436,12 @@
     btn.addEventListener(
       "mousedown",
       (e) => {
-        if (e.button !== 0) return;
+        if (!e.isTrusted || e.button !== 0) return;
         const sx = e.clientX, sy = e.clientY;
         const sl = parseFloat(btn.style.left) || 0, st = parseFloat(btn.style.top) || 0;
         let moved = false;
         const move = (ev) => {
+          if (!ev.isTrusted) return;
           if (!moved && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 5) return;
           moved = true;
           dragging = true;
@@ -426,7 +451,8 @@
           btn.style.left = Math.max(0, Math.min(sl + ev.clientX - sx, window.innerWidth - w)) + "px";
           btn.style.top = Math.max(0, Math.min(st + ev.clientY - sy, window.innerHeight - h)) + "px";
         };
-        const up = () => {
+        const up = (ev) => {
+          if (ev && !ev.isTrusted) return;
           document.removeEventListener("mousemove", move, true);
           document.removeEventListener("mouseup", up, true);
           if (!moved) return;
@@ -683,7 +709,7 @@
   document.addEventListener(
     "mousemove",
     (e) => {
-      if (dragging) return;
+      if (!e.isTrusted || dragging) return;
       const now = Date.now();
       lastX = e.clientX;
       lastY = e.clientY;
@@ -719,6 +745,7 @@
       "border:2px dashed #5D5FF0;background:rgba(20,20,22,.92);color:#F3F3F5;font:600 13px Manrope,system-ui,sans-serif;text-align:center;" +
       "box-shadow:0 14px 34px rgba(0,0,0,.5)";
     zone.addEventListener("dragover", (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       try { e.dataTransfer.dropEffect = "copy"; } catch (err) {}
       zone.style.background = "rgba(93,95,240,.22)";
@@ -727,13 +754,28 @@
     zone.addEventListener(
       "drop",
       (e) => {
+        if (!e.isTrusted) return; // a page cannot drop a link on the zone for itself
         e.preventDefault();
         e.stopPropagation();
         zone.style.display = "none";
+        if (hostPaused()) return; // paused while dragging: nothing is sent from this site
         const raw = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain") || "";
         const url = raw.split(/\s+/).find((x) => /^(https?:|magnet:)/i.test(x)) || "";
         if (!url) return;
-        try { api.runtime.sendMessage({ type: "link", url, page: location.href }); } catch (err) {}
+        try {
+          api.runtime
+            .sendMessage({ type: "link", url, page: location.href })
+            .then((r) => {
+              if (r && r.ok) return;
+              toast(
+                r && r.why === "bad-token" ? "Wrong token — check it in the ShadowStep popup" :
+                r && r.why === "paused" ? "Paused on this site" :
+                r && r.why === "no-token" ? "Add the token in the ShadowStep popup" :
+                "ShadowStep did not answer"
+              );
+            })
+            .catch(() => toast("ShadowStep did not answer"));
+        } catch (err) {}
       },
       true
     );
@@ -743,6 +785,10 @@
   document.addEventListener(
     "dragstart",
     (e) => {
+      if (!e.isTrusted) return;
+      // the drop zone is a manual command, so enabled=false still shows it; a paused site, or no token to
+      // send with, never does
+      if (hostPaused() || !cfg.hasToken) return;
       const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
       if (a) {
         const z = ensureZone();
@@ -752,5 +798,5 @@
     },
     true
   );
-  document.addEventListener("dragend", () => { if (zone) zone.style.display = "none"; }, true);
+  document.addEventListener("dragend", (e) => { if (e.isTrusted && zone) zone.style.display = "none"; }, true);
 })();
