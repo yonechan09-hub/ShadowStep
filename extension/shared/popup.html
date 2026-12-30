@@ -1,0 +1,177 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: "Manrope"; src: url("fonts/Manrope-Regular.ttf"); font-weight: 400; }
+  @font-face { font-family: "Manrope"; src: url("fonts/Manrope-SemiBold.ttf"); font-weight: 600; }
+  @font-face { font-family: "Manrope"; src: url("fonts/Manrope-Bold.ttf"); font-weight: 700; }
+
+  :root {
+    --bg: #E8E6E3; --surf: #FFFFFF; --subtle: #FAF9F6; --field: #FAF9F6; --pill: #E2E0DA;
+    --line: #E8E6E1; --brd: #DCD9D2; --brd2: #C8C4BB; --hover: #ECEAE5;
+    --txt: #141416; --txt2: #5C5B57; --muted: #64625C;
+    --pri: #141416; --pri-hi: #2E2E34; --on-pri: #FFFFFF;
+    --ind: #4F46E5; --ind-text: #4F46E5; --ind-soft: rgba(79,70,229,.10); --on-ind: #FFFFFF;
+    --em: #16A34A; --em-soft: rgba(22,163,74,.12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111113; --surf: #222227; --subtle: #1B1B1F; --field: #1B1B1F; --pill: #303038;
+      --line: #26262C; --brd: #2E2E35; --brd2: #3E3E47; --hover: #2A2A31;
+      --txt: #F3F3F5; --txt2: #A1A1AA; --muted: #9A9AA3;
+      --pri: #F3F3F5; --pri-hi: #FFFFFF; --on-pri: #121214;
+      --ind: #5D5FF0; --ind-text: #A5B4FC; --ind-soft: rgba(93,95,240,.16); --on-ind: #FFFFFF;
+      --em: #22C55E; --em-soft: rgba(34,197,94,.16);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 340px; background: var(--bg); color: var(--txt);
+         font: 400 13px/1.45 "Manrope", "Segoe UI", system-ui, sans-serif; }
+  .wrap { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+
+  /* the header: the app mark, the name, the state */
+  .head { display: flex; align-items: center; gap: 10px; padding: 2px 2px 0; }
+  .mark { width: 30px; height: 30px; border-radius: 9px; background: var(--ind-soft);
+          border: 1px solid var(--ind); display: grid; place-items: center; }
+  .mark svg { width: 16px; height: 16px; stroke: var(--ind-text); }
+  .title { font-size: 14px; font-weight: 700; letter-spacing: -.1px; }
+  .title span { color: var(--txt2); font-weight: 600; }
+  .ver { margin-left: auto; color: var(--muted); font-size: 10.5px; font-weight: 600; }
+
+  .state { display: flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 10px;
+           background: var(--surf); border: 1px solid var(--brd); color: var(--txt2); font-size: 12px; font-weight: 600; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--brd2); flex: none; }
+  .dot.ok { background: var(--em); box-shadow: 0 0 0 3px var(--em-soft); }
+
+  .card { background: var(--surf); border: 1px solid var(--brd); border-radius: 12px; padding: 12px;
+          display: flex; flex-direction: column; gap: 9px; }
+  .cap { color: var(--muted); font-size: 10.5px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; }
+
+  label.f { display: flex; flex-direction: column; gap: 4px; color: var(--txt2); font-size: 11.5px; font-weight: 600; }
+  input[type=text], input[type=number], select {
+    width: 100%; height: 32px; padding: 0 10px; border-radius: 9px; font: 600 12.5px "Manrope", system-ui, sans-serif;
+    background: var(--field); color: var(--txt); border: 1px solid var(--brd); outline: none;
+  }
+  input[type=text]:focus, input[type=number]:focus, select:focus { border-color: var(--ind); }
+  input::placeholder { color: var(--muted); font-weight: 500; }
+
+  /* the switch, the same 30x18 one the app uses */
+  .sw { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 12px; font-weight: 600; color: var(--txt); }
+  .sw input { appearance: none; -webkit-appearance: none; margin: 0; width: 30px; height: 18px; border-radius: 9px;
+              background: var(--brd2); position: relative; flex: none; cursor: pointer; transition: background .12s; }
+  .sw input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+                     background: #fff; transition: left .12s; }
+  .sw input:checked { background: var(--ind); }
+  .sw input:checked::after { left: 14px; }
+  .sw b { font-weight: 600; }
+
+  #pauselistwrap { flex-direction: column; gap: 9px; }
+  #pauselist { display: flex; flex-direction: column; gap: 6px; }
+  .prow { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; border-radius: 9px;
+          background: var(--field); border: 1px solid var(--brd); }
+  .prow span { flex: 1; min-width: 0; font: 600 12px "Manrope", system-ui, sans-serif; color: var(--txt);
+               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prow button { height: 24px; padding: 0 9px; border-radius: 12px; font: 700 11px "Manrope", system-ui, sans-serif;
+                 background: transparent; color: var(--txt2); border: 1px solid var(--brd); }
+  .prow button:hover { background: var(--hover); border-color: var(--brd2); color: var(--txt); }
+
+  button { height: 34px; border: 0; border-radius: 17px; font: 700 12.5px "Manrope", system-ui, sans-serif;
+           cursor: pointer; padding: 0 16px; }
+  .primary { background: var(--pri); color: var(--on-pri); }
+  .primary:hover { background: var(--pri-hi); }
+  .quiet { background: transparent; color: var(--txt); border: 1px solid var(--brd); }
+  .quiet:hover { background: var(--hover); border-color: var(--brd2); }
+  .accent { background: var(--ind); color: var(--on-ind); }
+  .accent:hover { filter: brightness(1.08); }
+  .soft { background: var(--ind-soft); color: var(--ind-text); }
+  .soft:hover { background: var(--ind); color: var(--on-ind); }
+
+  .hint { color: var(--muted); font-size: 10.5px; line-height: 1.45; padding: 0 2px; }
+  pre { margin: 0; max-height: 120px; overflow: auto; background: var(--subtle); border: 1px solid var(--brd);
+        border-radius: 9px; padding: 8px; font: 400 10px/1.5 ui-monospace, "JetBrains Mono", monospace; color: var(--txt2); white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 20h16"/></svg></div>
+    <div class="title">Shadow<span>Step</span></div>
+    <div class="ver" id="ver"></div>
+  </div>
+
+  <div class="state"><div class="dot" id="dot"></div><span id="status">Checking…</span></div>
+
+  <div class="card">
+    <div class="cap">Connection</div>
+    <label class="f">Token
+      <input type="text" id="token" placeholder="Paste the token here" spellcheck="false">
+    </label>
+    <label class="f">Port
+      <input type="number" id="port" value="6819">
+    </label>
+    <button class="accent" id="save">Save</button>
+  </div>
+
+  <div class="card">
+    <div class="cap">Downloads</div>
+    <label class="sw"><input type="checkbox" id="enabled"><b>Send browser downloads to ShadowStep</b></label>
+    <label class="sw"><input type="checkbox" id="shiftb"><b>Shift+Click = download in the browser</b></label>
+    <label class="sw"><input type="checkbox" id="vbtn"><b>Show the button over videos</b></label>
+    <label class="sw" id="siterow" style="display:none"><input type="checkbox" id="sitebtn"><b>Show it on <span id="sitename"></span></b></label>
+  </div>
+
+  <div class="card">
+    <div class="cap">Videos I send to ShadowStep</div>
+    <label class="f">Quality
+      <select id="qvq">
+        <option value="0">Best available</option>
+        <option value="1">1080p</option>
+        <option value="2">720p</option>
+        <option value="3">480p</option>
+        <option value="4">Audio only</option>
+      </select>
+    </label>
+    <div class="cap" style="text-transform:none;letter-spacing:0">Sent with the pill and the right-click. Remembered here, not per page.</div>
+    <div class="cap" style="text-transform:none;letter-spacing:0">ShadowStep gets the size the page is playing. To get a different size, set it in the video player first.</div>
+  </div>
+
+  <div class="card">
+    <div class="cap">This site</div>
+    <label class="sw"><input type="checkbox" id="pausesite"><b>Pause on <span id="pausehost">this site</span></b></label>
+    <div class="hint" style="margin:0">No downloads are taken here and the video button stays away. It applies at once, no reload.</div>
+    <div id="pauselistwrap" style="display:none">
+      <div class="cap">Paused sites</div>
+      <div id="pauselist"></div>
+    </div>
+  </div>
+
+  <div class="card" id="vqcard" style="display:none">
+    <div class="cap">This page's video</div>
+    <label class="f">Quality for this download
+      <select id="vq">
+        <option value="">Saved setting (default)</option>
+        <option value="0">Best</option>
+        <option value="1">1080p</option>
+        <option value="2">720p</option>
+        <option value="3">480p</option>
+        <option value="4">Audio only</option>
+      </select>
+    </label>
+    <div class="cap" id="vqwhy" style="display:none;text-transform:none;letter-spacing:0">The size cannot be chosen for this video. It comes as the page plays it.</div>
+    <button class="soft" id="vid">Download this page's video</button>
+  </div>
+
+  <button class="quiet" id="resetpos">Reset the button position</button>
+
+  <div class="hint">Get the token from the ShadowStep tray icon: right-click, then "Copy browser-extension token".</div>
+
+  <div id="dbgwrap" style="display:none">
+    <div class="cap" style="margin-bottom:4px">Last events</div>
+    <pre id="dbg"></pre>
+  </div>
+</div>
+<script src="popup.js"></script>
+</body>
+</html>
