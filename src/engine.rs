@@ -1278,7 +1278,7 @@ impl Manager {
 
     /// The speed limit for all downloads together, in KB/s (0 = no limit).
     pub fn set_limit_kb(&self, kb: u64) {
-        LIMIT.store(kb.min(1_000_000).saturating_mul(1000), Relaxed);
+        LIMIT.store(kb.min(1_000_000).saturating_mul(KB_BPS), Relaxed);
     }
     /// The speed limit for one download, in KB/s (0 = use the global limit). Saved with the item.
     pub fn set_item_limit(&self, it: &Item, kb: u64) {
@@ -3410,7 +3410,122 @@ async fn acquire(slots: &AtomicUsize, base: usize, it: &Item, abort: &AtomicBool
 // Speed limit (all downloads together)
 // ---------------------------------------------------------------------------
 static LIMIT: AtomicU64 = AtomicU64::new(0); // bytes per second, 0 = unlimited
-static APPLIED_GLOBAL: AtomicU64 = AtomicU64::new(0); // the global limit the torrent tool already has
+static APPLIED_GLOBAL: AtomicU64 = AtomicU64::new(0); // the allocated global limit the torrent tool already has
+static ACTIVE_TORRENT: AtomicUsize = AtomicUsize::new(0); // torrent downloads running right now
+
+/// Speed limits use decimal units everywhere they are entered, stored or shown:
+/// 1 KB/s is 1000 bytes/s and 1 MB/s is 1000 KB/s. (File sizes elsewhere keep
+/// their binary display; that is a different label and is not a limit.)
+const KB_BPS: u64 = 1000;
+const HELPER_RESTART: &str = "__shadowstep_helper_restart_for_speed_limit__";
+
+/// Video/gallery helper processes currently running and the cap each was
+/// launched with (0 = launched unlimited). A helper cannot change its
+/// --limit-rate while it runs, so when its fair share drops it is restarted
+/// once with the new cap; both tools resume what already landed.
+static HELPER_CAPS: Mutex<Vec<(i64, u64)>> = Mutex::new(Vec::new());
+
+struct TorrentGuard;
+impl TorrentGuard {
+    fn new() -> Self {
+        ACTIVE_TORRENT.fetch_add(1, Relaxed);
+        TorrentGuard
+    }
+}
+impl Drop for TorrentGuard {
+    fn drop(&mut self) {
+        ACTIVE_TORRENT.fetch_sub(1, Relaxed);
+    }
+}
+
+/// One helper's cap: its own limit, and its share of the global limit. The
+/// global limit is split between every running helper plus one share for
+/// HTTP downloads together and one for torrents together when those run.
+fn helper_share_bps(own: u64, global: u64, helpers: usize, http: bool, torrent: bool) -> u64 {
+    if global == 0 {
+        return own;
+    }
+    let shares = helpers.max(1) as u64 + http as u64 + torrent as u64;
+    let share = (global / shares).max(1);
+    if own == 0 { share } else { own.min(share) }
+}
+
+struct HelperCapGuard {
+    id: i64,
+    cap: u64,
+}
+
+impl HelperCapGuard {
+    fn new(it: &Item) -> Self {
+        let mut caps = HELPER_CAPS.lock().unwrap_or_else(|e| e.into_inner());
+        caps.push((it.id, 0));
+        let cap = helper_share_bps(
+            item_limit_bps(it),
+            LIMIT.load(Relaxed),
+            caps.len(),
+            ACTIVE_HTTP.load(Relaxed) > 0,
+            ACTIVE_TORRENT.load(Relaxed) > 0,
+        );
+        if let Some(entry) = caps.iter_mut().rev().find(|(id, _)| *id == it.id) {
+            entry.1 = cap;
+        }
+        HelperCapGuard { id: it.id, cap }
+    }
+
+    /// True when this process now runs above its fair share (another helper,
+    /// HTTP or a torrent started, or a limit was lowered): restart it with
+    /// the lower cap. A share that only grew never restarts anything; the
+    /// process simply keeps its older, lower cap until it next starts.
+    fn over_share(&self, it: &Item) -> bool {
+        let helpers = HELPER_CAPS.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let want = helper_share_bps(
+            item_limit_bps(it),
+            LIMIT.load(Relaxed),
+            helpers,
+            ACTIVE_HTTP.load(Relaxed) > 0,
+            ACTIVE_TORRENT.load(Relaxed) > 0,
+        );
+        want > 0 && (self.cap == 0 || want < self.cap)
+    }
+}
+
+impl Drop for HelperCapGuard {
+    fn drop(&mut self) {
+        let mut caps = HELPER_CAPS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = caps.iter().rposition(|(id, cap)| *id == self.id && *cap == self.cap) {
+            caps.remove(pos);
+        }
+    }
+}
+
+fn helper_reserved_bps() -> u64 {
+    HELPER_CAPS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .fold(0u64, |sum, (_, cap)| sum.saturating_add(*cap))
+}
+
+/// The share of the global limit left for one whole category (all HTTP
+/// downloads together, or all torrents together) after the running helpers'
+/// caps, split with the other category when it is also running. The 1 KB/s
+/// floor only matters in the brief moment before an over-share helper has
+/// restarted: the category crawls instead of running unlimited.
+fn category_cap_bps(global: u64, helper_reserved: u64, other_category: bool) -> u64 {
+    if global == 0 {
+        return 0;
+    }
+    let left = global.saturating_sub(helper_reserved);
+    (left / if other_category { 2 } else { 1 }).max(KB_BPS)
+}
+
+fn http_global_cap_bps() -> u64 {
+    category_cap_bps(LIMIT.load(Relaxed), helper_reserved_bps(), ACTIVE_TORRENT.load(Relaxed) > 0)
+}
+
+fn torrent_global_cap_bps() -> u64 {
+    category_cap_bps(LIMIT.load(Relaxed), helper_reserved_bps(), ACTIVE_HTTP.load(Relaxed) > 0)
+}
 
 fn bucket() -> &'static tokio::sync::Mutex<std::time::Instant> {
     static B: OnceLock<tokio::sync::Mutex<std::time::Instant>> = OnceLock::new();
@@ -3418,7 +3533,7 @@ fn bucket() -> &'static tokio::sync::Mutex<std::time::Instant> {
 }
 
 async fn throttle(n: usize) {
-    let lim = LIMIT.load(Relaxed);
+    let lim = http_global_cap_bps();
     if lim == 0 {
         return;
     }
@@ -3436,31 +3551,14 @@ async fn throttle(n: usize) {
 
 /// This download's own cap in bytes per second, 0 = none.
 pub fn item_limit_bps(it: &Item) -> u64 {
-    it.limit_kb.load(Relaxed).saturating_mul(1000)
+    it.limit_kb.load(Relaxed).saturating_mul(KB_BPS)
 }
 
-/// The cap that really applies to one download: the lower of its own limit and the global one (0 = unlimited).
-pub fn effective_limit_bps(it: &Item) -> u64 {
-    let own = item_limit_bps(it);
-    let all = LIMIT.load(Relaxed);
-    match (own, all) {
-        (0, x) => x,
-        (x, 0) => x,
-        (x, y) => x.min(y),
-    }
-}
-
-/// aria2 wants a rate as text: "0" for none, otherwise "500K" / "5M".
+/// A rate for aria2 / yt-dlp / gallery-dl as plain bytes per second ("0" for
+/// none). The K/M suffixes are not used: aria2 reads 1K as 1024 bytes and 1M
+/// as 1024K, which silently raised every decimal limit by about 2.4%.
 fn aria_rate(bps: u64) -> String {
-    if bps == 0 {
-        return "0".to_string();
-    }
-    let kb = (bps / 1000).max(1);
-    if kb % 1000 == 0 {
-        format!("{}M", kb / 1000)
-    } else {
-        format!("{}K", kb)
-    }
+    bps.to_string()
 }
 
 /// One download's own cap: its own bucket, so it never paces the other downloads.
@@ -3858,6 +3956,8 @@ impl Manager {
                     .map_err(|_| anyhow::anyhow!("the tool download stalled"))?;
                 let Some(c) = next else { break };
                 let c = c?;
+                // getting a helper tool is a download too: it obeys this item's cap and the global one
+                throttle_item(it, c.len()).await;
                 hasher.update(&c);
                 f.write_all(&c).await?;
                 it.done.fetch_add(c.len() as u64, Relaxed);
@@ -4477,9 +4577,25 @@ impl Manager {
     }
 
     async fn run_gallery(&self, it: &Arc<Item>) -> Result<()> {
+        let mut restarted = false;
+        loop {
+            let r = self.run_gallery_once(it, restarted).await;
+            // the global limit's fair share dropped while gallery-dl ran: start it again with the
+            // lower cap (pictures already saved are skipped, so nothing is fetched twice)
+            if it.ctl.load(Relaxed) == RUN && matches!(&r, Err(e) if e.to_string() == HELPER_RESTART) {
+                restarted = true;
+                continue;
+            }
+            return r;
+        }
+    }
+
+    async fn run_gallery_once(&self, it: &Arc<Item>, restarted: bool) -> Result<()> {
         it.status.store(DOWNLOADING, Relaxed);
-        it.size.store(0, Relaxed);
-        it.done.store(0, Relaxed);
+        if !restarted {
+            it.size.store(0, Relaxed);
+            it.done.store(0, Relaxed);
+        }
         tokio::fs::create_dir_all(&self.tools).await?;
         let gd = self.tools.join("gallery-dl.exe");
         if !tool_ok(&gd, 5 << 20) {
@@ -4496,9 +4612,10 @@ impl Manager {
         *it.name.lock().unwrap() = folder.clone();
         let mut cmd = tokio::process::Command::new(&gd);
         cmd.arg("-D").arg(&dest);
-        let cap = effective_limit_bps(it);
-        if cap > 0 {
-            cmd.arg("--limit-rate").arg(aria_rate(cap));
+        // this process's share of the global limit (see HelperCapGuard)
+        let cap_guard = HelperCapGuard::new(it);
+        if cap_guard.cap > 0 {
+            cmd.arg("--limit-rate").arg(aria_rate(cap_guard.cap));
         }
         cmd.arg(&it.url);
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
@@ -4517,10 +4634,18 @@ impl Manager {
         let mut out_rd = tokio::io::BufReader::new(stdout);
         let mut lbuf: Vec<u8> = Vec::new();
         let mut files = 0u64;
+        let mut last_cap_check = std::time::Instant::now();
         loop {
             if it.ctl.load(Relaxed) != RUN {
                 let _ = child.kill().await;
                 bail!("stopped");
+            }
+            if last_cap_check.elapsed() >= Duration::from_millis(400) {
+                last_cap_check = std::time::Instant::now();
+                if cap_guard.over_share(it) {
+                    let _ = child.kill().await;
+                    bail!("{}", HELPER_RESTART);
+                }
             }
             match tokio::time::timeout(Duration::from_millis(400), next_line_lossy(&mut out_rd, &mut lbuf)).await {
                 Err(_) => continue,
@@ -4570,19 +4695,33 @@ impl Manager {
     /// from a list the site gave without cookies must be downloadable without them too.
     async fn run_ytdlp(&self, it: &Arc<Item>, yt: &Path, use_ff: bool, q: u8) -> Result<()> {
         let had_jar = !it.cookie.lock().unwrap().trim().is_empty();
-        let r = self.run_ytdlp_once(it, yt, use_ff, q, true).await;
-        if r.is_err() && had_jar && it.done.load(Relaxed) == 0 && it.ctl.load(Relaxed) == RUN {
-            dbg_log("ytdlp: nothing landed and a cookie jar was used, retrying without it");
-            *it.note.lock().unwrap() = "Reading video info".to_string();
-            return self.run_ytdlp_once(it, yt, use_ff, q, false).await;
+        let mut use_jar = true;
+        let mut restarted = false;
+        loop {
+            let r = self.run_ytdlp_once(it, yt, use_ff, q, use_jar, restarted).await;
+            // the global limit's fair share dropped while yt-dlp ran: start it again with the
+            // lower cap (the .part file in the work folder is continued, not fetched again)
+            if it.ctl.load(Relaxed) == RUN && matches!(&r, Err(e) if e.to_string() == HELPER_RESTART) {
+                restarted = true;
+                continue;
+            }
+            if r.is_err() && !restarted && use_jar && had_jar && it.done.load(Relaxed) == 0 && it.ctl.load(Relaxed) == RUN {
+                dbg_log("ytdlp: nothing landed and a cookie jar was used, retrying without it");
+                *it.note.lock().unwrap() = "Reading video info".to_string();
+                use_jar = false;
+                restarted = false;
+                continue;
+            }
+            return r;
         }
-        r
     }
 
-    async fn run_ytdlp_once(&self, it: &Arc<Item>, yt: &Path, use_ff: bool, q: u8, use_jar: bool) -> Result<()> {
+    async fn run_ytdlp_once(&self, it: &Arc<Item>, yt: &Path, use_ff: bool, q: u8, use_jar: bool, restarted: bool) -> Result<()> {
         *it.note.lock().unwrap() = "Reading video info".to_string();
-        it.size.store(0, Relaxed);
-        it.done.store(0, Relaxed);
+        if !restarted {
+            it.size.store(0, Relaxed);
+            it.done.store(0, Relaxed);
+        }
         tokio::fs::create_dir_all(&it.dir).await?;
         // unfinished .part / .ytdl files live in tmp/<id>: Pause keeps them (yt-dlp continues from them), Delete wipes them
         let vtmp = self.item_tdir(it);
@@ -4645,11 +4784,11 @@ impl Manager {
         cmd.arg("-P").arg(format!("temp:{}", vtmp.display()));
         cmd.arg("--continue");
         cmd.arg("-o").arg("%(title).120B [%(id)s].%(ext)s");
-        // this download's speed cap (its own limit, or the global one when that is lower). yt-dlp applies it to the
-        // process it starts, so a limit set while the video is already downloading starts working on the next start.
-        let cap = effective_limit_bps(it);
-        if cap > 0 {
-            cmd.arg("--limit-rate").arg(aria_rate(cap));
+        // this process's share of the global limit (see HelperCapGuard). yt-dlp applies it to the
+        // process it starts; when the share drops, the process is restarted with the lower cap.
+        let cap_guard = HelperCapGuard::new(it);
+        if cap_guard.cap > 0 {
+            cmd.arg("--limit-rate").arg(aria_rate(cap_guard.cap));
         }
         cmd.arg("--progress-template").arg("download:SSP|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s");
         cmd.arg("--print").arg("pre_process:SST|%(title)s");
@@ -4674,10 +4813,22 @@ impl Manager {
         let mut out_rd = tokio::io::BufReader::new(stdout);
         let mut lbuf: Vec<u8> = Vec::new();
         let mut final_path: Option<PathBuf> = None;
+        let mut last_cap_check = std::time::Instant::now();
         loop {
             if it.ctl.load(Relaxed) != RUN {
                 let _ = child.kill().await;
                 bail!("stopped");
+            }
+            if last_cap_check.elapsed() >= Duration::from_millis(400) {
+                last_cap_check = std::time::Instant::now();
+                // never interrupt the merge at the end: once every byte has landed there is
+                // no network left to limit, and killing ffmpeg's work would only redo it
+                let landed = it.size.load(Relaxed) > 0 && it.done.load(Relaxed) >= it.size.load(Relaxed);
+                if !landed && final_path.is_none() && cap_guard.over_share(it) {
+                    let _ = child.kill().await;
+                    drop_jar(&jar).await;
+                    bail!("{}", HELPER_RESTART);
+                }
             }
             match tokio::time::timeout(Duration::from_millis(400), next_line_lossy(&mut out_rd, &mut lbuf)).await {
                 Err(_) => continue,
@@ -4909,8 +5060,8 @@ impl Manager {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000);
         }
-        // the global speed limit (Settings) applies to the torrent tool from the start
-        let gcap = LIMIT.load(Relaxed);
+        // the torrent category's share of the global speed limit applies from the start
+        let gcap = torrent_global_cap_bps();
         if gcap > 0 {
             cmd.arg(format!("--max-overall-download-limit={}", aria_rate(gcap)));
         }
@@ -5015,6 +5166,7 @@ impl Manager {
     }
 
     async fn run_torrent(&self, it: &Arc<Item>) -> Result<()> {
+        let _torrent_guard = TorrentGuard::new();
         self.bt_active.fetch_add(1, Relaxed);
         let r = self.run_torrent_inner(it).await;
         self.bt_active.fetch_sub(1, Relaxed);
@@ -5311,7 +5463,7 @@ impl Manager {
                     .await;
                 applied_limit = Some(want_limit);
             }
-            let want_global = LIMIT.load(Relaxed);
+            let want_global = torrent_global_cap_bps();
             if want_global != APPLIED_GLOBAL.load(Relaxed) {
                 let _ = self
                     .rpc_call(port, &secret, "aria2.changeGlobalOption", vec![serde_json::json!({ "max-overall-download-limit": aria_rate(want_global) })])
@@ -5777,6 +5929,38 @@ fn parse_cd(v: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_limits_are_decimal_and_rates_are_exact_bytes() {
+        // 1 KB/s = 1000 B/s and 1 MB/s = 1000 KB/s, in storage and on the wire
+        assert_eq!(KB_BPS, 1000);
+        assert_eq!(aria_rate(0), "0");
+        assert_eq!(aria_rate(500 * KB_BPS), "500000");
+        assert_eq!(aria_rate(1000 * KB_BPS), "1000000"); // not aria2's "1M" = 1048576
+    }
+
+    #[test]
+    fn helper_share_splits_the_global_limit() {
+        let g = 10_000_000; // 10 MB/s
+        assert_eq!(helper_share_bps(0, g, 1, false, false), g);
+        assert_eq!(helper_share_bps(0, g, 2, false, false), g / 2);
+        assert_eq!(helper_share_bps(0, g, 2, true, true), g / 4);
+        // a lower own limit still wins; no global limit leaves the own cap alone
+        assert_eq!(helper_share_bps(1_000_000, g, 1, false, false), 1_000_000);
+        assert_eq!(helper_share_bps(1_000_000, 0, 3, true, true), 1_000_000);
+        assert_eq!(helper_share_bps(0, 0, 3, true, true), 0);
+    }
+
+    #[test]
+    fn category_cap_is_what_the_helpers_left() {
+        let g = 10_000_000;
+        assert_eq!(category_cap_bps(g, 0, false), g);
+        assert_eq!(category_cap_bps(g, g / 2, false), g / 2);
+        assert_eq!(category_cap_bps(g, g / 2, true), g / 4);
+        assert_eq!(category_cap_bps(0, 0, true), 0);
+        // helpers momentarily over their share: crawl at the floor, never unlimited
+        assert_eq!(category_cap_bps(g, g + 1, false), KB_BPS);
+    }
 
     #[test]
     fn safe_join_accepts_a_normal_nested_torrent_path() {
