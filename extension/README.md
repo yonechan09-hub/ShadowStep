@@ -11,10 +11,11 @@ One shared source for both browsers, so a fix is written once:
   per-browser (different manifest versions, permissions and version numbers)
   and are edited directly.
 
-The only code difference between the browsers is the Firefox video button
-sitting above the video. In `shared/content.js` those parts sit between
-`// @if firefox` and `// @endif` markers (and the Chrome wording between
-`// @if chrome` and `// @endif`); everything else is shared.
+Both browsers run exactly the same code, including the video button sitting
+above the video, outside its picture, like IDM. If a browser-specific part is
+ever needed again, it can sit between `// @if chrome` / `// @if firefox` and
+`// @endif` markers in `shared/content.js`; the generator keeps each block
+only in that browser's copy.
 
 After editing anything in `shared/`, regenerate both folders:
 

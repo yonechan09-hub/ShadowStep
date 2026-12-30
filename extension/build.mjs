@@ -8,9 +8,9 @@
 //
 // background.js, popup.js and popup.html are copied as they are. content.js is a
 // template: blocks between "// @if chrome" / "// @if firefox" and "// @endif" are
-// kept only in that browser's copy, which is how the Firefox-only video-button
-// placement lives next to the shared code. manifest.json, icons and fonts are
-// per-browser and are not touched here.
+// kept only in that browser's copy, should a browser-specific part ever be
+// needed again; today both browsers run identical code. manifest.json, icons
+// and fonts are per-browser and are not touched here.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
