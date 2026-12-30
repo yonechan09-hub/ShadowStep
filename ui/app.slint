@@ -1004,7 +1004,7 @@ component TopPill inherits Rectangle {
     ta := TouchArea { mouse-cursor: pointer; clicked => { if (root.enabled) { root.clicked(); } } }
 }
 
-// one cell of the segmented control (Auto / Light / Dark, All / Not done / Done)
+// one cell of the segmented control (Light / Dark)
 component SegBtn inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
@@ -2522,7 +2522,7 @@ export component MainWindow inherits Window {
                     spacing: 12px;
 
 
-                    // view header: title, count, search, status
+                    // view header: title, count, search (state filters live in the sidebar only)
                     HorizontalLayout {
                         spacing: 10px;
                         Text {
@@ -2581,22 +2581,6 @@ export component MainWindow inherits Window {
                                 vertical-alignment: center;
                                 overflow: elide;
                                 visible: sbx.text == "";
-                            }
-                        }
-
-                        // status
-                        Rectangle {
-                            width: 196px;
-                            height: 30px;
-                            border-radius: 8px;
-                            background: Tokens.pill;
-                            border-width: 1px;
-                            border-color: Tokens.brd;
-                            HorizontalLayout {
-                                padding-left: 2px; padding-right: 2px; padding-top: 2px; padding-bottom: 2px; spacing: 1px;
-                                SegBtn { label: "All"; active: root.filter == 0; clicked => { root.set-filter(0); } }
-                                SegBtn { label: "Active"; active: root.filter == 1; clicked => { root.set-filter(1); } }
-                                SegBtn { label: "Done"; active: root.filter == 2; clicked => { root.set-filter(2); } }
                             }
                         }
                     }

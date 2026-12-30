@@ -3,17 +3,19 @@
   const api = typeof browser !== "undefined" ? browser : chrome;
 
   // popup options: the video button can be switched off everywhere, or only on some sites
-  const cfg = { videoButton: true, hiddenSites: [], btnPos: null, pausedHosts: [] }; // btnPos: where the user dragged the button, as fractions of the video (0..1)
+  const cfg = { videoButton: true, hiddenSites: [], btnPos: null, pausedHosts: [] }; // btnPos: where the user dragged the button, as fractions of the video (fx 0..1, fy -1..1 so it can sit above the video)
   function loadCfg() {
     try {
       api.storage.local
-        .get({ videoButton: true, hiddenSites: [], btnPos: null, pausedHosts: [] })
+        .get({ videoButton: true, hiddenSites: [], btnPos: null, btnPosV: 0, pausedHosts: [] })
         .then((r) => {
           cfg.videoButton = r.videoButton !== false;
           cfg.hiddenSites = Array.isArray(r.hiddenSites) ? r.hiddenSites : [];
           cfg.pausedHosts = Array.isArray(r.pausedHosts) ? r.pausedHosts : [];
           const bp = r.btnPos;
-          cfg.btnPos = bp && typeof bp.fx === "number" && typeof bp.fy === "number" ? bp : null;
+          // positions saved before the button moved above the video were fractions inside it; honouring one would
+          // keep the button inside for anyone who ever dragged it, so only positions saved by this version count
+          cfg.btnPos = r.btnPosV === 2 && bp && typeof bp.fx === "number" && typeof bp.fy === "number" ? bp : null;
         })
         .catch(() => {});
     } catch (e) {}
@@ -94,7 +96,7 @@
     true
   );
 
-  // a small red button on top of any big video, like IDM.
+  // a small button above any big video, outside its picture, like IDM.
   // Click the label = download with the quality saved in ShadowStep. Click the arrow = pick the quality for this one download.
   let btn = null;
   let lab = null;
@@ -437,8 +439,8 @@
             const r = cur.getBoundingClientRect();
             const fx = (parseFloat(btn.style.left) - r.left) / Math.max(r.width - btn.offsetWidth, 1);
             const fy = (parseFloat(btn.style.top) - r.top) / Math.max(r.height - btn.offsetHeight, 1);
-            cfg.btnPos = { fx: Math.min(Math.max(fx, 0), 1), fy: Math.min(Math.max(fy, 0), 1) };
-            try { api.storage.local.set({ btnPos: cfg.btnPos }); } catch (err) {}
+            cfg.btnPos = { fx: Math.min(Math.max(fx, 0), 1), fy: Math.min(Math.max(fy, -1), 1) };
+            try { api.storage.local.set({ btnPos: cfg.btnPos, btnPosV: 2 }); } catch (err) {}
           }
           dragging = false;
           schedHide();
@@ -646,8 +648,9 @@
     positionBtn(v);
   }
 
-  // Where the button sits over its video: in the corner by default, or wherever it was dragged to, kept inside the
-  // viewport either way.
+  // Where the button sits by its video: above the top edge by default, outside the picture like IDM, or wherever it
+  // was dragged to, kept inside the viewport either way. When there is no room above (the video touches the top of
+  // the window, or fills the screen) it falls back to inside the top corner rather than being clipped away.
   function positionBtn(v) {
     const b = ensureBtn();
     const r = v.getBoundingClientRect();
@@ -657,8 +660,9 @@
       b.style.left = Math.max(0, Math.min(left, window.innerWidth - b.offsetWidth)) + "px";
       b.style.top = Math.max(0, Math.min(top, window.innerHeight - b.offsetHeight)) + "px";
     } else {
-      b.style.top = Math.max(r.top + 10, 4) + "px";
-      b.style.left = Math.max(Math.min(r.right - b.offsetWidth - 10, window.innerWidth - b.offsetWidth - 4), 4) + "px";
+      const above = r.top - b.offsetHeight - 8;
+      b.style.top = (above >= 4 ? above : Math.max(r.top + 10, 4)) + "px";
+      b.style.left = Math.max(Math.min(r.right - b.offsetWidth, window.innerWidth - b.offsetWidth - 4), 4) + "px";
     }
   }
 
@@ -680,6 +684,19 @@
   document.addEventListener("scroll", follow, true);
   window.addEventListener("resize", follow);
 
+  // The strip between the button above the video and the video's top edge: the pointer crosses it on the way to
+  // the button, and that crossing is neither on the video nor on the button.
+  function inButtonGap(x, y) {
+    const br = btn.getBoundingClientRect();
+    const vr = cur.getBoundingClientRect();
+    return (
+      x >= Math.min(br.left, vr.left) - 8 &&
+      x <= Math.max(br.right, vr.right) + 8 &&
+      y >= br.top - 8 &&
+      y <= vr.top + 8
+    );
+  }
+
   document.addEventListener(
     "mousemove",
     (e) => {
@@ -700,6 +717,8 @@
           place(v);
         } else if (onBtn) {
           clearTimeout(hideT);
+        } else if (btn && cur && btn.style.display === "block" && inButtonGap(e.clientX, e.clientY)) {
+          clearTimeout(hideT); // crossing the gap between the video and the button above it must not lose the button
         } else if (!(menu && menu.style.display === "block")) {
           hideBtn(); // the pointer left the video and is not on the button: it belongs to the video, so it goes
         }
