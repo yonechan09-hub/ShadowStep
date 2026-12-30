@@ -134,40 +134,37 @@ pub fn show_window(dir: &Path) -> bool {
     v.get("updwin").and_then(|x| x.as_bool()).unwrap_or(true)
 }
 
-pub fn set_show_window(dir: &Path, on: bool) {
-    set_bool(dir, "updwin", on);
+pub fn set_show_window(dir: &Path, on: bool) -> Result<(), String> {
+    set_bool(dir, "updwin", on)
 }
 
-pub fn set_enabled(dir: &Path, on: bool) {
-    set_bool(dir, "upd", on);
+pub fn set_enabled(dir: &Path, on: bool) -> Result<(), String> {
+    set_bool(dir, "upd", on)
 }
 
-/// Write one switch into settings.json without touching anything else in the file.
-fn set_bool(dir: &Path, key: &str, on: bool) {
-    let p = settings_file(dir);
-    let t = std::fs::read_to_string(&p).unwrap_or_default();
-    let mut v: serde_json::Value = serde_json::from_str(&t).unwrap_or_else(|_| serde_json::json!({}));
-    if !v.is_object() {
-        v = serde_json::json!({});
-    }
-    v[key] = serde_json::json!(on);
-    if let Ok(s) = serde_json::to_string_pretty(&v) {
-        let _ = std::fs::write(&p, s);
-    }
+/// Write one switch into settings.json without touching anything else in the file. This goes through
+/// the shared atomic writer (engine::update_settings_json), the same one the Settings window uses:
+/// the old version here replaced a settings.json it could not parse with `{}` plus this one switch,
+/// throwing every other setting away, and wrote the file in place where a crash could tear it. Now
+/// an unparseable file is left exactly as it is and the failure is returned for the caller to show.
+fn set_bool(dir: &Path, key: &str, on: bool) -> Result<(), String> {
+    set_value(dir, key, serde_json::json!(on))
 }
 
 /// One string value in settings.json, without touching the rest of the file.
 fn set_str(dir: &Path, key: &str, val: &str) {
-    let p = settings_file(dir);
-    let t = std::fs::read_to_string(&p).unwrap_or_default();
-    let mut v: serde_json::Value = serde_json::from_str(&t).unwrap_or_else(|_| serde_json::json!({}));
-    if !v.is_object() {
-        v = serde_json::json!({});
+    // these record what the extension check learned; a failure only means it is learned again next
+    // time, so it is logged rather than shown — but the file is still never clobbered (see set_bool)
+    if let Err(e) = set_value(dir, key, serde_json::json!(val)) {
+        crate::dbg_log(&format!("update: could not save {key} in settings.json: {e}"));
     }
-    v[key] = serde_json::json!(val);
-    if let Ok(s) = serde_json::to_string_pretty(&v) {
-        let _ = std::fs::write(&p, s);
-    }
+}
+
+fn set_value(dir: &Path, key: &str, val: serde_json::Value) -> Result<(), String> {
+    crate::engine::update_settings_json(&settings_file(dir), |root| {
+        root.insert(key.to_string(), val);
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn get_str(dir: &Path, key: &str) -> String {

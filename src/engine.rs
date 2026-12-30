@@ -105,6 +105,9 @@ fn is_transient_err(e: &anyhow::Error) -> bool {
         "request or response body error",
         "the server did not answer",
         "temporarily unavailable",
+        // a 206 for the wrong bytes (see check_content_range): one bad cache node can answer that way
+        // while the next try lands on a good one, so it is worth the same second chances as a reset
+        "content-range",
     ]
     .iter()
     .any(|n| low.contains(n))
@@ -114,6 +117,230 @@ const MAX_BLOCK: u64 = 64 << 20;
 const NAME_BATCH_CAP_SECS: u64 = 15; // a Grab links batch is never held up longer than this by a slow host
 // A page smaller than this is an error or consent page, not a video page: a real one is never that small
 const PAGE_MIN_BYTES: u64 = 4096;
+
+// ---------------------------------------------------------------------------
+// Resume metadata and range answers: what proves the parts on disk and the
+// bytes arriving now belong to the same file.
+// ---------------------------------------------------------------------------
+
+/// What the `meta` file next to the parts remembers: the file's size, the block size the parts were cut
+/// with, and the validators the server gave for that file. The validators are what stops a file that
+/// changed on the server at exactly the same size from being assembled out of old and new parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PartMeta {
+    total: u64,
+    block: u64,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+/// The meta file as written by older versions is one line, "total,block". The validators go on their own
+/// lines after it, because both can contain commas (a Last-Modified date always does, an ETag may), so
+/// they can never be extra comma fields on the first line. An older build reading a new file cannot
+/// parse the block size with the extra lines behind it, so it throws the parts away and starts over:
+/// going back a version loses the resume, never the file's correctness.
+fn format_part_meta(m: &PartMeta) -> String {
+    let mut out = format!("{},{}", m.total, m.block);
+    // a header value cannot contain a newline; strip one defensively so a hostile server can never
+    // forge extra meta lines
+    if let Some(e) = m.etag.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+        out.push_str(&format!("\netag:{}", e.replace(['\r', '\n'], "")));
+    }
+    if let Some(l) = m.last_modified.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        out.push_str(&format!("\nlast-modified:{}", l.replace(['\r', '\n'], "")));
+    }
+    out
+}
+
+fn parse_part_meta(text: &str) -> Option<PartMeta> {
+    let mut lines = text.lines();
+    let first = lines.next()?;
+    let mut fields = first.trim().split(',');
+    let total: u64 = fields.next()?.trim().parse().ok()?;
+    let block: u64 = fields.next()?.trim().parse().ok()?;
+    if block == 0 {
+        return None;
+    }
+    let mut meta = PartMeta { total, block, etag: None, last_modified: None };
+    for line in lines {
+        if let Some(v) = line.strip_prefix("etag:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                meta.etag = Some(v.to_string());
+            }
+        } else if let Some(v) = line.strip_prefix("last-modified:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                meta.last_modified = Some(v.to_string());
+            }
+        }
+        // an unknown line is ignored, so a future field never breaks resume on this build
+    }
+    Some(meta)
+}
+
+/// ETags compare weakly here: `W/"x"` and `"x"` are the same file for resume purposes, and a server that
+/// flips the prefix between answers must not throw the parts away.
+fn etag_same(a: &str, b: &str) -> bool {
+    let strip = |e: &str| e.trim().strip_prefix("W/").unwrap_or(e.trim()).trim();
+    strip(a) == strip(b)
+}
+
+/// Whether the parts on disk may be kept for the file the server describes now. A validator only
+/// contradicts the parts when both sides have it and they differ: an old meta file has none (resume is
+/// kept, exactly as before this check existed), and a server that stops sending one has said nothing
+/// either. Either validator differing is enough: the file changed.
+fn validators_match(saved: &PartMeta, etag: Option<&str>, last_modified: Option<&str>) -> bool {
+    if let (Some(a), Some(b)) = (saved.etag.as_deref(), etag) {
+        if !etag_same(a, b) {
+            return false;
+        }
+    }
+    if let (Some(a), Some(b)) = (saved.last_modified.as_deref(), last_modified) {
+        if a.trim() != b.trim() {
+            return false;
+        }
+    }
+    true
+}
+
+/// One parsed `Content-Range: bytes start-end/total` answer (`total` is None for `bytes start-end/*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // `end` is parsed and tested; the checks below deliberately do not require it (see content_range_ok)
+struct ContentRange {
+    start: u64,
+    end: u64,
+    total: Option<u64>,
+}
+
+fn parse_content_range(v: &str) -> Option<ContentRange> {
+    let v = v.trim();
+    let (unit, rest) = v.split_once(char::is_whitespace)?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (range, total) = rest.trim().split_once('/')?;
+    let (start, end) = range.trim().split_once('-')?;
+    let start: u64 = start.trim().parse().ok()?;
+    let end: u64 = end.trim().parse().ok()?;
+    if end < start {
+        return None;
+    }
+    let total = match total.trim() {
+        "*" => None,
+        t => Some(t.parse::<u64>().ok()?),
+    };
+    // an end at or past the total is a server describing a file that cannot exist
+    if let Some(t) = total {
+        if t == 0 || end >= t {
+            return None;
+        }
+    }
+    Some(ContentRange { start, end, total })
+}
+
+/// Whether a 206 answer is the piece that was asked for. The start must be exactly the requested one
+/// and the total, when the server states it, exactly the file's size: a 206 from the wrong offset
+/// written into a part is a corrupt file that still reads as finished. The end is deliberately not
+/// required to be the requested one: a server may legitimately answer with a shorter piece (some cap
+/// the range length) or a longer one, and both are safe here — the shorter piece is continued from
+/// where it stopped, the longer one is cut at the block boundary when it is written. What is refused
+/// is an end before the start or past the end of the file, which parse_content_range already rejects.
+fn content_range_ok(cr: &ContentRange, want_start: u64, want_total: Option<u64>) -> bool {
+    cr.start == want_start && (cr.total.is_none() || want_total.is_none() || cr.total == want_total)
+}
+
+/// Read and check the Content-Range of a 206 answer. A 206 without one, or with one that does not parse
+/// or does not describe the requested piece, is refused instead of written: there is no way to know
+/// which bytes of the file it carries.
+fn check_content_range(headers: &header::HeaderMap, want_start: u64, want_total: Option<u64>) -> Result<ContentRange> {
+    let raw = headers.get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let cr = parse_content_range(raw).ok_or_else(|| {
+        anyhow::anyhow!("the server answered with the wrong part of the file (Content-Range: {})", if raw.is_empty() { "missing" } else { raw })
+    })?;
+    if !content_range_ok(&cr, want_start, want_total) {
+        bail!("the server answered with the wrong part of the file (Content-Range: {}, wanted from byte {})", raw, want_start);
+    }
+    Ok(cr)
+}
+
+/// What the size request learned about the file: its size, whether ranges work, the name and type the
+/// server gave, and the validators that identify this version of it.
+struct Probe {
+    total: u64,
+    ranged: bool,
+    fname: Option<String>,
+    mtime: Option<u64>,
+    ctype: String,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Atomic file writes, shared by the settings writers in main.rs / update.rs.
+// ---------------------------------------------------------------------------
+
+static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Write `contents` to `path` so a reader (or a crash, or the power going) never sees half a file: the
+/// bytes go to a temporary file in the same folder, are flushed to disk, and are then renamed over the
+/// target, which replaces it in one step. The temporary name carries the process id and a counter, so
+/// two writers in this process (the Settings window and the update check both write settings.json)
+/// never share one. The parent folder must already exist.
+pub fn write_file_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name to write"))?;
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).map(|d| d.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let seq = ATOMIC_SEQ.fetch_add(1, Relaxed);
+    let tmp = dir.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+    let write = (|| -> std::io::Result<()> {
+        let mut f = File::create(&tmp)?;
+        f.write_all(contents)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if write.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write
+}
+
+/// One lock for every read-modify-write of settings.json in this process, so the Settings window, a
+/// column drag and the update check cannot read the same old file and overwrite each other's change.
+static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+
+/// Change settings.json through `edit`, keeping every key the edit does not touch. A file that exists
+/// but does not parse as a JSON object is left exactly as it is and the error is returned: replacing it
+/// with `{}` (or with only the new keys) would silently throw away every setting in it, and the user
+/// would never know why. A missing or empty file starts from an empty object: there is nothing in it
+/// to lose. The write itself is atomic.
+pub fn update_settings_json(path: &Path, edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> std::io::Result<()> {
+    let _guard = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut root = match fs::read_to_string(path) {
+        Ok(t) if t.trim().is_empty() => serde_json::Map::new(),
+        Ok(t) => match serde_json::from_str::<serde_json::Value>(&t) {
+            Ok(serde_json::Value::Object(m)) => m,
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "settings.json is not valid JSON, so it was left unchanged",
+                ));
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(e) => return Err(e),
+    };
+    edit(&mut root);
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(dir)?;
+    }
+    let text = serde_json::to_string_pretty(&serde_json::Value::Object(root))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    write_file_atomic(path, format!("{text}\n").as_bytes())
+}
 
 /// Extra info the browser extension sends along with a link.
 #[derive(Default)]
@@ -596,6 +823,7 @@ pub struct Manager {
     previews: Mutex<Vec<Arc<BtPreview>>>, // torrents waiting for the user's file choice (not in the list yet)
     pv_next: AtomicU64,
     toast: Mutex<String>, // a short message for the UI (shown once by the main window's timer)
+    db_err_at: AtomicU64, // when a database save failure was last shown, so the 2 s progress save cannot toast it forever
     sched_start: AtomicI32,    // scheduler: minute of the day to resume everything, -1 = off
     sched_stop: AtomicI32,     // scheduler: minute of the day to pause everything, -1 = off
     sched_last: AtomicI32,
@@ -623,24 +851,52 @@ impl Manager {
                 size INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0,
                 status INTEGER NOT NULL DEFAULT 0, referer TEXT NOT NULL DEFAULT '');",
         )?;
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN referer TEXT NOT NULL DEFAULT ''", []); // old databases
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN media INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN queue INTEGER NOT NULL DEFAULT 1", []);
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN prio INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN btname INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN btsel TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN srcfile TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN bttrack TEXT NOT NULL DEFAULT ''", []); // torrent: extra trackers the user added
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN vq INTEGER NOT NULL DEFAULT 255", []); // per-download video quality
-        // why the last run failed, so the Failed view still says it after a restart
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN error TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN limkb INTEGER NOT NULL DEFAULT 0", []); // per-download speed limit
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN tmpdir TEXT NOT NULL DEFAULT ''", []); // temp folder it was started with
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN startat INTEGER NOT NULL DEFAULT 0", []); // per-download schedule
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN stopat INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN doneat INTEGER NOT NULL DEFAULT 0", []); // when it finished
-        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN fmt TEXT NOT NULL DEFAULT ''", []); // video: the format picked for it, "id|label"
+        // Columns added after the first release. Which ones are already there is read first, so a
+        // migration that really fails (a read-only database, a full disk) stops the start with the
+        // reason instead of being swallowed here and surfacing later as a download that never saves.
+        // "duplicate column" is still accepted, in case another copy migrated between the read and
+        // the write. The journal mode is deliberately left at SQLite's default: switching to WAL
+        // rewrites how the file lives on disk (-wal/-shm side files, a portable copy carrying them),
+        // and that wants a tested migration of its own rather than a line in this batch.
+        {
+            let mut have: std::collections::HashSet<String> = std::collections::HashSet::new();
+            {
+                let mut st = conn.prepare("PRAGMA table_info(downloads)")?;
+                let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+                for c in rows {
+                    have.insert(c?);
+                }
+            }
+            for (col, ddl) in [
+                ("referer", "TEXT NOT NULL DEFAULT ''"), // old databases
+                ("media", "INTEGER NOT NULL DEFAULT 0"),
+                ("queue", "INTEGER NOT NULL DEFAULT 1"),
+                ("prio", "INTEGER NOT NULL DEFAULT 0"),
+                ("trashed", "INTEGER NOT NULL DEFAULT 0"),
+                ("btname", "INTEGER NOT NULL DEFAULT 0"),
+                ("btsel", "TEXT NOT NULL DEFAULT ''"),
+                ("srcfile", "TEXT NOT NULL DEFAULT ''"),
+                ("bttrack", "TEXT NOT NULL DEFAULT ''"), // torrent: extra trackers the user added
+                ("vq", "INTEGER NOT NULL DEFAULT 255"), // per-download video quality
+                // why the last run failed, so the Failed view still says it after a restart
+                ("error", "TEXT NOT NULL DEFAULT ''"),
+                ("limkb", "INTEGER NOT NULL DEFAULT 0"), // per-download speed limit
+                ("tmpdir", "TEXT NOT NULL DEFAULT ''"), // temp folder it was started with
+                ("startat", "INTEGER NOT NULL DEFAULT 0"), // per-download schedule
+                ("stopat", "INTEGER NOT NULL DEFAULT 0"),
+                ("doneat", "INTEGER NOT NULL DEFAULT 0"), // when it finished
+                ("fmt", "TEXT NOT NULL DEFAULT ''"), // video: the format picked for it, "id|label"
+            ] {
+                if have.contains(col) {
+                    continue;
+                }
+                match conn.execute(&format!("ALTER TABLE downloads ADD COLUMN {col} {ddl}"), []) {
+                    Ok(_) => {}
+                    Err(e) if e.to_string().contains("duplicate column") => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
         conn.execute("CREATE TABLE IF NOT EXISTS queues(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, parallel INTEGER NOT NULL DEFAULT 1)", [])?;
         let _ = conn.execute("INSERT OR IGNORE INTO queues(id,name,parallel) VALUES(1,'Main queue',5)", []);
         let mut queues: Vec<QueueInfo> = Vec::new();
@@ -807,6 +1063,7 @@ impl Manager {
             previews: Mutex::new(Vec::new()),
             pv_next: AtomicU64::new(1),
             toast: Mutex::new(String::new()),
+            db_err_at: AtomicU64::new(0),
             sched_start: AtomicI32::new(-1),
             sched_stop: AtomicI32::new(-1),
             sched_last: AtomicI32::new(-1),
@@ -819,7 +1076,7 @@ impl Manager {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 for it in m2.snapshot() {
                     if it.running.load(Relaxed) {
-                        m2.save(&it);
+                        let _ = m2.save(&it);
                     }
                 }
                 m2.schedule_tick();
@@ -869,7 +1126,7 @@ impl Manager {
                 if !it.trashed.load(Relaxed) && matches!(it.status(), PAUSED | FAILED) {
                     self.start(&it);
                 }
-                self.save(&it);
+                let _ = self.save(&it);
             }
             let sp = *it.stop_at.lock().unwrap();
             if sp > 0 && now >= sp {
@@ -877,7 +1134,7 @@ impl Manager {
                 if matches!(it.status(), DOWNLOADING | QUEUED | ASSEMBLING) {
                     self.pause(&it);
                 }
-                self.save(&it);
+                let _ = self.save(&it);
             }
         }
     }
@@ -899,7 +1156,7 @@ impl Manager {
     pub fn set_item_schedule(&self, it: &Item, start_at: i64, stop_at: i64) {
         *it.start_at.lock().unwrap() = start_at.max(0);
         *it.stop_at.lock().unwrap() = stop_at.max(0);
-        self.save(it);
+        let _ = self.save(it);
     }
 
     /// No torrent for 2 minutes: close the torrent helper (it frees its memory; it starts again by itself when needed).
@@ -933,7 +1190,7 @@ impl Manager {
         };
         *it.bt_sel.lock().unwrap() = s;
         it.bt_select.store(2, Relaxed);
-        self.save(&it);
+        let _ = self.save(&it);
     }
 
     /// The real size of a finished file on disk. The name the helper printed can differ from the file it made
@@ -1023,7 +1280,7 @@ impl Manager {
     /// The speed limit for one download, in KB/s (0 = use the global limit). Saved with the item.
     pub fn set_item_limit(&self, it: &Item, kb: u64) {
         it.limit_kb.store(kb.min(1_000_000), Relaxed);
-        self.save(it);
+        let _ = self.save(it);
     }
     /// Torrent: how many peers one torrent may connect to (applied live to running torrents too).
     pub fn set_bt_peers(&self, n: usize) {
@@ -1100,7 +1357,15 @@ impl Manager {
             self.pending.lock().unwrap().push((url, opts));
             return None;
         }
-        let id = self.add_checked(url, None, true, opts).map(|it| it.id);
+        let id = match self.add_checked(url, None, true, opts) {
+            Ok(it) => it.map(|it| it.id),
+            Err(e) => {
+                // the download was not saved, so it does not exist: say so instead of letting the
+                // extension believe it was queued (the id is never a stale one from an earlier insert)
+                *self.toast.lock().unwrap() = format!("Could not save the download: {}", err_text(&e));
+                None
+            }
+        };
         if self.popup.load(Relaxed) {
             self.request_show();
         }
@@ -1162,12 +1427,22 @@ impl Manager {
         // the names were found before the window opened, so each link is added straight away; the count is
         // how many the engine actually took, not how many were handed over
         let mut added = 0;
+        let mut failed = 0usize;
+        let mut why = String::new();
         for (u, name) in items {
             // the page a Grab links batch was scanned from, so a link that expired can be refreshed from it
             let opts = AddOpts { filename: name, referer: referer.clone().unwrap_or_default(), ..Default::default() };
-            if self.add_checked(u, dir.clone(), start, opts).is_some() {
-                added += 1;
+            match self.add_checked(u, dir.clone(), start, opts) {
+                Ok(Some(_)) => added += 1,
+                Ok(None) => {} // a torrent waiting for its file choice is not added yet, and not a failure
+                Err(e) => {
+                    failed += 1;
+                    why = err_text(&e);
+                }
             }
+        }
+        if failed > 0 {
+            *self.toast.lock().unwrap() = format!("{} link(s) could not be saved: {}", failed, why);
         }
         added
     }
@@ -1248,62 +1523,72 @@ impl Manager {
         self.cur_queue.store(id, Relaxed);
     }
 
-    pub fn add_queue(&self, name: &str, parallel: usize) -> i64 {
+    /// A new queue, saved first: on a failed insert there is no queue and no id, because the id a
+    /// failed insert leaves behind belongs to whatever was inserted before it.
+    pub fn add_queue(&self, name: &str, parallel: usize) -> Result<i64> {
         let name = if name.trim().is_empty() { "New queue".to_string() } else { name.trim().to_string() };
         let parallel = parallel.clamp(1, 6);
         let id = {
-            let db = self.db.lock().unwrap();
-            let _ = db.execute("INSERT INTO queues(name,parallel) VALUES(?1,?2)", params![name, parallel as i64]);
+            let db = self.db.lock().map_err(|_| anyhow::anyhow!("the database is unavailable"))?;
+            let n = db.execute("INSERT INTO queues(name,parallel) VALUES(?1,?2)", params![name, parallel as i64])?;
+            if n != 1 {
+                bail!("the queue could not be saved");
+            }
             db.last_insert_rowid()
         };
         self.queues.lock().unwrap().push(QueueInfo { id, name, parallel });
-        id
+        Ok(id)
     }
 
-    pub fn update_queue(&self, id: i64, name: &str, parallel: usize) {
+    pub fn update_queue(&self, id: i64, name: &str, parallel: usize) -> Result<()> {
         let name = if name.trim().is_empty() { "Queue".to_string() } else { name.trim().to_string() };
         let parallel = parallel.clamp(1, 6);
-        if let Ok(db) = self.db.lock() {
-            let _ = db.execute("UPDATE queues SET name=?1,parallel=?2 WHERE id=?3", params![name, parallel as i64, id]);
+        {
+            // saved first, so the list never shows a change the database refused
+            let db = self.db.lock().map_err(|_| anyhow::anyhow!("the database is unavailable"))?;
+            db.execute("UPDATE queues SET name=?1,parallel=?2 WHERE id=?3", params![name, parallel as i64, id])?;
         }
         if let Some(q) = self.queues.lock().unwrap().iter_mut().find(|q| q.id == id) {
             q.name = name;
             q.parallel = parallel;
         }
         self.wake.notify_waiters();
+        Ok(())
     }
 
     /// Delete a queue; its downloads move to the main queue. The main queue itself can't be deleted.
-    pub fn delete_queue(&self, id: i64) {
+    pub fn delete_queue(&self, id: i64) -> Result<()> {
         if id == 1 {
-            return;
+            return Ok(());
         }
         for it in self.snapshot() {
             if it.queue.load(Relaxed) == id {
                 it.queue.store(1, Relaxed);
-                self.save(&it);
+                let _ = self.save(&it);
             }
         }
-        if let Ok(db) = self.db.lock() {
-            let _ = db.execute("DELETE FROM queues WHERE id=?1", params![id]);
+        {
+            let db = self.db.lock().map_err(|_| anyhow::anyhow!("the database is unavailable"))?;
+            db.execute("DELETE FROM queues WHERE id=?1", params![id])?;
         }
         self.queues.lock().unwrap().retain(|q| q.id != id);
         self.wake.notify_waiters();
         if self.cur_queue.load(Relaxed) == id {
             self.cur_queue.store(1, Relaxed);
         }
+        Ok(())
     }
 
     pub fn set_item_queue(&self, it: &Arc<Item>, qid: i64) {
         it.queue.store(qid, Relaxed);
-        self.save(it);
+        let _ = self.save(it);
         self.wake.notify_waiters();
     }
 
     pub fn change_priority(&self, it: &Arc<Item>, delta: i32) {
         let p = (it.prio.load(Relaxed) + delta).clamp(-5, 5);
         it.prio.store(p, Relaxed);
-        self.save(it);
+        let _ = self.save(it);
         self.wake.notify_waiters();
     }
 
@@ -1311,12 +1596,12 @@ impl Manager {
     pub fn trash(&self, it: &Arc<Item>) {
         self.pause(it);
         it.trashed.store(true, Relaxed);
-        self.save(it);
+        let _ = self.save(it);
     }
 
     pub fn restore(&self, it: &Arc<Item>) {
         it.trashed.store(false, Relaxed);
-        self.save(it);
+        let _ = self.save(it);
     }
 
     /// Start the download again from zero (a finished file is kept; the new copy gets its own name).
@@ -1347,7 +1632,7 @@ impl Manager {
         self.items.lock().unwrap().iter().find(|i| i.id == id).cloned()
     }
 
-    pub fn add(self: &Arc<Self>, url: String, dir: Option<PathBuf>, start: bool, opts: AddOpts) -> Arc<Item> {
+    pub fn add(self: &Arc<Self>, url: String, dir: Option<PathBuf>, start: bool, opts: AddOpts) -> Result<Arc<Item>> {
         let kind = if is_torrent(&url) {
             2
         } else if opts.gallery || (is_gallery_site(&url) && !opts.force_media) {
@@ -1362,7 +1647,7 @@ impl Manager {
 
     /// Force the video tool (yt-dlp) for this link, whatever the site.
     #[allow(dead_code)]
-    pub fn add_media(self: &Arc<Self>, url: String, opts: AddOpts) -> Arc<Item> {
+    pub fn add_media(self: &Arc<Self>, url: String, opts: AddOpts) -> Result<Arc<Item>> {
         self.add_inner(url, None, true, opts, 1)
     }
 
@@ -1374,7 +1659,7 @@ impl Manager {
         let file = dir.join(format!("{}-{}", stamp, sanitize(name)));
         fs::write(&file, bytes)?;
         let opts = AddOpts { src_file: orig.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), ..Default::default() };
-        Ok(self.add_checked(file.to_string_lossy().to_string(), None, true, opts))
+        self.add_checked(file.to_string_lossy().to_string(), None, true, opts)
     }
 
     fn meta_dir(&self) -> PathBuf {
@@ -1431,7 +1716,7 @@ impl Manager {
     /// Like `add`, but a torrent first shows its file list, so the files are chosen BEFORE anything is added or
     /// started. Returns None while that choice is pending: the download appears in the list when the user presses
     /// "Start download" (see bt_preview_finish).
-    pub fn add_checked(self: &Arc<Self>, url: String, dir: Option<PathBuf>, start: bool, opts: AddOpts) -> Option<Arc<Item>> {
+    pub fn add_checked(self: &Arc<Self>, url: String, dir: Option<PathBuf>, start: bool, opts: AddOpts) -> Result<Option<Arc<Item>>> {
         if dbg_on() && is_torrent(&url) {
             let ex: Vec<String> = self
                 .snapshot()
@@ -1451,7 +1736,7 @@ impl Manager {
             if dbg_on() && is_torrent(&url) {
                 dbg_log("add_checked branch: bt_ask is OFF, the torrent is added at once with ALL files");
             }
-            return Some(self.add(url, dir, start, opts));
+            return self.add(url, dir, start, opts).map(Some);
         }
         // The same torrent is already running / waiting: leave it alone. A paused or failed copy does NOT count:
         // it must not silently restart with an old file choice, so the file window opens again (see bt_preview_finish).
@@ -1461,11 +1746,11 @@ impl Manager {
         if let Some(ex) = known {
             dbg_log("add_checked branch: known item (already queued/downloading), nothing is added");
             *self.toast.lock().unwrap() = "Already downloading".to_string();
-            return Some(ex);
+            return Ok(Some(ex));
         }
         if self.previews.lock().unwrap().iter().any(|p| p.url == url) {
             dbg_log("add_checked branch: already being read (preview exists)");
-            return None; // already being read
+            return Ok(None); // already being read
         }
         dbg_log("add_checked branch: new preview");
         let pv = Arc::new(BtPreview {
@@ -1483,7 +1768,7 @@ impl Manager {
         });
         self.previews.lock().unwrap().push(pv.clone());
         self.bt_preview_run(pv);
-        None
+        Ok(None)
     }
 
     pub fn bt_previews(&self) -> Vec<Arc<BtPreview>> {
@@ -1569,7 +1854,16 @@ impl Manager {
     fn bt_preview_add(self: &Arc<Self>, pv: Arc<BtPreview>, s: String, dir: Option<PathBuf>) {
         let opts = pv.opts.lock().unwrap().take().unwrap_or_default();
         let dir = dir.or_else(|| pv.dir.clone()); // the folder chosen in the file window wins over the one from the link
-        let it = self.add_inner(pv.url.clone(), dir, false, opts, 2);
+        let it = match self.add_inner(pv.url.clone(), dir, false, opts, 2) {
+            Ok(it) => it,
+            Err(e) => {
+                // nothing was saved, so there is no download to attach the choice to: clean the
+                // preview up and say why, instead of running under some earlier download's id
+                *self.toast.lock().unwrap() = format!("Could not save the download: {}", err_text(&e));
+                let _ = fs::remove_dir_all(self.bt_preview_dir(pv.id));
+                return;
+            }
+        };
         dbg_log(&format!("bt_preview_add id={} selection={} start={}", it.id, s, pv.start));
         *it.bt_sel.lock().unwrap() = s;
         let src = pv.meta.lock().unwrap().clone();
@@ -1579,7 +1873,7 @@ impl Manager {
             let _ = fs::copy(&src, d.join(format!("{}.torrent", it.id)));
         }
         let _ = fs::remove_dir_all(self.bt_preview_dir(pv.id));
-        self.save(&it);
+        let _ = self.save(&it);
         if pv.start {
             self.start(&it);
         }
@@ -1705,7 +1999,7 @@ impl Manager {
         Ok(())
     }
 
-    fn add_inner(self: &Arc<Self>, url: String, dir: Option<PathBuf>, start: bool, opts: AddOpts, kind: u8) -> Arc<Item> {
+    fn add_inner(self: &Arc<Self>, url: String, dir: Option<PathBuf>, start: bool, opts: AddOpts, kind: u8) -> Result<Arc<Item>> {
         // the same link twice: don't make a second copy (an unfinished one is just resumed)
         if let Some(ex) = self.snapshot().into_iter().find(|i| (i.url == url || i.link() == url) && i.status() != COMPLETED && !i.trashed.load(Relaxed)) {
             if ex.media && matches!(ex.status(), PAUSED | FAILED) {
@@ -1719,7 +2013,7 @@ impl Manager {
             if start && matches!(ex.status(), PAUSED | FAILED) {
                 self.start(&ex);
             }
-            return ex;
+            return Ok(ex);
         }
         // the browser sends the same file again after its link expired: continue the old download with the new link
         if kind == 0 && !opts.referer.is_empty() {
@@ -1748,7 +2042,7 @@ impl Manager {
                 if start {
                     self.start(&ex);
                 }
-                return ex;
+                return Ok(ex);
             }
         }
         let custom = dir.is_some();
@@ -1780,12 +2074,18 @@ impl Manager {
             base
         };
         let opts_src = opts.src_file.clone();
+        // saved before it exists anywhere else: a failed insert is an error the caller shows, never an
+        // item running under the previous insert's id (its parts folder, its row and another download's
+        // would be the same, and each save would overwrite the other)
         let id = {
-            let db = self.db.lock().unwrap();
-            let _ = db.execute(
+            let db = self.db.lock().map_err(|_| anyhow::anyhow!("the database is unavailable"))?;
+            let n = db.execute(
                 "INSERT INTO downloads(url,dir,name,size,done,status,referer,media,queue,srcfile,vq,tmpdir,fmt) VALUES(?1,?2,?3,0,0,?4,?5,?6,?7,?8,?9,?10,?11)",
                 params![url, dir.to_string_lossy().to_string(), name, QUEUED as i64, opts.referer, kind as i64, self.cur_queue.load(Relaxed), opts.src_file, opts.vq.filter(|q| *q <= 4).map(|q| q as i64).unwrap_or(255), self.tmp_dir().to_string_lossy().to_string(), opts.fmt],
-            );
+            )?;
+            if n != 1 {
+                bail!("the download could not be saved");
+            }
             db.last_insert_rowid()
         };
         let it = Item::new(id, url, dir, name, 0, 0, if start { QUEUED } else { PAUSED }, opts.referer, opts.cookie, name_fixed, kind);
@@ -1812,7 +2112,7 @@ impl Manager {
         if start {
             self.start(&it);
         }
-        it
+        Ok(it)
     }
 
     pub fn start(self: &Arc<Self>, it: &Arc<Item>) {
@@ -1938,7 +2238,7 @@ impl Manager {
                 // finished: nothing is left to resume, so its temp folder goes (the parts were moved or deleted already)
                 let _ = tokio::fs::remove_dir_all(m.item_tdir(&it)).await;
             }
-            m.save(&it);
+            let _ = m.save(&it);
             it.running.store(false, Relaxed);
         });
     }
@@ -1947,7 +2247,7 @@ impl Manager {
     /// starts: yt-dlp has to begin the file with the format it will finish with.
     pub fn set_fmt(self: &Arc<Self>, it: &Arc<Item>, id: &str, label: &str) {
         *it.fmt.lock().unwrap() = (id.to_string(), label.to_string());
-        self.save(it);
+        let _ = self.save(it);
     }
 
     fn set_link(&self, it: &Item, link: &str) {
@@ -2085,7 +2385,7 @@ impl Manager {
             }
             *cur = if cur.is_empty() { add.join(",") } else { format!("{},{}", cur, add.join(",")) };
         }
-        self.save(it);
+        let _ = self.save(it);
         let gid = it.bt_gid.lock().unwrap().clone();
         if gid.is_empty() || !it.running.load(Relaxed) {
             return;
@@ -2102,21 +2402,38 @@ impl Manager {
         });
     }
 
-    pub fn save(&self, it: &Item) {
+    /// Write one download's row. The result is returned for callers that can act on it; most cannot, so
+    /// a failure is also shown here, at most once a minute — the progress save runs every two seconds
+    /// and a database that stays broken (full disk, read-only folder) must not toast forever. A row
+    /// that is simply gone (the download was removed while it was finishing) updates nothing and is
+    /// not an error.
+    pub fn save(&self, it: &Item) -> Result<()> {
         // one lock, taken once: two `it.fmt.lock()` calls in a single expression would deadlock on the same mutex
         let fmt = {
             let f = it.fmt.lock().unwrap();
             join_fmt(&f.0, &f.1)
         };
-        if let Ok(db) = self.db.lock() {
-            let _ = db.execute(
+        let r = (|| -> Result<()> {
+            let db = self.db.lock().map_err(|_| anyhow::anyhow!("the database is unavailable"))?;
+            db.execute(
                 "UPDATE downloads SET name=?1,size=?2,done=?3,status=?4,queue=?5,prio=?6,trashed=?7,btname=?8,btsel=?9,limkb=?10,tmpdir=?11,startat=?12,stopat=?13,bttrack=?14,doneat=?16,fmt=?17,error=?18 WHERE id=?15",
                 params![it.name(), it.size.load(Relaxed) as i64, it.done.load(Relaxed) as i64, it.status() as i64, it.queue.load(Relaxed), it.prio.load(Relaxed) as i64, it.trashed.load(Relaxed) as i64, it.bt_known.load(Relaxed) as i64, it.bt_sel.lock().unwrap().clone(), it.limit_kb.load(Relaxed) as i64, it.tmp_root.lock().unwrap().to_string_lossy().to_string(), *it.start_at.lock().unwrap(), *it.stop_at.lock().unwrap(), it.bt_trackers.lock().unwrap().clone(), it.id, *it.done_at.lock().unwrap(), fmt, it.error()],
-            );
+            )?;
+            Ok(())
+        })();
+        if let Err(e) = &r {
+            let now = now_secs();
+            if now.saturating_sub(self.db_err_at.load(Relaxed)) >= 60 {
+                self.db_err_at.store(now, Relaxed);
+                if let Ok(mut t) = self.toast.lock() {
+                    *t = format!("Could not save download progress: {}", err_text(e));
+                }
+            }
         }
+        r
     }
 
-    async fn probe(&self, it: &Item) -> Result<(u64, bool, Option<String>, Option<u64>, String)> {
+    async fn probe(&self, it: &Item) -> Result<Probe> {
         let r = ctx(self.client.get(it.link()), it).header(header::RANGE, "bytes=0-0").send().await?;
         let st = r.status();
         // what the server says it is sending: a page here means the address is not a file (see run)
@@ -2126,22 +2443,34 @@ impl Manager {
             .get(header::CONTENT_DISPOSITION)
             .and_then(|v| v.to_str().ok())
             .and_then(parse_cd);
-        // the server's own "last changed" time: the finished file gets it as its modified date (like IDM)
-        let mtime = r.headers().get(header::LAST_MODIFIED).and_then(|v| v.to_str().ok()).and_then(parse_http_date);
+        // the server's own "last changed" time: the finished file gets it as its modified date (like IDM),
+        // and the raw value is also kept as a resume validator (see PartMeta)
+        let last_modified = r
+            .headers()
+            .get(header::LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let mtime = last_modified.as_deref().and_then(parse_http_date);
+        let etag = r
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
         if st == StatusCode::PARTIAL_CONTENT {
-            let total = r
-                .headers()
-                .get(header::CONTENT_RANGE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.rsplit('/').next())
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .unwrap_or(0);
-            return Ok((total, total > 0, fname, mtime, ctype));
+            // the one byte asked for must be byte 0 of the file it claims: a 206 for some other piece
+            // would give a size (and validators) for a file the parts do not belong to
+            let cr = check_content_range(r.headers(), 0, None)?;
+            // a total of "*" means the server will not say how big the file is: no size, no ranges,
+            // the stream is taken as it comes, exactly as before
+            let total = cr.total.unwrap_or(0);
+            return Ok(Probe { total, ranged: total > 0, fname, mtime, ctype, etag, last_modified });
         }
         if !st.is_success() {
             bail!("HTTP {}", st.as_u16());
         }
-        Ok((r.content_length().unwrap_or(0), false, fname, mtime, ctype))
+        Ok(Probe { total: r.content_length().unwrap_or(0), ranged: false, fname, mtime, ctype, etag, last_modified })
     }
 
     async fn run(&self, it: &Arc<Item>) -> Result<()> {
@@ -2158,7 +2487,7 @@ impl Manager {
         // the size request is the first thing to touch the host, and it used to have no second chance at all: a blip
         // there lost the download before it started. It now gets the same few tries as a block, then says why.
         let mut probe_try = 0u32;
-        let (total, ranged, fname, mtime, ctype) = loop {
+        let Probe { total, ranged, fname, mtime, ctype, etag, last_modified } = loop {
             probe_try += 1;
             match tokio::time::timeout(Duration::from_secs(30), self.probe(it)).await {
                 Ok(Ok(v)) => break v,
@@ -2215,21 +2544,36 @@ impl Manager {
 
         let tdir = self.item_tdir(it);
         // The block size is remembered next to the parts, so pausing, changing the connections in Settings and
-        // resuming (or restarting the app) still lines the parts up. A different file size = the file changed: start over.
+        // resuming (or restarting the app) still lines the parts up. A different file size = the file changed:
+        // start over. So is the same size with a different ETag or Last-Modified: without that, a file
+        // replaced on the server at the same size would be assembled out of old and new parts. An old meta
+        // file carries no validators and a server may send none; either way nothing contradicts the parts,
+        // so resume is kept exactly as it was before validators were remembered.
         let meta = tdir.join("meta");
-        let saved_bs: Option<u64> = match tokio::fs::read_to_string(&meta).await {
-            Ok(t) => {
-                let mut p = t.trim().split(',');
-                match (p.next().and_then(|x| x.parse::<u64>().ok()), p.next().and_then(|x| x.parse::<u64>().ok())) {
-                    (Some(t0), Some(b)) if t0 == total && b > 0 => Some(b),
-                    _ => {
-                        let _ = tokio::fs::remove_dir_all(&tdir).await; // other file: the old parts are useless
-                        None
-                    }
+        let saved: Option<PartMeta> = match tokio::fs::read_to_string(&meta).await {
+            Ok(t) => match parse_part_meta(&t) {
+                // the block size must also be one this program could have written (see below): a meta
+                // claiming a 1-byte block for a big file would cut it into millions of parts
+                Some(m)
+                    if m.total == total
+                        && (total <= MIN_BLOCK || (MIN_BLOCK..=MAX_BLOCK).contains(&m.block))
+                        && validators_match(&m, etag.as_deref(), last_modified.as_deref()) =>
+                {
+                    Some(m)
                 }
-            }
+                _ => {
+                    let _ = tokio::fs::remove_dir_all(&tdir).await; // other file: the old parts are useless
+                    None
+                }
+            },
             Err(_) => None,
         };
+        let saved_bs: Option<u64> = saved.as_ref().map(|m| m.block);
+        // the validators written back: this probe's, or the saved ones when this answer carried none, so
+        // one answer without them does not strip the protection from the next resume. When the parts were
+        // thrown away the saved ones describe the old file and are not carried over.
+        let keep_etag = etag.clone().or_else(|| saved.as_ref().and_then(|m| m.etag.clone()));
+        let keep_last_modified = last_modified.clone().or_else(|| saved.as_ref().and_then(|m| m.last_modified.clone()));
         let mut block_size = total.max(1);
         let blocks: Vec<(u64, u64)> = if ranged && total > MIN_BLOCK {
             let conns = self.conns.load(Relaxed).clamp(1, 24);
@@ -2245,7 +2589,10 @@ impl Manager {
         }
         tokio::fs::create_dir_all(&tdir).await?;
         if ranged {
-            let _ = tokio::fs::write(&meta, format!("{},{}", total, block_size)).await;
+            // written atomically like the settings: a meta torn by a kill would read as another file
+            // and throw every part away on the next resume
+            let m = PartMeta { total, block: block_size, etag: keep_etag, last_modified: keep_last_modified };
+            let _ = write_file_atomic(&meta, format_part_meta(&m).as_bytes());
         }
 
         let mut have_total = 0u64;
@@ -2272,6 +2619,7 @@ impl Manager {
                 next.clone(),
                 tdir.clone(),
                 ranged,
+                total,
                 abort.clone(),
                 slots.clone(),
                 n,
@@ -2327,7 +2675,14 @@ impl Manager {
                 let _ = f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(t));
             }
         }
-        let sz = fs::metadata(&final_path).map(|m| m.len()).unwrap_or(total);
+        let sz = fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
+        if total > 0 && sz != total {
+            // a stream that ended early (or a merge that came up short) is not a finished file, however
+            // cleanly it ended: say so, and keep what landed where it is for inspection
+            it.size.store(total, Relaxed);
+            it.done.store(sz, Relaxed);
+            bail!("the download came up short ({} of {} bytes)", sz, total);
+        }
         it.size.store(sz, Relaxed);
         it.done.store(sz, Relaxed);
         if !it.hold_done.load(Relaxed) {
@@ -3913,9 +4268,14 @@ impl Manager {
             let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ffmpeg failed").trim().to_string();
             bail!("the file was downloaded but its sound could not be taken out ({}); it is kept as it is", last);
         }
+        let sz = tokio::fs::metadata(&out).await.map(|m| m.len()).unwrap_or(0);
+        if sz == 0 {
+            // an empty extraction is not a finished audio file, and the downloaded video is the only
+            // copy of the sound: it stays until a real file exists
+            bail!("the file was downloaded but its sound came out empty; it is kept as it is");
+        }
         let _ = tokio::fs::remove_file(&src).await;
         *it.name.lock().unwrap() = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(stem);
-        let sz = tokio::fs::metadata(&out).await.map(|m| m.len()).unwrap_or(0);
         it.size.store(sz, Relaxed);
         it.done.store(sz, Relaxed);
         it.mark_completed();
@@ -4092,12 +4452,18 @@ impl Manager {
                         it.dir.to_string_lossy()
                     );
                 }
+                if tokio::fs::metadata(&to).await.map(|m| m.len()).unwrap_or(0) == 0 {
+                    bail!("the two tracks were downloaded but joining them produced an empty file; they are in {}", it.dir.to_string_lossy());
+                }
                 let _ = tokio::fs::remove_file(vpath).await;
                 let _ = tokio::fs::remove_file(a).await;
             }
         }
         *it.name.lock().unwrap() = name;
         let sz = tokio::fs::metadata(it.path()).await.map(|m| m.len()).unwrap_or(0);
+        if sz == 0 {
+            bail!("the video came out as an empty file");
+        }
         it.size.store(sz, Relaxed);
         it.done.store(sz, Relaxed);
         it.mark_completed();
@@ -4169,13 +4535,26 @@ impl Manager {
         let status = child.wait().await?;
         let err_text = eh.await.unwrap_or_default();
         let total = dir_size(&dest);
-        if !status.success() && total == 0 {
-            let msg = err_text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the gallery tool failed").trim().trim_start_matches("[error] ").to_string();
-            bail!("{}", msg);
-        }
+        // whatever landed stays, and the row keeps saying so, whichever way this ends
         *it.name.lock().unwrap() = folder;
         it.size.store(total, Relaxed);
         it.done.store(total, Relaxed);
+        if it.ctl.load(Relaxed) != RUN {
+            bail!("stopped"); // paused or cancelled as the tool ended: that is not a failure
+        }
+        if !status.success() {
+            // a failed run is failed even when some pictures landed: marking it completed because
+            // bytes exist would call a half-fetched album finished. The files stay in place, so
+            // starting again continues from them (the tool skips what is already there).
+            let msg = err_text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the gallery tool failed").trim().trim_start_matches("[error] ").to_string();
+            if total > 0 {
+                bail!("{} (what downloaded so far is kept; starting again continues from it)", msg);
+            }
+            bail!("{}", msg);
+        }
+        if files == 0 && total == 0 {
+            bail!("the gallery tool downloaded nothing");
+        }
         it.mark_completed();
         Ok(())
     }
@@ -4359,6 +4738,13 @@ impl Manager {
         }
         if let Some(n) = p.file_name() {
             *it.name.lock().unwrap() = n.to_string_lossy().into_owned();
+        }
+        if sz == 0 {
+            // the tool said it finished and left an empty file: that is a failure with a name, not a
+            // completed download. The empty file and the work folder stay for inspection / resume.
+            it.size.store(0, Relaxed);
+            it.done.store(0, Relaxed);
+            bail!("the video tool produced an empty file");
         }
         it.size.store(sz, Relaxed);
         it.done.store(sz, Relaxed);
@@ -5048,6 +5434,7 @@ fn asm_lock() -> &'static tokio::sync::Mutex<()> {
     L.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn worker(
     client: Client,
     it: Arc<Item>,
@@ -5055,6 +5442,7 @@ async fn worker(
     next: Arc<AtomicUsize>,
     tdir: PathBuf,
     ranged: bool,
+    total: u64,
     abort: Arc<AtomicBool>,
     slots: Arc<AtomicUsize>,
     base: usize,
@@ -5074,7 +5462,7 @@ async fn worker(
             }
             // wait for a connection slot (the share of this download changes when other downloads start or end)
             let Some(rank) = acquire(&slots, base, &it, &abort).await else { return Ok(()) };
-            let res = fetch_block(&client, &it, s, e, &part, blen, ranged, &abort, rank, base).await;
+            let res = fetch_block(&client, &it, s, e, &part, blen, ranged, total, &abort, rank, base).await;
             slots.fetch_sub(1, Relaxed);
             match res {
                 Ok(()) => {
@@ -5114,6 +5502,7 @@ async fn fetch_block(
     part: &Path,
     blen: u64,
     ranged: bool,
+    total: u64,
     abort: &AtomicBool,
     rank: usize,
     base: usize,
@@ -5133,6 +5522,15 @@ async fn fetch_block(
     }
     if !st.is_success() {
         bail!("HTTP {}", st.as_u16());
+    }
+    if ranged {
+        // before a single byte is written: this piece must start where the part left off and belong to
+        // a file of the probed size. A 206 from the wrong offset appended here would corrupt the file
+        // silently; refusing it lets the worker ask again, and fail honestly if it keeps happening.
+        check_content_range(resp.headers(), s + have, if total > 0 { Some(total) } else { None })?;
+    } else if st == StatusCode::PARTIAL_CONTENT {
+        // no range was asked for, so a partial answer is a piece of something, never the whole file
+        bail!("the server answered with the wrong part of the file (Content-Range: {})", resp.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).unwrap_or("missing"));
     }
     let file = tokio::fs::OpenOptions::new()
         .create(true)
@@ -5342,12 +5740,9 @@ async fn probe_link(c: &Client, url: &str, referer: &str, cookie: &str, secs: u6
     let st = resp.status();
     let fname = resp.headers().get(header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()).and_then(parse_cd);
     let total = if st == StatusCode::PARTIAL_CONTENT {
-        resp.headers()
-            .get(header::CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.rsplit('/').next())
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .unwrap_or(0)
+        // the same check as the download probe: byte 0 was asked for, and the size shown in the
+        // window must be that file's size, not whatever piece the server chose to describe
+        check_content_range(resp.headers(), 0, None)?.total.unwrap_or(0)
     } else if st.is_success() {
         resp.content_length().unwrap_or(0)
     } else {
@@ -5449,6 +5844,152 @@ mod tests {
         fs::write(preview.join("abc.torrent"), "x").unwrap();
         assert!(legacy_preview_dir(&preview));
         let _ = fs::remove_dir_all(&preview);
+    }
+
+    #[test]
+    fn part_meta_round_trips_with_validators() {
+        // both validators contain commas: they must survive as their own lines, never as fields
+        let m = PartMeta {
+            total: 1_000_000,
+            block: 262_144,
+            etag: Some("\"abc,def\"".to_string()),
+            last_modified: Some("Wed, 21 Oct 2015 07:28:00 GMT".to_string()),
+        };
+        let text = format_part_meta(&m);
+        assert!(text.starts_with("1000000,262144\n"), "{text}");
+        assert_eq!(parse_part_meta(&text), Some(m));
+    }
+
+    #[test]
+    fn part_meta_reads_the_old_format_without_validators() {
+        // a resume started by an older build: size and block size, nothing else, still usable
+        let m = parse_part_meta("1000000,262144").unwrap();
+        assert_eq!((m.total, m.block), (1_000_000, 262_144));
+        assert_eq!(m.etag, None);
+        assert_eq!(m.last_modified, None);
+        // and writing it back without validators is byte-identical to the old format
+        assert_eq!(format_part_meta(&m), "1000000,262144");
+    }
+
+    #[test]
+    fn part_meta_rejects_nonsense() {
+        for t in ["", "abc", "1000", "1000,0", "1000,-1", ",262144"] {
+            assert_eq!(parse_part_meta(t), None, "{t:?}");
+        }
+        // an unknown line is ignored, so a future field cannot break resume here
+        let m = parse_part_meta("1000,100\nfuture-field:whatever").unwrap();
+        assert_eq!(m.block, 100);
+    }
+
+    #[test]
+    fn validators_only_contradict_when_both_sides_have_them() {
+        let saved = PartMeta { total: 10, block: 5, etag: Some("\"v1\"".into()), last_modified: Some("Wed, 21 Oct 2015 07:28:00 GMT".into()) };
+        assert!(validators_match(&saved, Some("\"v1\""), Some("Wed, 21 Oct 2015 07:28:00 GMT")));
+        // weak and strong spellings of the same tag are the same file
+        assert!(validators_match(&saved, Some("W/\"v1\""), None));
+        // either one changing means the file changed, even at the same size
+        assert!(!validators_match(&saved, Some("\"v2\""), Some("Wed, 21 Oct 2015 07:28:00 GMT")));
+        assert!(!validators_match(&saved, Some("\"v1\""), Some("Thu, 22 Oct 2015 07:28:00 GMT")));
+        // a server that sends neither now has said nothing: the parts stay
+        assert!(validators_match(&saved, None, None));
+        // an old meta file with no validators never contradicts a probe that has them
+        let old = PartMeta { total: 10, block: 5, etag: None, last_modified: None };
+        assert!(validators_match(&old, Some("\"v9\""), Some("Thu, 22 Oct 2015 07:28:00 GMT")));
+    }
+
+    #[test]
+    fn content_range_parses_what_servers_send() {
+        assert_eq!(parse_content_range("bytes 0-0/1000"), Some(ContentRange { start: 0, end: 0, total: Some(1000) }));
+        assert_eq!(parse_content_range("bytes 500-999/1000"), Some(ContentRange { start: 500, end: 999, total: Some(1000) }));
+        assert_eq!(parse_content_range("bytes 500-999/*"), Some(ContentRange { start: 500, end: 999, total: None }));
+        assert_eq!(parse_content_range("Bytes 500-999/1000").map(|c| c.start), Some(500));
+        assert_eq!(parse_content_range(" bytes 500 - 999 / 1000 ").map(|c| c.end), Some(999));
+    }
+
+    #[test]
+    fn content_range_rejects_nonsense() {
+        for t in [
+            "",
+            "bytes */1000",      // the 416 form: not a piece of the file
+            "bytes 999-500/1000", // end before start
+            "bytes 0-1000/1000",  // end at the total: that byte does not exist
+            "bytes 0-0/0",
+            "items 0-0/1000",
+            "bytes a-b/1000",
+            "bytes 0-0/xyz",
+            "0-0/1000",
+        ] {
+            assert_eq!(parse_content_range(t), None, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn content_range_must_start_where_asked_and_match_the_size() {
+        let ok = parse_content_range("bytes 500-999/1000").unwrap();
+        assert!(content_range_ok(&ok, 500, Some(1000)));
+        // a shorter piece than asked for is still the right piece, continued from where it stops
+        let short = parse_content_range("bytes 500-599/1000").unwrap();
+        assert!(content_range_ok(&short, 500, Some(1000)));
+        // from the wrong offset, or for a file of another size: refused before anything is written
+        assert!(!content_range_ok(&ok, 0, Some(1000)));
+        assert!(!content_range_ok(&ok, 500, Some(2000)));
+        // a server that will not state the total is taken at its start alone
+        let unknown = parse_content_range("bytes 500-999/*").unwrap();
+        assert!(content_range_ok(&unknown, 500, Some(1000)));
+        assert!(!content_range_ok(&unknown, 501, Some(1000)));
+    }
+
+    #[test]
+    fn atomic_write_replaces_and_leaves_no_temp() {
+        let dir = scratch("atomic");
+        let p = dir.join("settings.json");
+        write_file_atomic(&p, b"{\"a\":1}").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "{\"a\":1}");
+        write_file_atomic(&p, b"{\"a\":2}").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "{\"a\":2}");
+        let left: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec!["settings.json".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_update_keeps_other_keys_and_creates_a_missing_file() {
+        let dir = scratch("settings-keep");
+        let p = dir.join("settings.json");
+        update_settings_json(&p, |j| {
+            j.insert("upd".into(), serde_json::json!(false));
+        })
+        .unwrap();
+        update_settings_json(&p, |j| {
+            j.insert("cols".into(), serde_json::json!("1,2,3"));
+        })
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["upd"], serde_json::json!(false));
+        assert_eq!(v["cols"], serde_json::json!("1,2,3"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_update_never_touches_a_file_it_cannot_parse() {
+        let dir = scratch("settings-broken");
+        let p = dir.join("settings.json");
+        for broken in ["{not json", "[1,2,3]", "\"a string\""] {
+            fs::write(&p, broken).unwrap();
+            let r = update_settings_json(&p, |j| {
+                j.insert("upd".into(), serde_json::json!(false));
+            });
+            assert!(r.is_err(), "{broken:?} must be refused");
+            assert_eq!(fs::read_to_string(&p).unwrap(), broken, "the file must be left exactly as it was");
+        }
+        // an empty file holds no settings to lose (an old build killed mid-write could leave one):
+        // it starts again from an empty object instead of refusing forever
+        fs::write(&p, "").unwrap();
+        update_settings_json(&p, |j| {
+            j.insert("upd".into(), serde_json::json!(false));
+        })
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
